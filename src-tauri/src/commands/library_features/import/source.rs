@@ -49,10 +49,6 @@ impl StagedImport {
         self.id
     }
 
-    pub(super) fn staging_path(&self) -> &Path {
-        &self.staging.0
-    }
-
     pub(super) fn book_path(&self) -> PathBuf {
         self.staging.target(self.id)
     }
@@ -70,8 +66,36 @@ impl StagedImport {
             existing_import(&target, self.id)?;
             return Ok(None);
         }
-        std::fs::rename(self.staging_path(), &target).context("发布导入漫画失败")?;
+        std::fs::rename(&self.staging.0, &target).context("发布导入漫画失败")?;
+        if let Err(error) = self.verify_published(&target) {
+            let error = error.context("核对已发布的导入文件失败");
+            return Err(match self.rollback(&target) {
+                Ok(()) => error,
+                Err(rollback) => error.context(format!("{rollback:#}")),
+            });
+        }
         Ok(Some(target))
+    }
+
+    fn verify_published(&self, target: &Path) -> anyhow::Result<()> {
+        let metadata_path = target.join("元数据.json");
+        let json = std::fs::read_to_string(&metadata_path)
+            .with_context(|| format!("读取元数据`{}`失败", metadata_path.display()))?;
+        let comic: Comic = serde_json::from_str(&json).context("解析已发布的导入元数据失败")?;
+        ensure!(comic.id == self.id, "已发布漫画的编号与导入内容不匹配");
+        if let Some(name) = &self.archive_name {
+            let archive = target.join(name);
+            // 完整归档已在锁外校验，此处实际读取以确认最终文件名可用。
+            std::fs::File::open(&archive)
+                .and_then(|mut file| file.read_exact(&mut [0]))
+                .with_context(|| format!("读取归档`{}`失败", archive.display()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rollback(&self, target: &Path) -> anyhow::Result<()> {
+        std::fs::rename(target, &self.staging.0)
+            .with_context(|| format!("回退导入目录 `{}` 失败", target.display()))
     }
 }
 
@@ -214,11 +238,10 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
         name,
         author,
         tags,
-        comic_download_dir: Some(staging.0.clone()),
         chapter_infos,
         ..Comic::default()
     };
-    comic.save_comic_metadata()?;
+    comic.save_comic_metadata(Some(&staging.0))?;
     Ok(ImportOutcome::Staged(StagedImport {
         staging,
         id,
@@ -260,7 +283,6 @@ pub(super) fn stage_image_folder(
             .unwrap_or("本地漫画")
             .to_owned(),
         author: vec!["本地导入".into()],
-        comic_download_dir: Some(staging.0.clone()),
         ..Comic::default()
     };
     let children = sorted_files(&source)?;
@@ -323,7 +345,7 @@ pub(super) fn stage_image_folder(
         });
     }
     ensure!(!comic.chapter_infos.is_empty(), "未找到可导入的漫画页面");
-    comic.save_comic_metadata()?;
+    comic.save_comic_metadata(Some(&staging.0))?;
     Ok(ImportOutcome::Staged(StagedImport {
         staging,
         id,

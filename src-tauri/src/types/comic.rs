@@ -170,8 +170,8 @@ impl Comic {
     }
 
     #[inline]
-    pub fn save_comic_metadata(&self) -> anyhow::Result<()> {
-        crate::comic_scanner::save_comic_metadata(self)
+    pub fn save_comic_metadata(&self, new_staging: Option<&Path>) -> anyhow::Result<()> {
+        crate::comic_scanner::save_comic_metadata(self, new_staging)
     }
 
     #[inline]
@@ -241,6 +241,37 @@ mod tests {
         }
         assert!(json["chapterInfos"][0].get("isDownloaded").is_none());
         assert!(json["chapterInfos"][0].get("chapterDownloadDir").is_none());
+    }
+
+    #[test]
+    fn staged_metadata_uses_public_format_and_cannot_replace_an_existing_file() {
+        let test = TestDir::new();
+        let staging = test.0.join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        let public = test.0.join("public");
+        let mut comic = comic_with_local_state();
+        comic.comic_download_dir = Some(public.clone());
+
+        comic.save_comic_metadata(Some(&staging)).unwrap();
+        comic.save_comic_metadata(None).unwrap();
+        let staged_path = staging.join("元数据.json");
+        let public_path = public.join("元数据.json");
+        let original = std::fs::read(&staged_path).unwrap();
+        assert_eq!(std::fs::read(&public_path).unwrap(), original);
+
+        comic.name = "更新作品名".into();
+        let error = comic.save_comic_metadata(Some(&staging)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&staged_path).unwrap(), original);
+        comic.save_comic_metadata(None).unwrap();
+        let updated = std::fs::read(&public_path).unwrap();
+        assert_ne!(updated, original);
+        comic.id += 1;
+        assert!(comic.save_comic_metadata(None).is_err());
+        assert_eq!(std::fs::read(&public_path).unwrap(), updated);
     }
 
     #[test]

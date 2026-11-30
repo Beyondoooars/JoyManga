@@ -343,7 +343,7 @@ fn commit_imports(
             Ok(ImportOutcome::Staged(staged)) => staged.publish().map(|target| {
                 let added = target.is_some();
                 if let Some(target) = target {
-                    published.push((target, staged.staging_path()));
+                    published.push((target, staged));
                 }
                 committed_books.push(CommittedBookLocation {
                     comic_id: staged.id(),
@@ -413,12 +413,9 @@ fn commit_imports(
             })
         }
         Err(mut error) => {
-            for (target, staging) in published.into_iter().rev() {
-                if let Err(rollback) = std::fs::rename(&target, staging) {
-                    error = error.context(format!(
-                        "回退导入目录 {} 失败：{rollback}",
-                        target.display()
-                    ));
+            for (target, staged) in published.into_iter().rev() {
+                if let Err(rollback) = staged.rollback(&target) {
+                    error = error.context(format!("{rollback:#}"));
                 }
             }
             cache.invalidate();
@@ -1196,6 +1193,65 @@ mod tests {
             std::fs::read(source).unwrap()
         );
         assert_eq!(num_pages(comic), 1);
+    }
+
+    #[test]
+    fn import_does_not_commit_if_a_published_child_cannot_be_read() {
+        for missing in ["元数据.json", "第1话 fresh.cbz"] {
+            let test = TestLibrary::new();
+            let source = test.root.join("fresh.cbz");
+            let old = test.root.join("old.cbz");
+            write_cbz(&source, "001.png");
+            write_cbz(&old, "002.png");
+            let old_id = test.import(&[&old]).comic_ids[0];
+            let records_before = std::fs::read(&test.records).unwrap();
+            let expected_id = content_id(&source);
+            let config = test.config(&test.library);
+            let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+            let cache = DownloadedLibraryCache::new();
+            let prepared =
+                prepare_imports(&[source.to_string_lossy().into_owned()], &root.path, true)
+                    .unwrap();
+            let staged_dir = std::fs::read_dir(test.library.join("本地导入"))
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with(".import-"))
+                .unwrap()
+                .path();
+            assert!(staged_dir.join(missing).is_file());
+            assert_eq!(
+                scan_downloaded_comics(&test.library).unwrap().comics.len(),
+                1
+            );
+            // 模拟目录改名成功，但最终文件无法打开。必须在 catalog 和事件之前读回。
+            std::fs::remove_file(staged_dir.join(missing)).unwrap();
+            let request = cache.begin_external_reader_request();
+            let report = publish_imports(
+                &prepared,
+                &root,
+                &config,
+                &test.records,
+                &cache,
+                Some(request),
+                |_| panic!("无法读回的导入不能发送提交事件"),
+            )
+            .unwrap();
+            assert_eq!((report.imported, report.skipped), (0, 0));
+            assert!(report.comic_ids.is_empty() && report.reader_target.is_none());
+            assert_eq!(report.errors.len(), 1);
+            assert!(report.errors[0].contains(missing));
+            assert_eq!(std::fs::read(&test.records).unwrap(), records_before);
+            assert!(cache.begin_at(&test.library).pending_imports.is_empty());
+            assert!(!test
+                .library
+                .join("本地导入")
+                .join(format!("local-{}", -expected_id))
+                .exists());
+            assert!(staged_dir.is_dir());
+            drop(prepared);
+            assert!(!staged_dir.exists());
+            assert_eq!(num_pages(test.comic(old_id)), 1);
+        }
     }
 
     #[test]

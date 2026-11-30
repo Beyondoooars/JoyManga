@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure, Context};
@@ -404,10 +404,28 @@ pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
     Ok(comic)
 }
 
-pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
+/// `new_staging` 只能是调用方独占、尚未发布的导入目录。公开目录使用原子替换。
+pub fn save_comic_metadata(comic: &Comic, new_staging: Option<&Path>) -> anyhow::Result<()> {
     let mut clean_comic = comic.clone();
     // 元数据只保留漫画状态，不携带当前机器上的下载路径与封面缓存。
     clean_comic.clear_local_download_state();
+    let comic_json =
+        serde_json::to_string_pretty(&clean_comic).context("将Comic序列化为json失败")?;
+
+    if let Some(staging) = new_staging {
+        // Android 共享盘上，先改名元数据、再改名父目录会让最终路径的打开失败。
+        // 暂存目录不参与扫描，直接写最终文件名，整目录改名才对书库发布。
+        let metadata_path = staging.join("元数据.json");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&metadata_path)
+            .with_context(|| format!("创建导入元数据`{}`失败", metadata_path.display()))?;
+        file.write_all(comic_json.as_bytes())
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("写入导入元数据`{}`失败", metadata_path.display()))?;
+        return Ok(());
+    }
 
     let comic_download_dir = comic
         .comic_download_dir
@@ -417,9 +435,6 @@ pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
 
     std::fs::create_dir_all(comic_download_dir)
         .context(format!("创建目录`{}`失败", comic_download_dir.display()))?;
-
-    let comic_json =
-        serde_json::to_string_pretty(&clean_comic).context("将Comic序列化为json失败")?;
 
     atomic_fs::write_checked(&metadata_path, comic_json, |existing_path| {
         let existing_json = std::fs::read_to_string(existing_path).context(format!(
