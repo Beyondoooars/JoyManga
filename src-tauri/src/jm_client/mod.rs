@@ -36,7 +36,7 @@ pub(crate) use crypto::APP_TOKEN_SECRET;
 use crypto::{api_token, decrypt_data};
 use daily_check_in::reconcile_daily_check_in;
 use domains::{load_cached_api_domains, preset_mode_for_domain};
-use favorite::{can_failover_favorite_write, reconcile_favorite_write};
+use favorite::{can_failover_favorite_write, reconcile_favorite_write, FavoriteStatus};
 pub(crate) use session::SessionIdentity;
 use session::{read_with_auth_refresh, refresh_already_completed, SessionState};
 
@@ -175,6 +175,20 @@ fn is_authentication_error(error: &anyhow::Error) -> bool {
             .downcast_ref::<ApiFailure>()
             .is_some_and(|e| e.authentication)
     })
+}
+
+fn reject_api_redirect(status: StatusCode, login_revision: Option<u64>) -> anyhow::Result<()> {
+    if status.is_redirection() {
+        return Err(ApiFailure {
+            status,
+            authentication: false,
+            unavailable: true,
+            login_revision,
+            message: "接口线路返回重定向，无法确认服务端状态".into(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 pub(crate) fn is_route_unreachable(error: &anyhow::Error) -> bool {
@@ -543,9 +557,8 @@ impl JmClient {
         let is_credential_login = path_str == "/login" && form.is_some();
         let url = format!("https://{api_domain}{path_str}");
         let mut request = if matches!(path, ApiPath::DailyCheckIn | ApiPath::ToggleFavorite) {
-            // 不让重定向或传输层重试重放非幂等写入。
+            // 非幂等写入在单条线路上只发送一次。
             let client = api_reqwest_client_builder(&self.app)
-                .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .build()?;
             reqwest_middleware::ClientBuilder::new(client).build().request(method, &url)
@@ -583,6 +596,7 @@ impl JmClient {
             }
         };
         let status = http_resp.status();
+        reject_api_redirect(status, Some(login_revision))?;
         if retry
             && matches!(
                 status,
@@ -851,7 +865,7 @@ impl JmClient {
         // 登录客户端在开始时按当时的 VPN/代理路径构建；路径变化后整轮结果作废。
         let network_epoch = crate::network_state::network_epoch();
         let client = config
-            .apply_proxy(timed_client_builder(Duration::from_secs(12)))?
+            .apply_proxy(jm_api_client_builder(Duration::from_secs(12)))?
             .build()?;
         let form = json!({"username": username.trim(), "password": password});
         let candidates = self.api_domain_candidates();
@@ -1192,10 +1206,10 @@ impl JmClient {
         aid: i64,
         identity: &SessionIdentity,
     ) -> anyhow::Result<bool> {
-        let comic: GetComicRespData = self
+        let status: FavoriteStatus = self
             .get_with_auth_refresh(ApiPath::GetComic, json!({"id": aid}), identity)
             .await?;
-        Ok(comic.is_favorite)
+        status.confirmed_for(aid)
     }
 
     /// 当月签到面板。`GET /daily?user_id=...`
@@ -1564,6 +1578,11 @@ pub(super) fn timed_client_builder(total_timeout: Duration) -> reqwest::ClientBu
         .timeout(total_timeout)
 }
 
+fn jm_api_client_builder(total_timeout: Duration) -> reqwest::ClientBuilder {
+    // 凭据只发给当前候选。换线由业务层选取下一项并重新核对会话。
+    timed_client_builder(total_timeout).redirect(reqwest::redirect::Policy::none())
+}
+
 /// 构建共享同一连接池/TLS 会话的两套 API 客户端：
 /// 普通请求带重试，登录等需要精确控制请求次数的路径不带重试。
 pub fn create_api_clients(app: &AppHandle) -> (ClientWithMiddleware, ClientWithMiddleware) {
@@ -1585,7 +1604,7 @@ fn create_api_reqwest_client(app: &AppHandle) -> reqwest::Client {
 }
 
 fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
-    let builder = timed_client_builder(Duration::from_secs(20));
+    let builder = jm_api_client_builder(Duration::from_secs(20));
     app.get_config()
         .read()
         .apply_proxy_best_effort(builder, "JmClient")
@@ -1723,6 +1742,7 @@ async fn parse_encrypted_raw_data_with_revision(
     login_revision: Option<u64>,
 ) -> anyhow::Result<String> {
     let status = http_resp.status();
+    reject_api_redirect(status, login_revision)?;
     let body = read_limited_text_body(http_resp, MAX_API_RESPONSE_BYTES, "API响应体").await?;
     let value: serde_json::Value = match serde_json::from_str(&body) {
         Ok(value) => value,
@@ -2078,6 +2098,92 @@ mod review_regression_tests {
         .unwrap_err();
         assert!(is_authentication_error(&err_401));
         assert_eq!(request_login_revision(&err_401), Some(7));
+    }
+
+    #[tokio::test]
+    async fn jm_api_rejects_redirects_and_accepts_an_explicit_candidate_response() {
+        use std::net::SocketAddr;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve_once(response: String) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 2048];
+                assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            (address, server)
+        }
+
+        fn response(status: &str, headers: &str, body: &str) -> String {
+            format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        }
+
+        // 同一个合成签名时刻下的合法收藏状态响应，跳转目标会返回匿名 false。
+        const TS: u64 = 1_700_000_000;
+        let favorite_false =
+            r#"{"code":200,"data":"KLAvX3ftyGizhrr49+a3IBrM+/qcUd+Z2ly7eAK87IA="}"#;
+        let (target, redirected) = serve_once(response("200 OK", "", favorite_false)).await;
+        let location = format!(
+            "Location: http://redirect.fixture.test:{}/album\r\n",
+            target.port()
+        );
+        let client = jm_api_client_builder(Duration::from_secs(3))
+            .no_proxy()
+            .resolve("redirect.fixture.test", target)
+            .build()
+            .unwrap();
+        for (redirect_status, status_code) in [
+            ("302 Found", StatusCode::FOUND),
+            ("307 Temporary Redirect", StatusCode::TEMPORARY_REDIRECT),
+        ] {
+            // 跳转响应可以伪装成成功结果或认证错误，均按线路错误处理。
+            let body = if status_code == StatusCode::FOUND {
+                favorite_false
+            } else {
+                r#"{"code":401,"msg":"未登录"}"#
+            };
+            let (source, served) = serve_once(response(redirect_status, &location, body)).await;
+            let outgoing = if status_code == StatusCode::FOUND {
+                client
+                    .get(format!("http://{source}/album"))
+                    .header("cookie", "AVS=fixture-A")
+            } else {
+                client
+                    .post(format!("http://{source}/login"))
+                    .form(&[("username", "fixture-A"), ("password", "fixture-pass")])
+            };
+            let received = outgoing.send().await.unwrap();
+            assert_eq!(received.status(), status_code);
+            let parsed =
+                parse_encrypted_resp_with_revision::<FavoriteStatus>(received, TS, "核对收藏", 7)
+                    .await;
+            let error = parsed.err().expect("重定向不能确认收藏状态");
+            assert!(is_route_unreachable(&error));
+            assert!(!is_authentication_error(&error));
+            assert!(!CandidateFailover::FavoriteWrite.allows(&error));
+            assert_eq!(request_login_revision(&error), Some(7));
+            served.await.unwrap();
+        }
+        assert!(!redirected.is_finished(), "跳转目标不能收到请求");
+        redirected.abort();
+        assert!(redirected.await.unwrap_err().is_cancelled());
+
+        let (candidate, served) = serve_once(response("200 OK", "", favorite_false)).await;
+        let received = client
+            .get(format!("http://{candidate}/album"))
+            .header("cookie", "AVS=fixture-A")
+            .send()
+            .await
+            .unwrap();
+        let verified =
+            parse_encrypted_resp_with_revision::<FavoriteStatus>(received, TS, "核对收藏", 7)
+                .await
+                .unwrap();
+        assert!(!verified.confirmed_for(7).unwrap());
+        served.await.unwrap();
     }
 
     #[test]

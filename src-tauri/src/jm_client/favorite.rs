@@ -1,9 +1,22 @@
 use std::future::Future;
 
-use anyhow::{anyhow, Context};
+use anyhow::{anyhow, ensure, Context};
 use reqwest::StatusCode;
 
 use super::{is_authentication_error, request_login_revision, ApiFailure};
+
+#[derive(serde::Deserialize)]
+pub(super) struct FavoriteStatus {
+    id: i64,
+    is_favorite: bool,
+}
+
+impl FavoriteStatus {
+    pub(super) fn confirmed_for(self, aid: i64) -> anyhow::Result<bool> {
+        ensure!(self.id == aid, "收藏状态响应的作品编号与请求不一致");
+        Ok(self.is_favorite)
+    }
+}
 
 pub(super) fn can_failover_favorite_write(error: &anyhow::Error) -> bool {
     // 建连失败和线路明确拒绝 POST 时，可以确认该线路未执行收藏写入。
@@ -67,6 +80,24 @@ mod tests {
         SessionState,
     };
     use crate::responses::GetUserProfileRespData;
+
+    #[test]
+    fn favorite_status_requires_explicit_fields_and_the_requested_comic() {
+        for incomplete in [
+            r#"{"id":7}"#,
+            r#"{"is_favorite":false}"#,
+            r#"{"id":7,"is_favorite":null}"#,
+        ] {
+            assert!(serde_json::from_str::<FavoriteStatus>(incomplete).is_err());
+        }
+        let wrong =
+            serde_json::from_str::<FavoriteStatus>(r#"{"id":8,"is_favorite":false}"#).unwrap();
+        assert!(wrong.confirmed_for(7).is_err());
+
+        let valid =
+            serde_json::from_str::<FavoriteStatus>(r#"{"id":7,"is_favorite":false}"#).unwrap();
+        assert!(!valid.confirmed_for(7).unwrap());
+    }
 
     fn login(
         state: &RwLock<SessionState>,
