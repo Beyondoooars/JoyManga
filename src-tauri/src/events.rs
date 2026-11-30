@@ -76,6 +76,13 @@ pub struct ConfigChangedEvent {
     pub config: crate::config::Config,
 }
 
+/// 已提交并登记扫描补查路径的导入，与发起导入的 WebView 生命周期无关。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct LibraryImportsCommittedEvent {
+    pub root: PathBuf,
+    pub revision: u64,
+}
+
 /// 下载完成后的 CBZ 自动整合（合并为单文件 / 逐话命名）过程事件。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(tag = "event", content = "data")]

@@ -91,7 +91,6 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       message.info(report.skipped > 0 ? `漫画已在书库中（${report.skipped} 本）` : '没有可导入的漫画')
     }
     if (report.errors.length > 0) message.error(`导入失败：${report.errors[0]}`)
-    if (report.comicIds.length > 0) store.invalidateDownloadedLibrary()
     const target = report.readerTarget
     if (!target) {
       if (report.comicIds.length > 0) throw new Error('导入结果未提供可阅读的章节')

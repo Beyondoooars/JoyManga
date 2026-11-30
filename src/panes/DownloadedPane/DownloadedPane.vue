@@ -157,10 +157,6 @@ async function executeImport(paths: string[], expectedRoot: string) {
   importing.value = true
   try {
     const report = await libraryApi.importComics(paths, expectedRoot)
-    if (store.authoritativeConfig?.downloadDir === expectedRoot) {
-      store.invalidateDownloadedLibrary()
-      requestLibraryRefresh({ force: true })
-    }
     if (report.imported > 0) message.success(`导入 ${report.imported} 本，跳过 ${report.skipped} 项`)
     else if (report.errors.length === 0) message.info(report.skipped > 0 ? '所选漫画已在书库中' : '没有可导入的漫画')
     if (report.errors.length) {

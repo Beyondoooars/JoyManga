@@ -137,6 +137,9 @@ export const events = {
   downloadSpeedEvent: makeEvent<DownloadSpeedEvent, DownloadSpeedEvent>('download-speed-event'),
   downloadTaskEvent: makeEvent<DownloadTaskEvent, DownloadTaskEvent>('download-task-event'),
   favoriteChangedEvent: makeEvent<FavoriteChangedEvent, FavoriteChangedEvent>('favorite-changed-event'),
+  libraryImportsCommittedEvent: makeEvent<LibraryImportsCommittedEvent, LibraryImportsCommittedEvent>(
+    'library-imports-committed-event',
+  ),
   sessionChangedEvent: makeEvent<SessionChangedEvent, SessionChangedEvent>('session-changed-event'),
 }
 
@@ -525,6 +528,8 @@ export type DownloadedLibrarySnapshot = {
   /**  只有完整扫描才能确认未列出的漫画未下载。 */
   complete: boolean
   root: string
+  /**  目录枚举开始时的缓存代际，用于确认导入事件是否已经反映在列表中。 */
+  revision: number
 }
 
 export type ExportLogsResult = {
@@ -667,6 +672,12 @@ export type LibraryDiagnosis = {
   message: string
   /**  扫描时被跳过的文件（最多前 5 条），附原因 */
   skipped: string[]
+}
+
+/**  已提交并登记扫描补查路径的导入，与发起导入的 WebView 生命周期无关。 */
+export type LibraryImportsCommittedEvent = {
+  root: string
+  revision: number
 }
 
 /**

@@ -13,7 +13,10 @@ export const useStore = defineStore('store', () => {
     openAccount: navigation.openAccount,
     getLibraryResetEpoch: (): number => library.downloadedLibraryResetEpoch.value,
   })
-  const { handleArchiveEvent, applyCompletedDownload, ...library } = createLibrary(session.pickedComic)
+  const { handleArchiveEvent, handleImportsCommitted, applyCompletedDownload, ...library } = createLibrary(
+    session.pickedComic,
+    (): string | undefined => configuration.authoritativeConfig.value?.downloadDir,
+  )
   const { dismissCompletedComicProgresses, ...transfers } = createTransfers(applyCompletedDownload)
   const configuration = createConfiguration({
     onDownloadDirectoryChanged: () => library.invalidateDownloadedLibrary({ clear: true }),
@@ -33,6 +36,12 @@ export const useStore = defineStore('store', () => {
     if (stateReady) return stateReady
     stateReady = (async () => {
       stateUnlisteners.push(await events.configChangedEvent.listen(({ payload }) => configuration.applyConfig(payload.config)))
+      // 先订阅再启动页面。启动前提交的作品由首次扫描读入。
+      stateUnlisteners.push(await events.libraryImportsCommittedEvent.listen(({ payload }) => {
+        if (payload.root === configuration.authoritativeConfig.value?.downloadDir) {
+          handleImportsCommitted(payload.revision)
+        }
+      }))
       stateUnlisteners.push(await events.sessionChangedEvent.listen(({ payload }) => session.applySession(payload)))
       stateUnlisteners.push(await events.comicArchiveEvent.listen(({ payload }) => handleArchiveEvent(payload)))
       stateUnlisteners.push(await events.favoriteChangedEvent.listen(({ payload }) => session.handleFavoriteChangedEvent(payload)))

@@ -69,7 +69,11 @@ impl LibraryScan {
         );
     }
 
-    fn into_downloaded_snapshot(self, root: PathBuf) -> CommandResult<DownloadedLibrarySnapshot> {
+    fn into_downloaded_snapshot(
+        self,
+        root: PathBuf,
+        revision: u64,
+    ) -> CommandResult<DownloadedLibrarySnapshot> {
         let complete = self.io_gap.is_none();
         if let Some(error) = self.io_gap.filter(|_| self.comics.is_empty()) {
             return Err(CommandError::with_kind(
@@ -83,6 +87,7 @@ impl LibraryScan {
             comics: self.comics,
             complete,
             root,
+            revision,
         })
     }
 }
@@ -93,6 +98,8 @@ pub struct DownloadedLibrarySnapshot {
     /// 只有完整扫描才能确认未列出的漫画未下载。
     pub complete: bool,
     pub root: PathBuf,
+    /// 目录枚举开始时的缓存代际，用于确认导入事件是否已经反映在列表中。
+    pub revision: u64,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -102,7 +109,7 @@ pub async fn get_downloaded_comics(app: AppHandle) -> CommandResult<DownloadedLi
     current_library_response(app, "读取本地书库失败", |app, ticket| {
         scan_and_publish(app, ticket, false)
             .map_err(|error| library_storage_error(&ticket.root, error))?
-            .map(|scan| scan.into_downloaded_snapshot(ticket.root.clone()))
+            .map(|scan| scan.into_downloaded_snapshot(ticket.root.clone(), ticket.generation))
             .transpose()
     })
     .await
@@ -730,7 +737,7 @@ mod end_to_end_scan_tests {
             ..LibraryScan::default()
         };
         let error = missing()
-            .into_downloaded_snapshot("library".into())
+            .into_downloaded_snapshot("library".into(), 0)
             .unwrap_err();
         assert_eq!(error.kind, crate::errors::CommandErrorKind::Storage);
         assert!(error.err_message.contains("重试"));
@@ -741,7 +748,9 @@ mod end_to_end_scan_tests {
             ..Comic::default()
         });
         assert!(partial.require_archive_completeness().is_err());
-        let partial = partial.into_downloaded_snapshot("library".into()).unwrap();
+        let partial = partial
+            .into_downloaded_snapshot("library".into(), 0)
+            .unwrap();
         assert_eq!(partial.comics[0].id, 7);
         assert!(!partial.complete);
         assert_eq!(partial.root, Path::new("library"));
@@ -750,7 +759,7 @@ mod end_to_end_scan_tests {
             io_gap: None,
             ..missing()
         }
-        .into_downloaded_snapshot("library".into())
+        .into_downloaded_snapshot("library".into(), 0)
         .unwrap();
         assert!(empty.comics.is_empty());
         assert!(empty.complete);

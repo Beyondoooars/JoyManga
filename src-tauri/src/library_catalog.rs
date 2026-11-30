@@ -22,7 +22,7 @@ pub(crate) static CATALOG_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new
 
 pub(crate) struct LibraryScanTicket {
     pub root: PathBuf,
-    generation: u64,
+    pub generation: u64,
     order: u64,
     pub pending_imports: Vec<CommittedBookLocation>,
 }
@@ -111,30 +111,36 @@ impl DownloadedLibraryCache {
     }
 
     /// 只保存等待正常目录扫描确认的路径，和扫描快照共用同一代际。
-    pub(crate) fn record_committed_imports(&self, root: &Path, books: Vec<CommittedBookLocation>) {
+    pub(crate) fn record_committed_imports(
+        &self,
+        root: &Path,
+        books: Vec<CommittedBookLocation>,
+    ) -> Option<u64> {
         let mut state = self.0.write();
         state.generation += 1;
         state.published = None;
-        if !books.is_empty() {
-            let (pending_root, pending) = state
-                .pending_imports
-                .get_or_insert_with(|| (root.to_path_buf(), HashMap::new()));
-            if *pending_root != root {
-                *pending_root = root.to_path_buf();
-                pending.clear();
-            }
-            for book in books {
-                if book.archive_path.is_none()
-                    && pending.get(&book.comic_id).is_some_and(|previous| {
-                        previous.book_path == book.book_path && previous.archive_path.is_some()
-                    })
-                {
-                    // 同一目标的重复导入可能只带目录，保留首次提交给出的确切归档。
-                    continue;
-                }
-                pending.insert(book.comic_id, book);
-            }
+        if books.is_empty() {
+            return None;
         }
+        let (pending_root, pending) = state
+            .pending_imports
+            .get_or_insert_with(|| (root.to_path_buf(), HashMap::new()));
+        if *pending_root != root {
+            *pending_root = root.to_path_buf();
+            pending.clear();
+        }
+        for book in books {
+            if book.archive_path.is_none()
+                && pending.get(&book.comic_id).is_some_and(|previous| {
+                    previous.book_path == book.book_path && previous.archive_path.is_some()
+                })
+            {
+                // 同一目标的重复导入可能只带目录，保留首次提交给出的确切归档。
+                continue;
+            }
+            pending.insert(book.comic_id, book);
+        }
+        Some(state.generation)
     }
 
     pub(crate) fn forget_import(&self, root: &Path, comic_id: i64) {

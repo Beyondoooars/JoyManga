@@ -5,6 +5,7 @@ use anyhow::{ensure, Context};
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
 
 use crate::archive_finalize::{ArchiveFinalizeState, RemovalFinalizeGuard};
 use crate::archive_intents::ArchiveIntentStore;
@@ -65,6 +66,11 @@ pub async fn import_local_comics(
                 &records_path,
                 &worker.state::<DownloadedLibraryCache>(),
                 reader_request,
+                |event| {
+                    if let Err(error) = event.emit(&worker) {
+                        tracing::warn!(%error, "发送书库导入事件失败");
+                    }
+                },
             )
         })
         .await

@@ -9,6 +9,7 @@ use crate::commands::library_commands::scan_downloaded_comics;
 use crate::config::Config;
 use crate::config_updates::{write_guard, ConfigWriteGuard};
 use crate::errors::{CommandError, CommandResult};
+use crate::events::LibraryImportsCommittedEvent;
 use crate::extensions::{AppHandleExt, PathIsCbz};
 use crate::library_catalog::{
     catalog_path, CommittedBookLocation, DownloadedLibraryCache, ExternalReaderLocation,
@@ -65,6 +66,12 @@ impl ImportRoot {
 
 type PreparedImport = (PathBuf, anyhow::Result<ImportOutcome>);
 
+struct CommittedImport {
+    report: ImportReport,
+    reader_location: Option<ExternalReaderLocation>,
+    revision: Option<u64>,
+}
+
 pub(super) fn import_batch(
     paths: &[String],
     root: &ImportRoot,
@@ -72,6 +79,7 @@ pub(super) fn import_batch(
     records_path: &Path,
     cache: &DownloadedLibraryCache,
     reader_request: Option<u64>,
+    notify_committed: impl FnOnce(LibraryImportsCommittedEvent),
 ) -> anyhow::Result<ImportReport> {
     root.verify(config, &write_guard())?;
     if reader_request.is_some() {
@@ -82,15 +90,46 @@ pub(super) fn import_batch(
     }
     let prepared = prepare_imports(paths, &root.path, true)?;
     // prepared 在提交锁外创建并销毁；取消时只回收该批次的隐藏暂存目录。
-    let (mut report, location) = commit_imports(
+    publish_imports(
+        &prepared,
         root,
         config,
         records_path,
         cache,
-        &prepared,
+        reader_request,
+        notify_committed,
+    )
+}
+
+fn publish_imports(
+    prepared: &[PreparedImport],
+    root: &ImportRoot,
+    config: &RwLock<Config>,
+    records_path: &Path,
+    cache: &DownloadedLibraryCache,
+    reader_request: Option<u64>,
+    notify_committed: impl FnOnce(LibraryImportsCommittedEvent),
+) -> anyhow::Result<ImportReport> {
+    let CommittedImport {
+        mut report,
+        reader_location,
+        revision,
+    } = commit_imports(
+        root,
+        config,
+        records_path,
+        cache,
+        prepared,
         reader_request.is_some(),
     )?;
-    if let Some((location, request)) = location
+    // 通知独立于读取定位和 IPC 应答。此时配置锁、目录记录锁已释放。
+    if let Some(revision) = revision {
+        notify_committed(LibraryImportsCommittedEvent {
+            root: root.path.clone(),
+            revision,
+        });
+    }
+    if let Some((location, request)) = reader_location
         .zip(reader_request)
         .filter(|(_, request)| cache.is_latest_external_reader_request(*request))
     {
@@ -287,7 +326,7 @@ fn commit_imports(
     cache: &DownloadedLibraryCache,
     prepared: &[PreparedImport],
     for_reading: bool,
-) -> anyhow::Result<(ImportReport, Option<ExternalReaderLocation>)> {
+) -> anyhow::Result<CommittedImport> {
     // 配置保存/恢复与正式发布同序；CATALOG_LOCK 同时隔离导入、删除和记录写入。
     let config_guard = write_guard();
     root.verify(config, &config_guard)?;
@@ -366,8 +405,12 @@ fn commit_imports(
                     chapter_paths: HashMap::new(),
                 }
             });
-            cache.record_committed_imports(&root.path, committed_books);
-            Ok((report, reader_location))
+            let revision = cache.record_committed_imports(&root.path, committed_books);
+            Ok(CommittedImport {
+                report,
+                reader_location,
+                revision,
+            })
         }
         Err(mut error) => {
             for (target, staging) in published.into_iter().rev() {
@@ -554,6 +597,7 @@ mod tests {
                 &self.records,
                 &DownloadedLibraryCache::new(),
                 None,
+                |_| {},
             )
             .unwrap()
         }
@@ -630,6 +674,7 @@ mod tests {
             &test.records,
             &DownloadedLibraryCache::new(),
             None,
+            |_| panic!("已切换根目录的请求不能发出入库通知"),
         )
         .is_err());
         assert!(!test.library.exists());
@@ -730,8 +775,16 @@ mod tests {
         let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
         let cache = DownloadedLibraryCache::new();
         let request = cache.begin_external_reader_request();
-        let report =
-            import_batch(&paths, &root, &config, &test.records, &cache, Some(request)).unwrap();
+        let report = import_batch(
+            &paths,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(request),
+            |_| {},
+        )
+        .unwrap();
         let target = report.reader_target.unwrap();
         let id = content_id(&source);
         assert_eq!(report.comic_ids, [id]);
@@ -789,9 +842,16 @@ mod tests {
                 let cache = DownloadedLibraryCache::new();
                 let complete = |path: &Path, request| {
                     let paths = [path.to_string_lossy().into_owned()];
-                    let result =
-                        import_batch(&paths, &root, &config, &test.records, &cache, Some(request))
-                            .map_err(|error| CommandError::from("导入失败", error));
+                    let result = import_batch(
+                        &paths,
+                        &root,
+                        &config,
+                        &test.records,
+                        &cache,
+                        Some(request),
+                        |_| {},
+                    )
+                    .map_err(|error| CommandError::from("导入失败", error));
                     super::super::finish_external_import(&cache, Some(request), result)
                 };
                 let first = complete(&current, cache.begin_external_reader_request()).unwrap();
@@ -829,6 +889,104 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn late_commit_notifies_the_library_when_the_old_reader_response_is_cancelled() {
+        use crate::commands::library_commands::reconcile_committed_imports;
+
+        let test = TestLibrary::new();
+        let source = test.root.join("replayed.cbz");
+        let next = test.root.join("next.cbz");
+        write_cbz(&source, "001.png");
+        write_cbz(&next, "002.png");
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        let old_request = cache.begin_external_reader_request();
+        let original =
+            prepare_imports(&[source.to_string_lossy().into_owned()], &root.path, true).unwrap();
+
+        let replay_request = cache.begin_external_reader_request();
+        let replay = [(
+            source.clone(),
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into()),
+        )];
+        let failed = publish_imports(
+            &replay,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(replay_request),
+            |_| panic!("失败的重放尚未提交作品"),
+        )
+        .unwrap();
+        assert!(failed.comic_ids.is_empty());
+        assert_eq!(failed.errors.len(), 1);
+
+        let next_request = cache.begin_external_reader_request();
+        let mut next_revision = 0;
+        let active_token = import_batch(
+            &[next.to_string_lossy().into_owned()],
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(next_request),
+            |event| next_revision = event.revision,
+        )
+        .unwrap()
+        .reader_target
+        .unwrap()
+        .token;
+        let in_flight = cache.begin_at(&test.library);
+        assert_eq!(in_flight.generation, next_revision);
+        let mut stale_scan = scan_downloaded_comics(&test.library).unwrap();
+        let late_id = content_id(&source);
+        assert!(!stale_scan.comics.iter().any(|comic| comic.id == late_id));
+
+        let mut notified = false;
+        let result = publish_imports(
+            &original,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(old_request),
+            |event| {
+                notified = true;
+                assert_eq!(event.root, test.library);
+                assert!(event.revision > next_revision);
+                assert!(!cache.is_current(&in_flight));
+                let ticket = cache.begin_at(&event.root);
+                assert_eq!(ticket.generation, event.revision);
+                let catalog = LibraryCatalog::load_for_scan(&test.records).unwrap();
+                let removed = catalog.removed_ids(&event.root);
+                let confirmed = reconcile_committed_imports(
+                    &mut stale_scan,
+                    &event.root,
+                    &removed,
+                    &ticket.pending_imports,
+                );
+                assert!(stale_scan.comics.iter().any(|comic| comic.id == late_id));
+                let visible: Vec<_> = stale_scan.comics.iter().collect();
+                assert!(cache.publish_scan(&ticket, &visible, Vec::new(), None, &confirmed));
+            },
+        )
+        .map_err(|error| CommandError::from("导入失败", error));
+        assert!(notified);
+        let result = super::super::finish_external_import(&cache, Some(old_request), result);
+        assert_eq!(
+            result.err().unwrap().kind,
+            crate::errors::CommandErrorKind::Cancelled
+        );
+        assert!(cache.external_reader(&active_token).is_some());
+        assert!(cache.comic(&test.library, late_id).is_some());
+        assert!(cache
+            .begin_at(&test.root.join("library-b"))
+            .pending_imports
+            .is_empty());
     }
 
     #[test]
@@ -876,7 +1034,8 @@ mod tests {
         let config = test.config(&test.library);
         let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
         let cache = DownloadedLibraryCache::new();
-        let report = import_batch(&paths, &root, &config, &test.records, &cache, None).unwrap();
+        let report =
+            import_batch(&paths, &root, &config, &test.records, &cache, None, |_| {}).unwrap();
         assert_eq!((report.imported, report.skipped), (2, 1));
         set_time(middle_id, 2);
         set_time(tied_id, 3);
@@ -951,7 +1110,8 @@ mod tests {
         let config = test.config(&test.library);
         let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
         let cache = DownloadedLibraryCache::new();
-        let report = import_batch(&paths, &root, &config, &test.records, &cache, None).unwrap();
+        let report =
+            import_batch(&paths, &root, &config, &test.records, &cache, None, |_| {}).unwrap();
         assert_eq!((report.imported, report.skipped), (2, 0));
         assert_eq!(report.comic_ids, ids);
         assert!(serde_json::to_value(report)
@@ -990,7 +1150,7 @@ mod tests {
         assert!(cache.publish_scan(&ticket, &visible, Vec::new(), None, &confirmed));
         assert!(cache.begin_at(&test.library).pending_imports.is_empty());
 
-        import_batch(&paths, &root, &config, &test.records, &cache, None).unwrap();
+        import_batch(&paths, &root, &config, &test.records, &cache, None, |_| {}).unwrap();
         test.remove_record(ids[0]);
         let removed = LibraryCatalog::load_for_scan(&test.records)
             .unwrap()

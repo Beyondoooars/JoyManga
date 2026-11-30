@@ -59,11 +59,16 @@ const { default: SettingsNetworkPanel } = await import('../src/panes/settings/Se
 const { default: ReaderDialog } = await import('../src/dialogs/ReaderDialog.vue')
 const { default: WeeklyPane } = await import('../src/panes/WeeklyPane.vue')
 const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPane/components/DownloadedComicCard.vue')
+const { default: DownloadedPane } = await import('../src/panes/DownloadedPane/DownloadedPane.vue')
 vueLoader.deregister()
 
 function node(type, text = '') {
+  const events = new EventTarget()
   return markRaw({
     type, text, children: [], props: {}, style: {}, parent: null,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
     get isConnected() {
       return this.type === 'body' || this.type === 'root' || !!this.parent?.isConnected
     },
@@ -203,7 +208,7 @@ test('manual archive sends the card root when the config event is late and inval
   let backendRoot = rootA
   const invoke = t.mock.fn(async (command, args) => {
     if (command === 'get_downloaded_comics') {
-      return { root: backendRoot, complete: true, comics: [comicIn(backendRoot)] }
+      return { root: backendRoot, complete: true, comics: [comicIn(backendRoot)], revision: 0 }
     }
     assert.equal(command, 'promote_comic_archive')
     assert.equal(args.comicId, 70)
@@ -349,7 +354,7 @@ test('external open starts the reader from the commit even while the first refre
   t.mock.method(commands, 'setNetworkVpn', async () => {})
   t.mock.method(commands, 'setNetworkMetered', async () => {})
   const old = { id: -3, name: '旧书', chapterInfos: [] }
-  const scan = t.mock.method(commands, 'getDownloadedComics', async () => ok({ comics: [old], complete: true, root }))
+  const scan = t.mock.method(commands, 'getDownloadedComics', async () => ok({ comics: [old], complete: true, root, revision: 0 }))
   let committed = false
   const importing = t.mock.method(commands, 'importLocalComics', async () => {
     committed = true
@@ -465,6 +470,151 @@ test('external reader keeps the current token across chapters and ignores a late
   assert.deepEqual(read.mock.calls.map(({ arguments: args }) => args), [
     [-10, -11, 'old-token'], [-10, -11, 'new-token'], [-10, -12, 'new-token'],
   ])
+})
+
+test('a late import commit refreshes the current library pane independently of the old WebView reply', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const bridge = mockAndroid(t)
+  const root = '/private/library'
+  bridge.libraryPath = () => root
+  bridge.notifyOpenFileReadyForPage = t.mock.fn()
+  for (const name of ['configChangedEvent', 'sessionChangedEvent', 'comicArchiveEvent', 'favoriteChangedEvent']) {
+    t.mock.method(events[name], 'listen', async () => () => {})
+  }
+  const subscribe = Promise.withResolvers()
+  let listenCount = 0
+  let receiveCommit
+  t.mock.method(events.libraryImportsCommittedEvent, 'listen', async (receive) => {
+    if (++listenCount === 2) await subscribe.promise
+    receiveCommit = receive
+    return () => {}
+  })
+  const getConfig = t.mock.method(commands, 'getConfig', async () => ({
+    ...config, androidStorageInitialized: true, downloadDir: root,
+  }))
+  t.mock.method(commands, 'getSession', async () => ({ sessionEpoch: 1, profile: null }))
+  t.mock.method(commands, 'getApiDomainPresets', async () => [])
+  t.mock.method(commands, 'getStartupNotices', async () => [])
+  t.mock.method(commands, 'setNetworkVpn', async () => {})
+  t.mock.method(commands, 'setNetworkMetered', async () => {})
+  t.mock.method(commands, 'diagnoseLibrary', async () => ok({ kind: 'Ready', skipped: [] }))
+  const comic = (id, name) => ({ id, name, isDownloaded: true, chapterInfos: [] })
+  const beforeSubscribe = comic(-10, '订阅前已入库')
+  const next = comic(-20, '下一本')
+  const late = comic(-30, '迟到提交')
+  const snapshot = (revision, comics) => ok({ root, complete: true, revision, comics })
+  let committed = snapshot(0, [])
+  const scan = t.mock.method(commands, 'getDownloadedComics', async () => committed)
+  const oldReply = Promise.withResolvers()
+  let attempts = 0
+  const emitCommit = (revision, committedRoot = root) => receiveCommit({ payload: { root: committedRoot, revision } })
+  t.mock.method(commands, 'importLocalComics', async () => {
+    if (++attempts === 1) return oldReply.promise
+    if (attempts === 2) return ok({ imported: 0, skipped: 0, errors: ['存储空间不足'], comicIds: [] })
+    committed = snapshot(2, [next, beforeSubscribe])
+    emitCommit(2)
+    return ok({ imported: 1, skipped: 0, errors: [], comicIds: [next.id], readerTarget: {
+      token: 'active-reader', comicId: next.id, comicTitle: next.name, chapterIds: [-21],
+    } })
+  })
+  const navigate = t.mock.fn()
+  const Host = defineComponent({
+    setup() {
+      const { appReady } = useAppBootstrap({ onNavigateToTab: navigate })
+      return () => appReady.value ? h(DownloadedPane) : h('main')
+    },
+  })
+  const mountHost = () => mount(t, Host, { prepare(store) {
+    store.currentTabName = 'downloaded'
+    for (const name of ['initDownloadListener', 'initSpeedListener']) {
+      t.mock.method(store, name, async () => {})
+    }
+    t.mock.method(store, 'initBackgroundFailureListener', () => () => {})
+  } })
+  const open = (page, id, filename) => windowEvents.dispatchEvent(new CustomEvent('jm-open-file', {
+    cancelable: true, detail: { id, pageId: bridge.notifyOpenFileReadyForPage.mock.calls[page].arguments[0], path: `/staging/${filename}` },
+  }))
+  const flushPane = async () => {
+    await settle()
+    t.mock.timers.tick(120)
+    await settle()
+  }
+
+  const original = mountHost()
+  await settle()
+  open(0, 'original', 'replayed.cbz')
+  await settle()
+  assert.equal(attempts, 1)
+  original.app.unmount()
+  const current = mountHost()
+  await settle()
+  assert.equal(getConfig.mock.callCount(), 1)
+  assert.equal(bridge.notifyOpenFileReadyForPage.mock.callCount(), 1)
+  assert.equal(scan.mock.callCount(), 0)
+
+  // 在新页面订阅以前提交的作品由首次扫描发现。
+  committed = snapshot(1, [beforeSubscribe])
+  subscribe.resolve()
+  await flushPane()
+  assert.match(textOf(current.root), /订阅前已入库/)
+  open(1, 'replay', 'replayed.cbz')
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 1)
+  assert.match(current.message.error.mock.calls[0].arguments[0], /存储空间不足/)
+
+  open(1, 'next', 'next.cbz')
+  await flushPane()
+  assert.match(textOf(current.root), /下一本/)
+  assert.equal(scan.mock.callCount(), 2)
+  assert.equal(current.store.activeReaderTarget.readerToken, 'active-reader')
+
+  const outdated = committed
+  const pendingScan = Promise.withResolvers()
+  scan.mock.mockImplementationOnce(() => pendingScan.promise)
+  current.store.invalidateDownloadedLibrary()
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 3)
+  committed = snapshot(3, [late, next, beforeSubscribe])
+  oldReply.resolve({ status: 'error', error: { kind: 'Cancelled' } })
+  await settle()
+  assert.doesNotMatch(textOf(current.root), /迟到提交/)
+  emitCommit(3)
+  await settle()
+  pendingScan.resolve(outdated)
+  await flushPane()
+  assert.match(textOf(current.root), /迟到提交/)
+  assert.equal(scan.mock.callCount(), 4)
+  assert.equal(current.store.activeReaderTarget.readerToken, 'active-reader')
+  assert.equal(navigate.mock.callCount(), 1)
+  assert.equal(current.message.success.mock.callCount(), 1)
+  assert.equal(current.message.error.mock.callCount(), 1)
+  assert.equal(original.message.error.mock.callCount(), 0)
+
+  // 若新快照先到，迟送的同根通知不重复扫描，其他根的事件也不影响它。
+  committed = snapshot(4, [comic(-40, '扫描先显示'), late, next, beforeSubscribe])
+  current.store.invalidateDownloadedLibrary()
+  await flushPane()
+  assert.match(textOf(current.root), /扫描先显示/)
+  emitCommit(4)
+  emitCommit(100, '/other-root')
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 5)
+  assert.equal(current.store.downloadedComicsStale, false)
+
+  // 后端已切根而配置事件还在途时，旧根通知也不能把新根的快照提前装入页面。
+  const otherRoot = '/other-root'
+  committed = ok({ root: otherRoot, complete: true, revision: 6, comics: [comic(-50, '新根的书')] })
+  emitCommit(5)
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 6)
+  assert.doesNotMatch(textOf(current.root), /新根的书/)
+  current.store.applyConfig({ ...current.store.authoritativeConfig, downloadDir: otherRoot, revision: 2 })
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 7)
+  assert.match(textOf(current.root), /新根的书/)
+  emitCommit(5)
+  await flushPane()
+  assert.equal(scan.mock.callCount(), 7)
 })
 
 function mountSettingsData(t) {

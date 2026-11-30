@@ -111,6 +111,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             DownloadAllFavoritesEvent,
             BackgroundFailureEvent,
             crate::events::ConfigChangedEvent,
+            crate::events::LibraryImportsCommittedEvent,
             crate::events::SessionChangedEvent,
             crate::events::FavoriteChangedEvent,
             crate::events::ComicArchiveEvent,

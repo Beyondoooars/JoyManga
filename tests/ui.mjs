@@ -252,6 +252,7 @@ let omitImportFromNextScan = false
 let latestReaderLocation
 let lastScannedIds = []
 let importRootGeneration = 0
+let libraryRevision = 0
 function trackImportRoot(previousRoot) {
   if (previousRoot !== config.downloadDir) importRootGeneration++
 }
@@ -523,7 +524,7 @@ window.__uiFixtureInvoke = async (command, args) => {
     lastScannedIds = visible.map((comic) => comic.id)
     externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir,
       rawIds: rawComics.map((comic) => comic.id), ids: lastScannedIds })
-    return { comics: structuredClone(visible), complete: true, root: config.downloadDir }
+    return { comics: structuredClone(visible), complete: true, root: config.downloadDir, revision: libraryRevision }
   }
   if (command === 'get_download_tasks') return structuredClone(tasks)
   if (command === 'save_config') {
@@ -719,6 +720,7 @@ window.__uiFixtureInvoke = async (command, args) => {
       externalOpenTrace.push({ action: 'commit', libraryDir: root })
     }
     const report = { imported: existing ? 0 : 1, skipped: existing ? 1 : 0, errors: [], comicIds: [book.id] }
+    emitEvent('library-imports-committed-event', { root, revision: ++libraryRevision })
     if (!args.forReading) return report
     const readerTarget = {
       token: `reader-${externalOpenTrace.length}`,

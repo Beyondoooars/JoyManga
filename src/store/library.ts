@@ -3,7 +3,7 @@ import { commands, type ArchiveStage, type Comic, type ComicArchiveEvent, type L
 import type { ProgressData } from '../types.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 
-export function createLibrary(pickedComic: Ref<Comic | undefined>) {
+export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoot: () => string | undefined) {
   const downloadedComics = ref<Comic[]>([])
   const downloadedLibraryRoot = ref<string>()
   const downloadedComicsLoaded = ref(false)
@@ -28,6 +28,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
     return ids
   })
   let libraryRefresh: { epoch: number; promise: Promise<boolean> } | undefined
+  let observedImportRevision = 0
   let diagnosisRequest = 0
 
   function clearComicDownloadMarkers(comic: Comic) {
@@ -80,9 +81,15 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
           if (result.error.kind === 'Storage') downloadedLibraryComplete.value = false
           throw result.error
         }
+        // 后端可能先切根，配置事件仍在传递。等配置更新后由页面重新扫描。
+        const currentRoot = getLibraryRoot()
+        if (currentRoot !== undefined && result.data.root !== currentRoot) return false
         downloadedLibraryComplete.value = result.data.complete
         downloadedLibraryRoot.value = result.data.root
         downloadedComics.value = result.data.comics
+        if (result.data.complete) {
+          observedImportRevision = Math.max(observedImportRevision, result.data.revision)
+        }
         downloadedComicsLoaded.value = true
         downloadedComicsStale.value = false
         libraryRefreshError.value = ''
@@ -122,6 +129,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
     downloadedLibraryEpoch.value++
     downloadedComicsStale.value = true
     if (clear) {
+      observedImportRevision = 0
       downloadedLibraryResetEpoch.value++
       sessionDownloadedComicIds.value.clear()
       sessionRemovedComicIds.value.clear()
@@ -136,6 +144,13 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
         clearComicDownloadMarkers(pickedComic.value)
       }
     }
+  }
+
+  function handleImportsCommitted(revision: number) {
+    // 事件可能晚于已包含该次提交的扫描回执，也可能在旧扫描进行中到达。
+    if (revision <= observedImportRevision) return
+    observedImportRevision = revision
+    invalidateDownloadedLibrary()
   }
 
   // 正在执行 CBZ 自动整合（合并/命名整理）的漫画：下载完成前不可阅读打开的窗口期。
@@ -251,6 +266,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
     archiveFailures,
     archiveFailure,
     handleArchiveEvent,
+    handleImportsCommitted,
     applyCompletedDownload,
   }
 }
