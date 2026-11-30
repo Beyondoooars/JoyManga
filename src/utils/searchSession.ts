@@ -6,7 +6,7 @@
  * - 每个变体自己的服务端页游标与缓冲；
  * - 整个会话共享的 `seen`，保证跨页、跨变体都不重复；
  * - `ordered`：按展示顺序追加的合并结果，只增不改；
- * - 语言筛选是合并流上的谓词，填页时会继续向后取页，避免「当前页全被筛掉」的空页。
+ * - 语言和内容标签在同一合并流上筛选；填页时按预算继续向后取页。
  *
  * 模块不依赖 Vue/Tauri，便于用 node 测试。
  */
@@ -14,6 +14,7 @@
 import type { Comic, ComicInSearch, SearchSort } from '../bindings'
 import type { SearchFilter, SearchLanguageInfo } from './searchLanguage.ts'
 import { detectSearchLanguage, matchesLanguageFilter } from './searchLanguage.ts'
+import { searchContentTags, type SearchContentTag } from './searchTags.ts'
 
 export const SEARCH_PAGE_SIZE = 80
 /** 每个变体在每个逻辑页最多扫多少个服务端页，防止筛选稀疏时无限请求 */
@@ -62,25 +63,31 @@ export class SearchSession {
   private readonly seen = new Set<number>()
   private readonly warnings: string[] = []
   private readonly languageCache = new Map<number, SearchLanguageInfo>()
+  private readonly tagsByComic = new Map<number, string[]>()
+  private readonly tags = new Map<string, SearchContentTag>()
   private ordered: ComicInSearch[] = []
   private convertedKeyword: string | null = null
   private filter: SearchFilter = 'all'
+  private contentTag: string | null
   private orderMode: OrderMode
   private alternateTurn = 0
   private firstFetch = true
   private redirectComic: Comic | null = null
-  private visibleCache: { filter: SearchFilter; length: number; items: ComicInSearch[] } | null = null
+  private visibleCache: { length: number; items: ComicInSearch[] } | null = null
+  private pendingFetch: Promise<void> | null = null
 
   constructor(options: {
     keyword: string
     sort: SearchSort
     filter?: SearchFilter
+    contentTag?: string | null
     fetcher: DualSearchFetcher
   }) {
     this.fetcher = options.fetcher
     this.orderMode = options.sort === 'Latest' ? 'updateAt' : 'alternate'
-    // 重建会话时可能沿用界面上的语言筛选；默认 all 只用于首次搜索。
+    // 同一关键词重新排序时沿用两项筛选。
     this.filter = options.filter ?? 'all'
+    this.contentTag = options.contentTag ?? null
     this.streams = [this.createStream('original', options.keyword, 1)]
   }
 
@@ -107,20 +114,30 @@ export class SearchSession {
 
   private visibleItems(): ComicInSearch[] {
     const cache = this.visibleCache
-    if (cache !== null && cache.filter === this.filter && cache.length === this.ordered.length) {
+    if (cache !== null && cache.length === this.ordered.length) {
       return cache.items
     }
     const items =
-      this.filter === 'all'
+      this.filter === 'all' && this.contentTag === null
         ? this.ordered
-        : this.ordered.filter((comic) => matchesLanguageFilter(this.languageInfo(comic), this.filter))
-    this.visibleCache = { filter: this.filter, length: this.ordered.length, items }
+        : this.ordered.filter((comic) => this.matchesContentTag(comic.id)
+          && (this.filter === 'all' || matchesLanguageFilter(this.languageInfo(comic), this.filter)))
+    this.visibleCache = { length: this.ordered.length, items }
     return items
   }
 
-  setFilter(filter: SearchFilter): void {
+  private matchesContentTag(comicId: number): boolean {
+    return this.contentTag === null || this.tagsByComic.get(comicId)?.includes(this.contentTag) === true
+  }
+
+  setFilter(filter: SearchFilter, contentTag: string | null = null): void {
     this.filter = filter
+    this.contentTag = contentTag
     this.visibleCache = null
+  }
+
+  get contentTags(): SearchContentTag[] {
+    return [...this.tags.values()]
   }
 
   get convertedKeywordValue(): string | null {
@@ -171,7 +188,7 @@ export class SearchSession {
    * 双变体的并集大小无法预先知道，返回 null。
    */
   get exactTotal(): number | null {
-    if (this.filter !== 'all') return null
+    if (this.filter !== 'all' || this.contentTag !== null) return null
     if (this.streams.length !== 1) return null
     const total = this.streams[0].total
     return total !== null && total >= 0 ? total : null
@@ -182,7 +199,7 @@ export class SearchSession {
     if (this.filter === 'all' || this.filter === 'fullColor') return 0
     let count = 0
     for (const comic of this.ordered) {
-      if (this.languageInfo(comic).unknown) count++
+      if (this.matchesContentTag(comic.id) && this.languageInfo(comic).unknown) count++
     }
     return count
   }
@@ -202,10 +219,15 @@ export class SearchSession {
    * 继续取页、合并、筛选，直到当前筛选下至少有 `target` 条可见结果，
    * 或两个变体都结束/把本轮的扫描预算用完。
    */
-  async ensureVisible(target: number): Promise<void> {
+  async ensureVisible(target: number, isCurrent = () => true): Promise<void> {
     const budget = new Map<StreamKey, number>()
-    while (this.visibleItems().length < target) {
+    while (isCurrent() && this.visibleItems().length < target) {
       if (this.redirectComic !== null) return
+      // 切换筛选时，已有请求仍可填充共享缓存；同一个变体游标不重复请求。
+      if (this.pendingFetch !== null) {
+        await this.pendingFetch
+        continue
+      }
 
       const need = this.streams.filter(
         (stream) =>
@@ -215,7 +237,10 @@ export class SearchSession {
           (budget.get(stream.key) ?? 0) < MAX_SCAN_PAGES_PER_VARIANT,
       )
       if (need.length > 0) {
-        await this.fetchRound(need, budget)
+        this.pendingFetch = this.fetchRound(need, budget).finally(() => {
+          this.pendingFetch = null
+        })
+        await this.pendingFetch
         continue
       }
 
@@ -316,6 +341,11 @@ export class SearchSession {
     for (const comic of page.content) {
       if (this.seen.has(comic.id)) continue
       this.seen.add(comic.id)
+      const tags = searchContentTags(comic)
+      this.tagsByComic.set(comic.id, tags.map(({ id }) => id))
+      for (const tag of tags) {
+        if (!this.tags.has(tag.id)) this.tags.set(tag.id, tag)
+      }
       stream.buffer.push(comic)
     }
     stream.total = page.total
