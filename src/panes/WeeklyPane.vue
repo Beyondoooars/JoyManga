@@ -11,8 +11,8 @@ const store = useStore()
 const message = useMessage()
 
 const weeklyInfo = ref<GetWeeklyInfoRespData>()
-const selectedCategoryId = ref<string>('')
-const currentWeeklyTypeId = ref<string>('')
+const selectedIssueId = ref('')
+const selectedTypeId = ref('')
 const loading = ref(false)
 const infoLoading = ref(true)
 const infoUnavailable = ref(false)
@@ -25,14 +25,16 @@ let epochStaleWhileInactive = false
 let requestGeneration = 0
 let activeRequestKey = ''
 
-const categories = computed(() => weeklyInfo.value?.categories ?? [])
-const activeCategoryLabel = computed(
-  () => categories.value.find((category) => category.id === selectedCategoryId.value)?.time ?? '',
+const issueOptions = computed(() =>
+  (weeklyInfo.value?.categories ?? []).flatMap(({ id, time, title }) =>
+    id ? [{ label: time || title || id, value: id }] : [],
+  ),
 )
-// 期数选择：小框点开后可在弹层里上下滑动，直接跳到任意一期
-const categoryOptions = computed(() =>
-  categories.value.map((category) => ({ label: category.time, value: category.id })),
+const typeOptions = computed(() =>
+  (weeklyInfo.value?.type ?? []).flatMap(({ id, title }) => id ? [{ label: title || id, value: id }] : []),
 )
+const activeIssueLabel = computed(() => issueOptions.value.find(({ value }) => value === selectedIssueId.value)?.label)
+const activeTypeLabel = computed(() => typeOptions.value.find(({ value }) => value === selectedTypeId.value)?.label)
 
 async function initWeeklyInfo() {
   infoLoading.value = true
@@ -58,25 +60,20 @@ async function initWeeklyInfo() {
     return
   }
 
-  // 按照需求：仅保留日漫，省去分类切换
-  const filteredTypes = (result.data.type ?? []).filter((t) => t.id === 'manga')
-  const defaultType = filteredTypes[0] ?? (result.data.type ?? [])[0]
-
-  weeklyInfo.value = { ...result.data, type: filteredTypes }
+  weeklyInfo.value = result.data
   infoLoading.value = false
 
-  const firstCategory = result.data.categories?.[0]
-
-  if (firstCategory?.id === undefined || defaultType?.id === undefined) {
-    message.warning('每周必看暂时没有可用分类')
+  const firstIssue = issueOptions.value[0]
+  const defaultType = typeOptions.value.find(({ value }) => value === 'manga') ?? typeOptions.value[0]
+  if (!firstIssue || !defaultType) {
+    message.warning('每周必看暂时没有可用期数或分类')
     infoUnavailable.value = true
     return
   }
 
-  selectedCategoryId.value = firstCategory.id
-  currentWeeklyTypeId.value = defaultType.id
+  selectedIssueId.value = firstIssue.value
+  selectedTypeId.value = defaultType.value
   initialized = true
-  await getWeekly()
 }
 
 onMounted(() => {
@@ -103,7 +100,7 @@ onUnmounted(() => {
 })
 
 watch(
-  () => [selectedCategoryId.value, currentWeeklyTypeId.value],
+  [selectedIssueId, selectedTypeId],
   () => {
     if (!initialized) return
     store.getWeeklyResult = undefined
@@ -124,20 +121,25 @@ watch(() => store.sessionEpoch, () => {
 })
 
 async function getWeekly() {
-  if (!isMounted) return
-  if (selectedCategoryId.value === '' || currentWeeklyTypeId.value === '') return
-  const requestKey = `${selectedCategoryId.value}:${currentWeeklyTypeId.value}`
+  const issueId = selectedIssueId.value
+  const typeId = selectedTypeId.value
+  if (!isMounted || !issueId || !typeId) return
+  const requestKey = `${issueId}:${typeId}`
   if (loading.value && activeRequestKey === requestKey) return
   activeRequestKey = requestKey
   const generation = ++requestGeneration
   const epoch = store.sessionEpoch
   const observedRevision = store.favoriteRevision
   const libraryResetEpoch = store.downloadedLibraryResetEpoch
+  const isCurrentRequest = () =>
+    isMounted && generation === requestGeneration && epoch === store.sessionEpoch
+    && issueId === selectedIssueId.value && typeId === selectedTypeId.value
+
   loading.value = true
   loadError.value = null
   try {
-    const result = await commands.getWeekly(selectedCategoryId.value, currentWeeklyTypeId.value)
-    if (!isMounted || generation !== requestGeneration || epoch !== store.sessionEpoch) return
+    const result = await commands.getWeekly(issueId, typeId)
+    if (!isCurrentRequest()) return
     if (result.status === 'error') {
       console.error(result.error)
       loadError.value = `${result.error.err_title}：${result.error.err_message}`
@@ -153,15 +155,13 @@ async function getWeekly() {
       store.recordFavorite(comic.id, comic.is_favorite === true, epoch, observedRevision)
     }
   } catch (error) {
-    if (!isMounted || generation !== requestGeneration) return
+    if (!isCurrentRequest()) return
     console.error(error)
     loadError.value = getErrorMessage(error)
     message.error(`获取每周必看失败：${loadError.value}`)
   } finally {
     // 无论成功、失败还是被拒绝，都要结束本次请求的加载态
-    if (generation === requestGeneration) {
-      loading.value = false
-    }
+    if (isCurrentRequest()) loading.value = false
   }
 }
 </script>
@@ -198,18 +198,24 @@ async function getWeekly() {
         <div class="weekly-title">
           <h2 id="weekly-heading">每周必看</h2>
           <n-popselect
-            v-model:value="selectedCategoryId"
-            :options="categoryOptions"
+            v-model:value="selectedIssueId"
+            :options="issueOptions"
             trigger="click"
             size="small"
-            scrollable
-            :disabled="categories.length === 0">
-            <button
-              type="button"
-              class="issue-select"
-              :disabled="categories.length === 0"
-              aria-label="选择榜单期数">
-              <span>{{ activeCategoryLabel || '选择期数' }}</span>
+            scrollable>
+            <button type="button" class="issue-select" aria-label="选择榜单期数">
+              <span>{{ activeIssueLabel || '选择期数' }}</span>
+              <PhCaretDown :size="13" weight="bold" aria-hidden="true" />
+            </button>
+          </n-popselect>
+          <n-popselect
+            v-model:value="selectedTypeId"
+            :options="typeOptions"
+            trigger="click"
+            size="small"
+            scrollable>
+            <button type="button" class="issue-select" aria-label="选择榜单分类">
+              <span>{{ activeTypeLabel || '选择分类' }}</span>
               <PhCaretDown :size="13" weight="bold" aria-hidden="true" />
             </button>
           </n-popselect>
@@ -244,8 +250,8 @@ async function getWeekly() {
       <div v-else-if="store.getWeeklyResult" class="weekly-body" :aria-busy="loading">
         <div v-if="store.getWeeklyResult.list.length === 0" class="jm-empty">
           <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
-          <strong>该期榜单暂无内容</strong>
-          <p>换一个周期看看。</p>
+          <strong>该期该分类暂无内容</strong>
+          <p>可选择其他期数或分类。</p>
         </div>
         <div v-else class="cover-grid">
           <ComicCard
@@ -258,7 +264,7 @@ async function getWeekly() {
             :comic-author="comic.author ?? ''"
             :comic-category="comic.category ?? { id: null, title: null }"
             :comic-category-sub="comic.category_sub ?? { id: null, title: null }"
-            :comic-downloaded="comic.is_downloaded ?? false"
+            :comic-downloaded="comic.is_downloaded ?? null"
             :downloaded-epoch="weeklyResultLibraryEpoch" />
         </div>
       </div>
@@ -288,8 +294,9 @@ async function getWeekly() {
 .weekly-title {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
 }
 
 .weekly-title h2 {

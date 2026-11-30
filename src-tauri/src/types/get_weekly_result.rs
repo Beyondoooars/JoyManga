@@ -1,12 +1,9 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
 
 use crate::{
-    library_catalog::create_id_to_dir_map,
     responses::{string_to_i64, ComicInWeeklyRespData, GetWeeklyRespData},
     types::{Category, CategorySub},
 };
@@ -18,21 +15,18 @@ pub struct GetWeeklyResult {
 }
 
 impl GetWeeklyResult {
-    pub fn from_resp_data(app: &AppHandle, resp_data: GetWeeklyRespData) -> anyhow::Result<Self> {
-        let id_to_dir_map = create_id_to_dir_map(app).context("创建漫画ID到下载目录映射失败")?;
-
-        let list = resp_data
-            .list
-            .into_iter()
-            .map(|comic| ComicInWeekly::from_resp_data(comic, &id_to_dir_map))
-            .collect();
-
-        let get_weekly_result = GetWeeklyResult {
+    pub fn from_resp_data(
+        resp_data: GetWeeklyRespData,
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
+    ) -> Self {
+        Self {
             total: resp_data.total,
-            list,
-        };
-
-        Ok(get_weekly_result)
+            list: resp_data
+                .list
+                .into_iter()
+                .map(|comic| ComicInWeekly::from_resp_data(comic, id_to_dir_map))
+                .collect(),
+        }
     }
 }
 
@@ -51,16 +45,18 @@ pub struct ComicInWeekly {
     pub liked: bool,
     pub is_favorite: bool,
     pub update_at: i64,
-    pub is_downloaded: bool,
-    pub comic_download_dir: PathBuf,
+    pub is_downloaded: Option<bool>,
+    pub comic_download_dir: Option<PathBuf>,
 }
 
 impl ComicInWeekly {
-    pub fn from_resp_data(
+    fn from_resp_data(
         resp_data: ComicInWeeklyRespData,
-        id_to_dir_map: &HashMap<i64, PathBuf>,
-    ) -> ComicInWeekly {
-        let mut comic = ComicInWeekly {
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
+    ) -> Self {
+        let (is_downloaded, comic_download_dir) =
+            super::resolve_download_status(resp_data.id, id_to_dir_map);
+        Self {
             id: resp_data.id,
             author: resp_data.author,
             description: resp_data.description,
@@ -71,17 +67,8 @@ impl ComicInWeekly {
             liked: resp_data.liked,
             is_favorite: resp_data.is_favorite,
             update_at: resp_data.update_at,
-            is_downloaded: false,
-            comic_download_dir: PathBuf::new(),
-        };
-
-        comic.update_fields(id_to_dir_map);
-
-        comic
-    }
-
-    pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
-        (self.is_downloaded, self.comic_download_dir) =
-            super::resolve_download_status(self.id, id_to_dir_map);
+            is_downloaded,
+            comic_download_dir,
+        }
     }
 }

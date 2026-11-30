@@ -31,6 +31,7 @@ class MainActivity : TauriActivity() {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         mainActivityState.current?.storageHelper?.onActivityLostCurrent()
         mainActivityState.created(this)
+        AndroidDownloadNotifications.onActivityCreated()
         super.onCreate(savedInstanceState)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         WindowCompat.setDecorFitsSystemWindows(window, true)
@@ -91,9 +92,8 @@ class MainActivity : TauriActivity() {
         networkTracker.unregister()
         storageHelper.destroy()
         appWebView = null
-        if (mainActivityState.destroyed(this) && isFinishing && !mainActivityState.hasLiveActivities) {
-            AndroidDownloadNotifications.clear(applicationContext)
-        }
+        mainActivityState.destroyed(this)
+        AndroidDownloadNotifications.onActivityDestroyed(applicationContext, isChangingConfigurations)
         super.onDestroy()
     }
 
@@ -148,6 +148,8 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface fun requestAllFilesAccess() = storageHelper.requestAllFilesAccess()
         @JavascriptInterface fun canWritePublicDownloads(): Boolean = storageHelper.canWritePublicDownloads()
         @JavascriptInterface fun notifyOpenFileReady() = storageHelper.notifyOpenFileReady(boundWebView)
+        @JavascriptInterface fun notifyOpenFileReadyForPage(pageId: String) =
+            storageHelper.notifyOpenFileReady(boundWebView, pageId)
         @JavascriptInterface fun pickDocuments(id: String, mode: String) = storageHelper.pickDocuments(boundWebView, id, mode)
         @JavascriptInterface fun discardImports(id: String) = storageHelper.discardImports(boundWebView, id)
         @JavascriptInterface fun exportDocuments(id: String, path: String) = storageHelper.exportDocuments(boundWebView, id, path)

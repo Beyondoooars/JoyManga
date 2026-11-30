@@ -77,7 +77,7 @@ async function backup() {
 function restore() {
   openDialogWithBack(dialog, {
     title: '恢复备份',
-    content: '将用备份覆盖当前设置、任务队列、阅读进度、书签和归档设置；已下载的漫画文件不受影响。',
+    content: '将用备份覆盖当前设置和任务队列。备份包含阅读记录或归档设置时，也会恢复这些内容。已下载的漫画文件将保留。',
     positiveText: '选择备份文件',
     negativeText: '取消',
     // 确认后先选文件：Android 的导入文件会在选择回调返回后清理，
@@ -90,17 +90,38 @@ function restore() {
           if (result.status === 'error') throw new Error(result.error.err_message)
           const outcome = result.data
           store.applyConfig(outcome.config, true)
-          store.applySession(await commands.getSession())
           store.resetProgressHistory()
-          let readingNotice = ''
-          if (outcome.readingState !== null) {
-            const imported = store.importReadingStateSnapshot(outcome.readingState)
-            if (imported === 'invalid') readingNotice = '；阅读记录格式无效，已跳过'
-            else if (imported === 'write-failed') readingNotice = '；阅读记录未能保存到本地'
-          }
-          await store.reloadTasks()
           store.invalidateDownloadedLibrary({ clear: true })
-          message.success(readingNotice ? `备份已恢复${readingNotice}` : '备份已恢复')
+
+          const completed = ['设置和任务队列已写入']
+          const retained: string[] = []
+          const failures: string[] = []
+          if (outcome.archiveIntentsRestored === null) retained.push('已保留现有归档设置')
+          if (outcome.readingState === null) {
+            retained.push('备份未包含阅读记录，已保留现有进度和书签')
+          } else {
+            try {
+              const imported = store.importReadingStateSnapshot(outcome.readingState)
+              if (imported === 'invalid') failures.push('阅读记录格式无效，已保留现有进度和书签')
+              else if (imported === 'write-failed') failures.push('阅读记录未能写入，已保留现有进度和书签')
+              else completed.push('阅读进度和书签已恢复')
+            } catch (error) {
+              failures.push(`阅读记录导入失败（${getErrorMessage(error)}）`)
+            }
+          }
+
+          const [session, tasks] = await Promise.allSettled([
+            (async () => store.applySession(await commands.getSession()))(),
+            store.reloadTasks(),
+          ])
+          if (session.status === 'rejected') failures.push(`会话刷新失败（${getErrorMessage(session.reason)}）`)
+          if (tasks.status === 'rejected') failures.push(`任务列表刷新失败（${getErrorMessage(tasks.reason)}）`)
+
+          if (failures.length) {
+            message.warning(['备份部分恢复', ...completed, ...retained, ...failures].join('；'))
+          } else {
+            message.success(['备份已恢复', ...retained].join('；'))
+          }
         })
       })
     },

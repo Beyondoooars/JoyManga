@@ -1,9 +1,18 @@
 // 仅通过 /tests/ui.html 加载；所有 IPC 都在内存中模拟，不读写真实账号或下载文件。
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import App from '../src/App.vue'
 import { useStore } from '../src/store.ts'
 import '../src/styles.css'
+
+const query = new URLSearchParams(location.search)
+const externalOpenMode = query.get('external-open')
+const searchFilterMock = query.get('search-filter-fixture') === '1'
+const androidStorageMock = ['cold', 'permission', 'manual'].includes(externalOpenMode)
+const privateLibraryPath = '/data/user/0/com.joymanga.app/files/library'
+const publicLibraryPath = '/storage/emulated/0/Download/JoyManga'
+if (androidStorageMock) {
+  Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Linux; Android 11) Chrome/87.0 Mobile' })
+}
 
 // 离线夹具不联网请求 GitHub Release API，避免触发 CSP connect-src 报错。
 const originalFetch = window.fetch.bind(window)
@@ -63,6 +72,10 @@ try {
   Object.assign(config, JSON.parse(sessionStorage.getItem('jm-ui-fixture-config') ?? '{}'))
 } catch {
   // Ignore malformed session storage in UI fixtures
+}
+if (androidStorageMock) {
+  config.androidStorageInitialized = externalOpenMode !== 'cold'
+  config.downloadDir = publicLibraryPath
 }
 const removedComics = new Set(JSON.parse(sessionStorage.getItem('jm-ui-fixture-removed') ?? '[]'))
 const comics = Array.from({ length: 25 }, (_, index) => ({
@@ -150,7 +163,7 @@ const tasks = [
   },
 ]
 // ?signed-in=0 可查看未登录的「我的」页；默认展示已登录形态
-const signedIn = new URLSearchParams(location.search).get('signed-in') !== '0'
+const signedIn = query.get('signed-in') !== '0'
 const fixtureProfile = {
   uid: '245871',
   username: '山间读者',
@@ -227,21 +240,76 @@ window.__uiFixtureSetNetwork = ({ vpn, metered, networkKey } = {}) => {
     window.dispatchEvent(new CustomEvent('jm-network-vpn', { detail: { active: vpn, networkKey: networkState.networkKey } }))
   }
 }
+const pendingExternalFiles = []
+let externalFileId = 0
+let externalOpenReady = false
+let allFilesAccess = !androidStorageMock || externalOpenMode === 'manual'
+const externalOpenTrace = []
+window.__uiFixtureExternalOpenTrace = externalOpenTrace
+const importsByRoot = new Map()
+let importRootGeneration = 0
+function trackImportRoot(previousRoot) {
+  if (previousRoot !== config.downloadDir) importRootGeneration++
+}
+let pausedImport
+let resumeImport
+let pausedPicker
+let resumePicker
+window.__uiFixturePausePicker = () => {
+  pausedPicker = new Promise((resolve) => { resumePicker = resolve })
+}
+window.__uiFixtureResumePicker = () => {
+  resumePicker?.()
+  resumePicker = undefined
+  pausedPicker = undefined
+}
+window.__uiFixturePauseImport = () => {
+  pausedImport = new Promise((resolve) => { resumeImport = resolve })
+}
+window.__uiFixtureResumeImport = () => {
+  resumeImport?.()
+  resumeImport = undefined
+  pausedImport = undefined
+}
+window.__uiFixtureChangeLibrary = (downloadDir, notify = true) => {
+  const previousRoot = config.downloadDir
+  config.downloadDir = downloadDir
+  trackImportRoot(previousRoot)
+  config.revision++
+  if (notify) emitEvent('config-changed-event', { config: structuredClone(config) })
+}
+const dispatchExternalFile = (detail) => window.dispatchEvent(new CustomEvent('jm-open-file', { detail }))
+window.__uiFixtureOpenFile = (name = 'travel.cbz') => {
+  const id = `open-${++externalFileId}`
+  const detail = { id, path: `/data/staging/${id}/${name}` }
+  if (externalOpenReady) dispatchExternalFile(detail)
+  else pendingExternalFiles.push(detail)
+}
+const dispatchStoragePermission = () => {
+  window.dispatchEvent(new CustomEvent('jm-permission-result', { detail: { request: 'storage', granted: allFilesAccess } }))
+}
+window.__uiFixtureGrantStorage = () => {
+  allFilesAccess = true
+  dispatchStoragePermission()
+}
+if (externalOpenMode && externalOpenMode !== 'manual') window.__uiFixtureOpenFile()
+
 if (!window.JmAndroid) {
   window.JmAndroid = {
-    libraryPath: () => config.downloadDir,
+    libraryPath: () => androidStorageMock ? privateLibraryPath : config.downloadDir,
     pickDocuments: (requestId, mode) => {
+      externalOpenTrace.push({ action: 'pick', requestId, mode })
       const paths =
         mode === 'directory'
           ? [config.downloadDir]
           : mode === 'backup'
             ? ['D:/模拟原文件/joymanga-backup.json']
             : ['D:/模拟原文件/旅行.cbz']
-      setTimeout(() => {
+      void Promise.resolve(pausedPicker).then(() => {
         window.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, paths } }))
-      }, 0)
+      })
     },
-    discardImports: () => {},
+    discardImports: (id) => externalOpenTrace.push({ action: 'discard', id }),
     exportDocuments: (requestId) => {
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, exported: 1 } }))
@@ -252,19 +320,87 @@ if (!window.JmAndroid) {
     setKeepScreenOn: () => {},
     setImmersiveMode: () => {},
     setVolumeKeyPaging: () => {},
-    downloadsPath: () => config.downloadDir,
-    hasAllFilesAccess: () => true,
+    downloadsPath: () => androidStorageMock ? publicLibraryPath : config.downloadDir,
+    hasAllFilesAccess: () => allFilesAccess,
     supportsPublicStorage: () => true,
     canWritePublicDownloads: () => true,
     isVpnActive: () => networkState.vpn,
     isMetered: () => networkState.metered,
     networkKey: () => networkState.networkKey,
     networkSnapshot: () => JSON.stringify({ active: networkState.vpn, metered: networkState.metered, networkKey: networkState.networkKey }),
-    requestAllFilesAccess: () => {},
-    notifyOpenFileReady: () => {},
+    requestAllFilesAccess: () => setTimeout(dispatchStoragePermission, 0),
+    notifyOpenFileReady: () => {
+      externalOpenReady = true
+      externalOpenTrace.push({ action: 'ready' })
+      for (const detail of pendingExternalFiles.splice(0)) dispatchExternalFile(detail)
+    },
   }
 }
+
+function createSearchFilterFixture() {
+  const requests = []
+  let pageGate
+  let resumePage
+  window.__uiFixtureSearchTrace = requests
+  window.__uiFixtureHoldSearchPage = () => {
+    pageGate = new Promise((resolve) => { resumePage = resolve })
+  }
+  window.__uiFixtureResumeSearchPage = () => {
+    resumePage?.()
+    resumePage = undefined
+    pageGate = undefined
+  }
+  function item(id, name, category, categorySub = null) {
+    return {
+      id,
+      name,
+      author: '小林',
+      image: '',
+      category: { id: null, title: category },
+      categorySub: { id: null, title: categorySub },
+      liked: false,
+      isFavorite: false,
+      updateAt: 10000 - id,
+      isDownloaded: false,
+      comicDownloadDir: '',
+    }
+  }
+  const firstPage = [
+    item(2000, '【全彩】【汉化】山间旅行', '冒险', '奇幻'),
+    item(2001, '【全彩】【日文】夏の思い出', '冒险'),
+    item(2002, '【汉化】普通冒险故事', '冒险'),
+    item(2003, '【全彩工作室】【汉化】森林漫步', '—'),
+    item(2004, '【全彩】【汉化】校园生活', '校园'),
+    ...Array.from({ length: 75 }, (_, index) => item(2005 + index, `【日文】测试单行册 ${index + 1}`, '日常', '日文')),
+  ]
+  const secondPage = [
+    item(2080, '【汉化】【全彩】太空之旅', '科幻', '太空歌剧'),
+    item(2081, '【日文】星空の物語', '科幻'),
+  ]
+  const convertedPage = [
+    { ...firstPage[0], category: { id: null, title: '重复副本分类' } },
+    item(2200, '【英文】Historical Journey', '历史'),
+  ]
+  const variant = (searchQuery, content, total, hasMore) => ({ SearchResult: { searchQuery, content, total, hasMore } })
+  return async (args) => {
+    if (args.originalPage === 2) await pageGate
+    const original = args.originalPage === null ? null : variant(
+      args.keyword,
+      args.originalPage === 1 ? firstPage : secondPage,
+      firstPage.length + secondPage.length,
+      args.originalPage === 1,
+    )
+    const converted = args.convertedPage === null ? null : variant('漫畫', convertedPage, convertedPage.length, false)
+    return { original, converted, originalError: null, convertedError: null, convertedKeyword: '漫畫', warnings: [] }
+  }
+}
+const searchFixture = searchFilterMock ? createSearchFilterFixture() : null
+
 window.__uiFixtureInvoke = async (command, args) => {
+  if (searchFixture && (command === 'search_dual' || command === 'get_comic')) {
+    window.__uiFixtureSearchTrace.push({ command, ...args })
+    if (command === 'search_dual') return searchFixture(args)
+  }
   if (command === 'plugin:event|listen') {
     const id = ++listenerId
     listeners.set(id, args)
@@ -287,7 +423,11 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'plugin:app|version') return '0.3.18'
   if (command === 'get_config') return structuredClone(config)
   if (command === 'initialize_android_storage') {
+    const previousRoot = config.downloadDir
+    externalOpenTrace.push({ action: 'initialize', libraryDir: args.libraryDir })
+    config.revision++
     config.downloadDir = args.libraryDir
+    trackImportRoot(previousRoot)
     config.androidStorageInitialized = true
     sessionStorage.setItem('jm-ui-fixture-config', JSON.stringify(config))
     return structuredClone(config)
@@ -328,7 +468,9 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'backup_app_data') return `${config.downloadDir}/joymanga-backup-mock.json`
   if (command === 'restore_app_data') return { config: structuredClone(config), readingState: null }
   if (command === 'reset_app_state') {
+    const previousRoot = config.downloadDir
     Object.assign(config, structuredClone(defaultConfig), { revision: ++revision })
+    trackImportRoot(previousRoot)
     sessionStorage.setItem('jm-ui-fixture-config', JSON.stringify(config))
     return structuredClone(config)
   }
@@ -366,11 +508,17 @@ window.__uiFixtureInvoke = async (command, args) => {
         },
       ],
     }
-  if (command === 'get_downloaded_comics')
-    return structuredClone(comics.filter((comic) => !removedComics.has(comic.id)))
+  if (command === 'get_downloaded_comics') {
+    externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir })
+    const imported = importsByRoot.get(config.downloadDir)
+    const localComics = imported ? [imported, ...comics] : comics
+    return { comics: structuredClone(localComics.filter((comic) => !removedComics.has(comic.id))), complete: true }
+  }
   if (command === 'get_download_tasks') return structuredClone(tasks)
   if (command === 'save_config') {
+    const previousRoot = config.downloadDir
     Object.assign(config, structuredClone(args.config))
+    trackImportRoot(previousRoot)
     config.revision = (config.revision ?? 0) + 1
     sessionStorage.setItem('jm-ui-fixture-config', JSON.stringify(config))
     // 真实命令返回保存后的配置；前端 applyConfig 依赖它同步权威版本。
@@ -406,6 +554,9 @@ window.__uiFixtureInvoke = async (command, args) => {
       })),
     }
   if (command === 'remove_library_comic') {
+    if (args.expectedRoot !== config.downloadDir) {
+      throw { err_title: '移除漫画失败', err_message: '书库目录已切换，请重新选择要删除的漫画', kind: 'Unknown' }
+    }
     removedComics.add(args.comicId)
     sessionStorage.setItem('jm-ui-fixture-removed', JSON.stringify([...removedComics]))
     return null
@@ -503,11 +654,13 @@ window.__uiFixtureInvoke = async (command, args) => {
     emitEvent('favorite-changed-event', eventPayload)
     return eventPayload
   }
-  if (command === 'get_chapter_reader_data')
+  if (command === 'get_chapter_reader_data') {
+    externalOpenTrace.push({ action: 'read', ...args })
+    const imported = importsByRoot.get(config.downloadDir)
     return {
       comicId: args.comicId,
       chapterId: args.chapterId,
-      comicTitle: comics.find((comic) => comic.id === args.comicId)?.name ?? '模拟漫画',
+      comicTitle: (imported?.id === args.comicId ? imported : comics.find((comic) => comic.id === args.comicId))?.name ?? '模拟漫画',
       chapterTitle: '第一章',
       imagePaths: ['fixture-page-1', 'fixture-page-2', 'fixture-page-3', 'fixture-page-4', 'fixture-page-5'],
       pageSizes: Array.from({ length: 5 }, () => ({ width: 720, height: 1080 })),
@@ -515,17 +668,34 @@ window.__uiFixtureInvoke = async (command, args) => {
       prevChapter: null,
       nextChapter: null,
     }
+  }
   if (command === 'get_reader_image_error') return null
   if (command === 'import_local_comics') {
+    const root = config.downloadDir
+    const expectedRoot = args.expectedRoot ?? root
+    const generation = importRootGeneration
+    externalOpenTrace.push({ action: 'import', paths: args.paths, expectedRoot, libraryDir: root })
+    const rejectRootChange = () => Promise.reject({ err_title: '导入失败', err_message: '书库位置已变化，请重新选择文件' })
+    if (expectedRoot !== root) return rejectRootChange()
+    await pausedImport
+    if (config.downloadDir !== root || importRootGeneration !== generation) return rejectRootChange()
+    if (args.paths.some((path) => path.endsWith('/corrupt.cbz'))) {
+      return { imported: 0, skipped: 0, errors: ['无效的 CBZ'], comicIds: [] }
+    }
     removedComics.delete(-100)
-    comics.unshift({
+    if (importsByRoot.has(root)) {
+      return { imported: 0, skipped: 1, errors: [], comicIds: [-100] }
+    }
+    const archivePath = `${root}/本地导入/local-100/book.cbz`
+    importsByRoot.set(root, {
       ...structuredClone(comics[0]),
       id: -100,
       name: '导入的旅行漫画',
-      comicDownloadDir: 'D:/模拟下载/本地导入/local-100',
-      chapterInfos: [{ chapterId: -101, chapterTitle: '第一章', order: 1, isDownloaded: true }],
+      comicDownloadDir: archivePath,
+      chapterInfos: [{ chapterId: -101, chapterTitle: '第一章', order: 1, isDownloaded: true, chapterDownloadDir: archivePath }],
     })
-    return { imported: 1, skipped: 0, errors: [] }
+    externalOpenTrace.push({ action: 'commit', libraryDir: root })
+    return { imported: 1, skipped: 0, errors: [], comicIds: [-100] }
   }
   if (command === 'download_comic' || command === 'download_all_favorites' || command === 'promote_comic_archive')
     return null
@@ -599,15 +769,16 @@ window.__uiFixtureInvoke = async (command, args) => {
 }
 const pinia = createPinia()
 // 初始页可用 ?tab=settings 之类的查询参数指定，方便逐个页面截图核对
-const initialTab = new URLSearchParams(location.search).get('tab')
+const initialTab = query.get('tab')
 const store = useStore(pinia)
 store.currentTabName = ['search', 'favorite', 'downloaded', 'account', 'settings'].includes(initialTab ?? '')
   ? initialTab
   : 'downloaded'
 // ?comic=1000 直接打开章节详情页，方便核对详情页头与章节列表
-const initialComicId = Number(new URLSearchParams(location.search).get('comic'))
+const initialComicId = Number(query.get('comic'))
 if (Number.isSafeInteger(initialComicId) && initialComicId > 0) {
   const comic = comics.find((item) => item.id === initialComicId) ?? comics[0]
   store.showComic(comic, false)
 }
-createApp(App).use(pinia).mount('#app')
+// 测试 WebView 冷启动时，先准备 UA 与原生桥，再加载 App 及环境检测模块。
+void import('../src/App.vue').then(({ default: App }) => createApp(App).use(pinia).mount('#app'))

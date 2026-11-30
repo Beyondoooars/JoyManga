@@ -4,6 +4,7 @@ import { commands, type DownloadAllFavoritesEvent, events } from '../bindings.ts
 import { type MessageReactive, useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { PhDownloadSimple } from '@phosphor-icons/vue'
+import { useStore } from '../store.ts'
 
 const props = withDefaults(defineProps<{ folderId?: number }>(), { folderId: 0 })
 
@@ -16,6 +17,7 @@ type ProgressData = Extract<DownloadAllFavoritesEvent, { event: 'StartCreateDown
 }
 
 const message = useMessage()
+const store = useStore()
 
 const progresses = ref<Map<number, ProgressData>>(new Map())
 let prepareMessage: MessageReactive | undefined
@@ -98,7 +100,7 @@ async function run() {
 
   running.value = true
   try {
-    const result = await commands.downloadAllFavorites(props.folderId)
+    const result = await commands.downloadAllFavorites(props.folderId, store.sessionEpoch)
     if (result.status === 'error') {
       console.error(result.error)
       message.error(formatCommandError(result.error))

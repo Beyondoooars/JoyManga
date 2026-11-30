@@ -152,10 +152,42 @@ fn merged_archive_is_not_wider_than_bytes(
         .all(|chapter| keep.contains(&chapter.chapter_id)))
 }
 
-pub(crate) fn write_merged_cbz_archive(
+pub(crate) const ARCHIVE_RECEIPT_ENTRY: &str = ".joymanga-archive-receipt";
+
+#[cfg(test)]
+fn write_merged_cbz_archive(
+    comic: &Comic,
+    chapters: &[&ChapterInfo],
+    target: &Path,
+    on_progress: impl FnMut(u32),
+) -> anyhow::Result<()> {
+    write_archive(comic, chapters, target, None, || Ok(()), on_progress)
+}
+
+pub(crate) fn write_merged_cbz_archive_with_receipt(
+    comic: &Comic,
+    chapters: &[&ChapterInfo],
+    target: &Path,
+    receipt: &str,
+    check_root: impl FnOnce() -> anyhow::Result<()>,
+    on_progress: impl FnMut(u32),
+) -> anyhow::Result<()> {
+    write_archive(
+        comic,
+        chapters,
+        target,
+        Some(receipt),
+        check_root,
+        on_progress,
+    )
+}
+
+fn write_archive(
     comic: &Comic,
     downloaded_chapter_infos: &[&ChapterInfo],
     save_path: &Path,
+    receipt: Option<&str>,
+    check_root: impl FnOnce() -> anyhow::Result<()>,
     mut on_progress: impl FnMut(u32),
 ) -> anyhow::Result<()> {
     validate_merge_sources(comic, downloaded_chapter_infos)?;
@@ -368,6 +400,11 @@ pub(crate) fn write_merged_cbz_archive(
         .write_all(comic_info_xml.as_bytes())
         .context("写入`ComicInfo.xml`失败")?;
 
+    if let Some(receipt) = receipt {
+        zip_writer.start_file(ARCHIVE_RECEIPT_ENTRY, SimpleFileOptions::default())?;
+        zip_writer.write_all(receipt.as_bytes())?;
+    }
+
     let zip_file = zip_writer
         .finish()
         .context(format!("关闭临时合并CBZ`{}`失败", temp_path.display()))?;
@@ -378,6 +415,7 @@ pub(crate) fn write_merged_cbz_archive(
     drop(zip_file);
 
     // 阅读器读句柄由 atomic_fs 的提交钩子在替换锁内释放（见 download_manager/package.rs）
+    check_root()?;
     if let Err(err) = atomic_fs::commit_file_checked(&temp_path, save_path, |existing| {
         validate_merge_target(comic, &downloaded_chapter_infos, existing)
     }) {

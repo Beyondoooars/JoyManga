@@ -3,7 +3,6 @@ use std::{collections::HashMap, path::PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
 
 use crate::responses::{
     CategoryRespData, CategorySubRespData, ComicInSearchRespData, SearchResp, SearchRespData,
@@ -35,11 +34,10 @@ impl SearchResultVariant {
     /// `keyword` 是本次请求实际使用的关键词（转换变体时是转换后的写法），
     /// 不作为服务端回显使用，保证界面和会话状态稳定。
     pub fn from_search_resp_with_map(
-        app: &AppHandle,
         search_resp: SearchResp,
         page: i64,
         keyword: &str,
-        id_to_dir_map: &HashMap<i64, PathBuf>,
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
     ) -> anyhow::Result<SearchResultVariant> {
         match search_resp {
             SearchResp::SearchRespData(search_resp_data) => {
@@ -48,7 +46,7 @@ impl SearchResultVariant {
                 Ok(SearchResultVariant::SearchResult(search_result))
             }
             SearchResp::ComicRespData(get_comic_resp) => {
-                let comic = Comic::from_comic_resp_data(app, *get_comic_resp)?;
+                let comic = Comic::from_comic_resp_data(*get_comic_resp)?;
                 Ok(SearchResultVariant::Comic(Box::new(comic)))
             }
         }
@@ -70,7 +68,7 @@ impl SearchResult {
         search_resp_data: SearchRespData,
         page: i64,
         keyword: &str,
-        id_to_dir_map: &HashMap<i64, PathBuf>,
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
     ) -> anyhow::Result<SearchResult> {
         let has_more =
             compute_has_more(page, search_resp_data.total, search_resp_data.content.len());
@@ -101,18 +99,19 @@ pub struct ComicInSearch {
     pub liked: bool,
     pub is_favorite: bool,
     pub update_at: i64,
-    pub is_downloaded: bool,
-    pub comic_download_dir: PathBuf,
+    pub is_downloaded: Option<bool>,
+    pub comic_download_dir: Option<PathBuf>,
 }
 
 impl ComicInSearch {
     pub fn from_resp_data(
         resp_data: ComicInSearchRespData,
-        id_to_dir_map: &HashMap<i64, PathBuf>,
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
     ) -> anyhow::Result<ComicInSearch> {
         let id: i64 = resp_data.id.parse().context("将id解析为i64失败")?;
 
-        let mut comic = ComicInSearch {
+        let (is_downloaded, comic_download_dir) = super::resolve_download_status(id, id_to_dir_map);
+        Ok(ComicInSearch {
             id,
             author: resp_data.author,
             name: resp_data.name,
@@ -122,18 +121,9 @@ impl ComicInSearch {
             liked: resp_data.liked,
             is_favorite: resp_data.is_favorite,
             update_at: resp_data.update_at,
-            is_downloaded: false,
-            comic_download_dir: PathBuf::new(),
-        };
-
-        comic.update_fields(id_to_dir_map);
-
-        Ok(comic)
-    }
-
-    pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
-        (self.is_downloaded, self.comic_download_dir) =
-            super::resolve_download_status(self.id, id_to_dir_map);
+            is_downloaded,
+            comic_download_dir,
+        })
     }
 }
 

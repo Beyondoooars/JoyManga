@@ -3,15 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::responses::{GetComicRespData, RelatedListRespData};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
-
-use crate::{
-    library_catalog::create_id_to_dir_map,
-    responses::{GetComicRespData, RelatedListRespData},
-};
 
 use super::ChapterInfo;
 
@@ -69,7 +64,7 @@ impl Comic {
         self.liked = false;
     }
 
-    pub fn from_comic_resp_data(app: &AppHandle, comic: GetComicRespData) -> anyhow::Result<Comic> {
+    pub fn from_comic_resp_data(comic: GetComicRespData) -> anyhow::Result<Comic> {
         let mut chapter_infos: Vec<ChapterInfo> = comic
             .series
             .into_iter()
@@ -107,7 +102,7 @@ impl Comic {
             });
         }
 
-        let mut comic = Comic {
+        Ok(Comic {
             id: comic.id,
             name: comic.name,
             addtime: comic.addtime,
@@ -128,15 +123,7 @@ impl Comic {
             is_downloaded: None,
             comic_download_dir: None,
             local_cover_data: None,
-        };
-
-        let id_to_dir_map = create_id_to_dir_map(app).context("创建漫画ID到下载目录映射失败")?;
-
-        comic
-            .update_fields(&id_to_dir_map)
-            .context(format!("`{}`更新Comic的字段失败", comic.name))?;
-
-        Ok(comic)
+        })
     }
 
     pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) -> anyhow::Result<()> {
@@ -154,6 +141,9 @@ impl Comic {
 
             self.update_chapter_infos_fields()
                 .context("更新章节信息字段失败")?;
+            for chapter in &mut self.chapter_infos {
+                chapter.is_downloaded.get_or_insert(false);
+            }
             self.is_downloaded = Some(
                 self.chapter_infos
                     .iter()

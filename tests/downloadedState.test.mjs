@@ -4,6 +4,9 @@ import { createPinia } from 'pinia'
 import { commands, events } from '../src/bindings.ts'
 import { useStore } from '../src/store.ts'
 
+const ok = (data) => ({ status: 'ok', data })
+const snapshot = (comics, complete = true) => ({ comics, complete })
+
 function deferred() {
   let resolve
   const promise = new Promise((res) => {
@@ -103,7 +106,7 @@ test('markComicRemoved immediately updates badges, downloadedComics, and pickedC
     comicDownloadDir: '/lib/200.cbz',
     chapterInfos: [],
   }
-  commands.getDownloadedComics = async () => [comic100, comic200]
+  commands.getDownloadedComics = async () => ok(snapshot([comic100, comic200]))
 
   try {
     await store.refreshDownloadedComics()
@@ -162,19 +165,43 @@ test('stale refreshDownloadedComics scan cannot overwrite newer removal state', 
     store.markComicRemoved(100)
     store.invalidateDownloadedLibrary()
 
-    pendingScan.resolve([{ id: 100, name: 'Stale', chapterInfos: [] }])
+    pendingScan.resolve(ok(snapshot([{ id: 100, name: 'Stale', chapterInfos: [] }])))
     assert.equal(await staleRefresh, false)
     assert.equal(store.isComicDownloaded(100, true), false)
 
     pendingScan = deferred()
     const freshRefresh = store.refreshDownloadedComics()
-    pendingScan.resolve([{ id: 200, name: 'Fresh', chapterInfos: [] }])
+    pendingScan.resolve(ok(snapshot([{ id: 200, name: 'Fresh', chapterInfos: [] }])))
     assert.equal(await freshRefresh, true)
     assert.equal(store.isComicDownloaded(100), false)
     assert.equal(store.isComicDownloaded(200), true)
   } finally {
     commands.getDownloadedComics = originalGetDownloaded
   }
+})
+
+test('concurrent consumers share a library scan until the library changes', async (t) => {
+  const store = useStore(createPinia())
+  const earlier = deferred()
+  const later = deferred()
+  const results = [earlier.promise, later.promise]
+  const scan = t.mock.method(commands, 'getDownloadedComics', () => results.shift())
+
+  const first = store.refreshDownloadedComics()
+  const concurrent = store.refreshDownloadedComics()
+  assert.equal(scan.mock.callCount(), 1)
+
+  store.invalidateDownloadedLibrary({ clear: true })
+  const newLibrary = store.refreshDownloadedComics()
+  assert.equal(scan.mock.callCount(), 2)
+  earlier.resolve(ok(snapshot([{ id: 100, name: 'Earlier', chapterInfos: [] }])))
+  assert.deepEqual(await Promise.all([first, concurrent]), [false, false])
+  const otherConsumer = store.refreshDownloadedComics()
+  assert.equal(scan.mock.callCount(), 2)
+
+  later.resolve(ok(snapshot([{ id: 200, name: 'Current', chapterInfos: [] }])))
+  assert.deepEqual(await Promise.all([newLibrary, otherConsumer]), [true, true])
+  assert.deepEqual(store.downloadedComics.map((comic) => comic.id), [200])
 })
 
 test('markComicRemoved with deletedFiles clears Completed download progresses for that comic only', async () => {
@@ -206,4 +233,101 @@ test('markComicRemoved with deletedFiles clears Completed download progresses fo
     events.downloadTaskEvent.listen = originalListen
     commands.getDownloadTasks = originalGetTasks
   }
+})
+
+test('Tauri scan errors preserve the prior snapshot and only a real empty array confirms emptiness', async (t) => {
+  const store = useStore(createPinia())
+  const storageError = { err_title: '读取本地书库失败', err_message: '目录不可读', kind: 'Storage' }
+  const comic = { id: 700, name: 'Still visible', chapterInfos: [] }
+  const wire = [
+    () => Promise.resolve(snapshot([comic])),
+    () => Promise.reject(storageError),
+    () => Promise.reject(new Error('worker failed')),
+    () => Promise.resolve(snapshot([])),
+  ]
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { __TAURI_INTERNALS__: { invoke(command) {
+      assert.equal(command, 'get_downloaded_comics')
+      return wire.shift()()
+    } } },
+  })
+  t.after(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else delete globalThis.window
+  })
+
+  assert.equal(await store.refreshDownloadedComics(), true)
+  await assert.rejects(store.refreshDownloadedComics(), (error) => error === storageError)
+  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [700])
+  assert.equal(store.downloadedComicsLoaded, true)
+  assert.equal(store.downloadedComicsStale, true)
+  assert.equal(store.isComicDownloaded(701, false), null)
+  assert.match(store.libraryRefreshError, /目录不可读/)
+  await assert.rejects(store.refreshDownloadedComics(), /worker failed/)
+  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [700])
+  assert.equal(await store.refreshDownloadedComics(), true)
+  assert.deepEqual(store.downloadedComics, [])
+  assert.equal(store.downloadedComicsStale, false)
+  assert.equal(store.libraryRefreshError, '')
+})
+
+test('partial scan confirms only readable comics while retaining diagnostic details', async (t) => {
+  const store = useStore(createPinia())
+  const comic = { id: 703, name: 'Readable', chapterInfos: [] }
+  const diagnosis = { kind: 'Partial', message: '书库扫描未完整', skipped: ['未读到子目录'] }
+  const results = [ok(snapshot([comic], false)), ok(snapshot([comic]))]
+  t.mock.method(commands, 'getDownloadedComics', async () => results.shift())
+  t.mock.method(commands, 'diagnoseLibrary', async () => ok(diagnosis))
+
+  assert.equal(await store.refreshDownloadedComics(), true)
+  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [703])
+  assert.equal(store.isComicDownloaded(703, false), true)
+  assert.equal(store.isComicDownloaded(704, false), null)
+  assert.equal(store.isComicDownloaded(705, true), null)
+  await store.refreshLibraryDiagnosis()
+  assert.deepEqual(store.libraryDiagnosis, diagnosis)
+
+  assert.equal(await store.refreshDownloadedComics(), true)
+  assert.equal(store.isComicDownloaded(704, false), false)
+})
+
+test('failed first scan stays unloaded and obsolete scan errors cannot mark a new library stale', async (t) => {
+  const store = useStore(createPinia())
+  const earlier = deferred()
+  const storageError = { status: 'error', error: { err_message: '书库有更新，请重试' } }
+  const results = [Promise.resolve(storageError), earlier.promise, Promise.resolve(ok(snapshot([])))]
+  t.mock.method(commands, 'getDownloadedComics', () => results.shift())
+
+  await assert.rejects(store.refreshDownloadedComics())
+  assert.equal(store.downloadedComicsLoaded, false)
+  assert.equal(store.downloadedComicsStale, true)
+  const old = store.refreshDownloadedComics()
+  store.invalidateDownloadedLibrary({ clear: true })
+  assert.equal(await store.refreshDownloadedComics(), true)
+  earlier.resolve(storageError)
+  assert.equal(await old, false)
+  assert.equal(store.downloadedComicsStale, false)
+  assert.equal(store.libraryRefreshError, '')
+})
+
+test('diagnosis failure preserves the last diagnosis and can be retried', async (t) => {
+  const store = useStore(createPinia())
+  const earlier = deferred()
+  const diagnosis = { kind: 'Unreadable', message: '权限已撤销', skipped: [] }
+  const failure = { status: 'error', error: { err_message: '诊断任务失败' } }
+  const results = [Promise.resolve(ok(diagnosis)), Promise.resolve(failure), earlier.promise, Promise.resolve(ok(null))]
+  t.mock.method(commands, 'diagnoseLibrary', () => results.shift())
+
+  await store.refreshLibraryDiagnosis()
+  await store.refreshLibraryDiagnosis()
+  assert.deepEqual(store.libraryDiagnosis, diagnosis)
+  assert.match(store.libraryDiagnosisError, /诊断任务失败/)
+  const previous = store.refreshLibraryDiagnosis()
+  await store.refreshLibraryDiagnosis()
+  earlier.resolve(failure)
+  await previous
+  assert.equal(store.libraryDiagnosis, null)
+  assert.equal(store.libraryDiagnosisError, '')
 })

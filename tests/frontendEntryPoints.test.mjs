@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import 'naive-ui'
+import { createPinia } from 'pinia'
+import ts from 'typescript'
+import { createRenderer, defineComponent, h, nextTick, ref } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
+import { dialogApiInjectionKey } from 'naive-ui/lib/dialog/src/context.js'
+import { messageApiInjectionKey } from 'naive-ui/lib/message/src/context.js'
+
+const windowEvents = new EventTarget()
+const documentEvents = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+Object.defineProperties(globalThis, {
+  window: { value: windowEvents, configurable: true },
+  document: { value: documentEvents, configurable: true },
+  navigator: { value: { userAgent: 'Mozilla/5.0 (Linux; Android 7.0)' }, configurable: true },
+  Image: { value: class {}, configurable: true },
+  localStorage: { value: { getItem: () => null, setItem: () => {} }, configurable: true },
+})
+
+// Load the production Vue setup and template without a dev server or browser dependency.
+const vueLoader = registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith('.vue')) return nextLoad(url, context)
+    const filename = fileURLToPath(url)
+    const { descriptor, errors } = parse(readFileSync(filename, 'utf8'), { filename })
+    assert.deepEqual(errors, [])
+    const script = compileScript(descriptor, {
+      id: url,
+      inlineTemplate: true,
+      templateOptions: { compilerOptions: { hoistStatic: false } },
+    })
+    const source = ts.transpileModule(script.content, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
+    }).outputText
+    return { format: 'module', source, shortCircuit: true }
+  },
+})
+const { commands, events } = await import('../src/bindings.ts')
+const { useStore } = await import('../src/store.ts')
+const { useAppBootstrap } = await import('../src/composables/useAppBootstrap.ts')
+const { READING_STORAGE_KEY } = await import('../src/utils/readingState.ts')
+const { default: SettingsDataPanel } = await import('../src/panes/settings/SettingsDataPanel.vue')
+const { default: SettingsNetworkPanel } = await import('../src/panes/settings/SettingsNetworkPanel.vue')
+const { default: ReaderDialog } = await import('../src/dialogs/ReaderDialog.vue')
+const { default: WeeklyPane } = await import('../src/panes/WeeklyPane.vue')
+vueLoader.deregister()
+
+function node(type, text = '') {
+  return { type, text, children: [], props: {}, style: {}, parent: null }
+}
+
+function remove(child) {
+  if (!child.parent) return
+  child.parent.children.splice(child.parent.children.indexOf(child), 1)
+  child.parent = null
+}
+
+const renderer = createRenderer({
+  createElement: (type) => node(type),
+  createText: (text) => node('#text', text),
+  createComment: () => node('#comment'),
+  setText: (el, text) => { el.text = text },
+  setElementText: (el, text) => { el.text = text; el.children = [] },
+  patchProp: (el, key, _prev, value) => { el.props[key] = value },
+  parentNode: (el) => el.parent,
+  nextSibling: (el) => el.parent?.children[el.parent.children.indexOf(el) + 1] ?? null,
+  insert(child, parent, anchor = null) {
+    remove(child)
+    const position = anchor ? parent.children.indexOf(anchor) : parent.children.length
+    parent.children.splice(position, 0, child)
+    child.parent = parent
+  },
+  remove,
+})
+
+// The widget emits the same v-model event as Naive UI when an option is chosen.
+const Popselect = defineComponent({
+  props: ['options', 'value'],
+  emits: ['update:value'],
+  setup(props, { emit, slots }) {
+    const open = ref(false)
+    return () => h('div', [
+      h('div', { onClick: () => { open.value = !open.value } }, slots.default?.()),
+      ...(open.value ? props.options.map(({ label, value }) => h('button', {
+        onClick: () => { emit('update:value', value); open.value = false },
+      }, label)) : []),
+    ])
+  },
+})
+
+function mount(t, component, { prepare, props } = {}) {
+  const root = node('root')
+  const pinia = createPinia()
+  const store = useStore(pinia)
+  const message = { success: t.mock.fn(), warning: t.mock.fn(), error: t.mock.fn() }
+  const dialog = { warning: t.mock.fn(() => ({ destroy() {} })) }
+  const app = renderer.createApp(component, props)
+  app.use(pinia)
+  app.provide(messageApiInjectionKey, message)
+  app.provide(dialogApiInjectionKey, dialog)
+  app.component('n-popselect', Popselect)
+  for (const [name, tag] of Object.entries({
+    button: 'button', alert: 'aside', input: 'input', 'input-number': 'input', select: 'select', slider: 'input', spin: 'span',
+  })) {
+    app.component('n-' + name, (_props, { attrs, slots }) => h(tag, attrs, slots.default?.()))
+  }
+  prepare?.(store)
+  app.mount(root)
+  t.after(() => { if (root.children.length) app.unmount() })
+  return { app, root, store, message, dialog }
+}
+
+function textOf(el) {
+  return (typeof el.text === 'string' ? el.text : '') + el.children.map(textOf).join('')
+}
+
+function find(el, matches) {
+  if (matches(el)) return el
+  for (const child of el.children) {
+    const match = find(child, matches)
+    if (match) return match
+  }
+}
+
+function click(el) {
+  assert.equal(typeof el?.props.onClick, 'function')
+  const event = { target: el, currentTarget: el, stopPropagation() {}, preventDefault() {} }
+  el.props.onClick(event)
+}
+
+function clickButton(root, label) {
+  click(find(root, (el) => el.type === 'button' && textOf(el).trim().startsWith(label)))
+}
+
+async function choose(root, name, label) {
+  const trigger = find(root, (el) => el.props['aria-label'] === name)
+  assert.ok(trigger)
+  // The stub's trigger wrapper represents the real Popselect's slot listener.
+  click(trigger.parent)
+  await nextTick()
+  clickButton(trigger.parent.parent, label)
+  await nextTick()
+}
+
+const settle = () => setImmediate()
+const ok = (data) => ({ status: 'ok', data })
+const failed = (err_message) => ({ status: 'error', error: { err_title: '失败', err_message } })
+const config = { revision: 1, downloadDir: 'library', readingDirection: 'LeftToRight', readingMode: 'Paginated' }
+const backupPath = '/test/backup.json'
+const progress = { comicId: 70, chapterId: 71, page: 2, totalPages: 4, comicTitle: '漫画', chapterTitle: '第一话', updatedAt: 1 }
+
+test('bootstrap reports download status only after its first successful task snapshot', async (t) => {
+  const report = t.mock.fn()
+  windowEvents.JmAndroid = {
+    libraryPath: () => '/private/library',
+    notifyOpenFileReady() {},
+    downloadStatusWithCompletion: report,
+  }
+  t.after(() => { delete windowEvents.JmAndroid })
+  t.mock.method(commands, 'getConfig', async () => ({
+    ...config, androidStorageInitialized: true, downloadDir: '/private/library',
+  }))
+  t.mock.method(commands, 'getStartupNotices', async () => [])
+  t.mock.method(commands, 'setNetworkVpn', async () => {})
+  t.mock.method(console, 'error', () => {})
+  let taskListener
+  t.mock.method(events.downloadTaskEvent, 'listen', async (listener) => {
+    taskListener = listener
+    return () => {}
+  })
+  const snapshots = Promise.withResolvers()
+  let attempts = 0
+  t.mock.method(commands, 'getDownloadTasks', async () => {
+    if (++attempts === 1) throw new Error('snapshot failed')
+    return snapshots.promise
+  })
+  let bootstrap
+  const component = defineComponent({
+    setup() {
+      bootstrap = useAppBootstrap({ onNavigateToTab() {} })
+      return () => h('main')
+    },
+  })
+  const view = mount(t, component, { prepare(store) {
+    t.mock.method(store, 'initStateListeners', async () => {})
+    t.mock.method(store, 'initBackgroundFailureListener', () => () => {})
+    t.mock.method(store, 'initSpeedListener', async () => {})
+  } })
+  await settle()
+  assert.equal(view.message.error.mock.callCount(), 1)
+  assert.equal(report.mock.callCount(), 0)
+  const retry = bootstrap.initializeApp()
+  await settle()
+  assert.equal(report.mock.callCount(), 0)
+  snapshots.resolve([{
+    taskId: 'active', revision: 1, state: 'Downloading', stage: 'downloading',
+    comic: { id: 1 }, chapterInfo: { chapterId: 2 }, downloadedImgCount: 3, totalImgCount: 7,
+  }])
+  await retry
+  assert.deepEqual(report.mock.calls.map((call) => call.arguments), [[1, '', 3, 7, false]])
+
+  taskListener({ payload: { event: 'Update', data: {
+    chapterId: 2, taskId: 'active', revision: 2, state: 'Completed', stage: 'done',
+  } } })
+  await nextTick()
+  assert.deepEqual(report.mock.calls.map((call) => call.arguments), [[1, '', 3, 7, false], [0, '', 0, 0, true]])
+})
+
+function mockAndroid(t) {
+  const bridge = {
+    pickDocuments: t.mock.fn((requestId) => {
+      const detail = { requestId, paths: [backupPath] }
+      windowEvents.dispatchEvent(new CustomEvent('jm-mobile-result', { detail }))
+    }),
+    discardImports: t.mock.fn(),
+    setKeepScreenOn() {},
+    setImmersiveMode() {},
+    setVolumeKeyPaging() {},
+  }
+  windowEvents.JmAndroid = bridge
+  t.after(() => { delete windowEvents.JmAndroid })
+  return bridge
+}
+
+function mountSettingsData(t) {
+  t.mock.method(commands, 'saveConfig', async (snapshot) => ok(snapshot))
+  return mount(t, SettingsDataPanel, { prepare: (store) => store.applyConfig(config, true) })
+}
+
+async function confirmRestore({ root, dialog }) {
+  clickButton(root, '恢复备份')
+  const [options] = dialog.warning.mock.calls[0].arguments
+  await options.onPositiveClick(new Event('click'))
+  await settle()
+}
+
+test('restore imports reading state and reloads tasks even while session refresh is pending and then fails', async (t) => {
+  const bridge = mockAndroid(t)
+  const writes = t.mock.method(localStorage, 'setItem')
+  const pendingSession = Promise.withResolvers()
+  const getSession = t.mock.method(commands, 'getSession', () => pendingSession.promise)
+  const reloadTasks = t.mock.method(commands, 'getDownloadTasks', async () => [])
+  const readingState = { version: 1, progress: { 70: progress }, bookmarks: [] }
+  const restore = t.mock.method(commands, 'restoreAppData', async () => ok({
+    config: { ...config, revision: 2 }, readingState, archiveIntentsRestored: 0,
+  }))
+  const view = mountSettingsData(t)
+  await confirmRestore(view)
+  assert.deepEqual(restore.mock.calls[0].arguments, [backupPath])
+  assert.equal(bridge.pickDocuments.mock.calls[0].arguments[1], 'backup')
+  assert.deepEqual(writes.mock.calls[0].arguments, [READING_STORAGE_KEY, JSON.stringify(readingState)])
+  assert.equal(view.store.config.revision, 2)
+  assert.equal(view.store.downloadedLibraryResetEpoch, 1)
+  assert.equal(view.store.readingState.progress['70'].page, 2)
+  assert.equal(getSession.mock.callCount(), 1)
+  assert.equal(reloadTasks.mock.callCount(), 1)
+  assert.equal(view.message.warning.mock.callCount(), 0)
+
+  pendingSession.reject(new Error('会话离线'))
+  await settle()
+  assert.match(view.message.warning.mock.calls[0].arguments[0], /设置和任务队列已写入.*阅读进度和书签已恢复.*会话刷新失败.*会话离线/)
+  assert.equal(view.message.error.mock.callCount(), 0)
+  assert.deepEqual(bridge.discardImports.mock.calls[0].arguments, [bridge.pickDocuments.mock.calls[0].arguments[0]])
+})
+
+test('restore preserves reading state on write failure and still applies the new session', async (t) => {
+  mockAndroid(t)
+  t.mock.method(localStorage, 'getItem', () => JSON.stringify({ version: 1, progress: { 70: progress }, bookmarks: [] }))
+  t.mock.method(localStorage, 'setItem', () => { throw new Error('storage quota') })
+  t.mock.method(commands, 'getSession', async () => ({ sessionEpoch: 9, profile: null }))
+  t.mock.method(commands, 'getDownloadTasks', async () => { throw new Error('队列不可用') })
+  t.mock.method(commands, 'restoreAppData', async () => ok({
+    config, readingState: { version: 1, progress: {}, bookmarks: [] }, archiveIntentsRestored: null,
+  }))
+  const view = mountSettingsData(t)
+  await confirmRestore(view)
+
+  assert.equal(view.store.sessionEpoch, 9)
+  assert.equal(view.store.readingState.progress['70'].page, 2)
+  const notice = view.message.warning.mock.calls[0].arguments[0]
+  assert.match(notice, /已保留现有归档设置/)
+  assert.match(notice, /未能写入，已保留现有进度和书签/)
+  assert.match(notice, /任务列表刷新失败.*队列不可用/)
+})
+
+test('an older backup without reading or archive data reports that existing data was kept', async (t) => {
+  mockAndroid(t)
+  const writes = t.mock.method(localStorage, 'setItem')
+  t.mock.method(commands, 'getSession', async () => ({ sessionEpoch: 3, profile: null }))
+  t.mock.method(commands, 'getDownloadTasks', async () => [])
+  t.mock.method(commands, 'restoreAppData', async () => ok({
+    config, readingState: null, archiveIntentsRestored: null,
+  }))
+  const view = mountSettingsData(t)
+  await confirmRestore(view)
+  assert.equal(writes.mock.callCount(), 0)
+  assert.equal(view.store.sessionEpoch, 3)
+  assert.match(view.message.success.mock.calls[0].arguments[0], /保留现有归档设置.*保留现有进度和书签/)
+})
+
+test('backend restore error stops follow-up work and shows the command failure', async (t) => {
+  mockAndroid(t)
+  const writes = t.mock.method(localStorage, 'setItem')
+  const getSession = t.mock.method(commands, 'getSession', async () => ({}))
+  t.mock.method(commands, 'restoreAppData', async () => failed('备份已损坏'))
+  const view = mountSettingsData(t)
+  await confirmRestore(view)
+  assert.equal(writes.mock.callCount(), 0)
+  assert.equal(getSession.mock.callCount(), 0)
+  assert.match(textOf(view.root), /备份已损坏/)
+  assert.equal(view.message.success.mock.callCount(), 0)
+})
+
+test('network actions find positive online samples and handle missing and failed samples', async (t) => {
+  mockAndroid(t)
+  t.mock.method(commands, 'getImageDomainPresets', async () => [])
+  t.mock.method(commands, 'getApiDomainStatus', async () => ok(undefined))
+  const speed = t.mock.method(commands, 'testImageDownloadSpeed', async () => failed('测速线路不可用'))
+  const check = t.mock.method(commands, 'checkNetwork', async () => failed('诊断线路不可用'))
+  const { root, store } = mount(t, SettingsNetworkPanel, {
+    props: { domainStatus: undefined },
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.pickedComic = { id: -10 }
+      state.searchResult = { content: [{ id: -11 }, { id: 50 }] }
+      state.getWeeklyResult = { list: [{}, { id: 60 }] }
+    },
+  })
+  clickButton(root, '手动设置线路')
+  await nextTick()
+  clickButton(root, '测速全部图片线路')
+  await settle()
+  assert.equal(speed.mock.calls[0].arguments[1], 50)
+  assert.match(textOf(root), /测速线路不可用/)
+
+  store.searchResult = undefined
+  clickButton(root, '检查连接')
+  await settle()
+  assert.equal(check.mock.calls[0].arguments[1], 60)
+  assert.match(textOf(root), /诊断线路不可用/)
+
+  store.getWeeklyResult = undefined
+  clickButton(root, '测速全部图片线路')
+  clickButton(root, '检查连接')
+  await settle()
+  assert.equal(speed.mock.callCount(), 1)
+  assert.equal(check.mock.calls[1].arguments[1], null)
+  assert.match(textOf(root), /先打开一本在线漫画或加载每周必看/)
+})
+
+test('reader retries a failed chapter, flushes the latest page on hide, and removes lifecycle listeners', async (t) => {
+  mockAndroid(t)
+  documentEvents.visibilityState = 'visible'
+  const writes = t.mock.method(localStorage, 'setItem')
+  const docRemove = t.mock.method(documentEvents, 'removeEventListener')
+  const winRemove = t.mock.method(windowEvents, 'removeEventListener')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const chapter = t.mock.method(commands, 'getChapterReaderData', async () => ok({
+    ...progress, totalImages: 4, imagePaths: ['p1', 'p2', 'p3', 'p4'], prevChapter: null, nextChapter: null,
+  }))
+  chapter.mock.mockImplementationOnce(async () => failed('章节损坏，请重试'))
+  const { root, app, store } = mount(t, ReaderDialog, {
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.openReader(70, 71)
+    },
+  })
+  await settle()
+  assert.match(textOf(root), /章节损坏/)
+  windowEvents.dispatchEvent(new Event('pagehide'))
+  assert.equal(writes.mock.callCount(), 0)
+  clickButton(root, '重试')
+  await settle()
+
+  function nextPage() {
+    click(find(root, (el) => (el.props.class ?? '').includes('click-next')))
+  }
+  nextPage()
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(writes.mock.callCount(), 0)
+  documentEvents.visibilityState = 'hidden'
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(store.readingState.progress['70'].page, 2)
+  assert.equal(JSON.parse(writes.mock.calls[0].arguments[1]).progress['70'].page, 2)
+
+  nextPage()
+  windowEvents.dispatchEvent(new Event('pagehide'))
+  assert.equal(JSON.parse(writes.mock.calls[1].arguments[1]).progress['70'].page, 3)
+  t.mock.timers.tick(300)
+  assert.equal(writes.mock.callCount(), 2)
+  app.unmount()
+  assert.ok(docRemove.mock.calls.some(({ arguments: [name] }) => name === 'visibilitychange'))
+  assert.ok(winRemove.mock.calls.some(({ arguments: [name] }) => name === 'pagehide'))
+})
+
+const weeklyInfo = {
+  categories: [{}, { id: '28', time: '第 28 期' }, { id: '27', time: '第 27 期' }],
+  type: [{ title: '无效分类' }, { id: 'manhua', title: '国漫' }, { id: 'manga', title: '日漫' }],
+}
+
+test('weekly picks manga initially and keeps the current issue and category across slow replies and errors', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(commands, 'getWeeklyInfo', async () => ok(weeklyInfo))
+  const manga = Promise.withResolvers()
+  const manhua = Promise.withResolvers()
+  const getWeekly = t.mock.method(commands, 'getWeekly', async () => ok({ total: 0, list: [] }))
+  getWeekly.mock.mockImplementationOnce(() => manga.promise, 0)
+  getWeekly.mock.mockImplementationOnce(() => manhua.promise, 1)
+  const { root, store, message } = mount(t, WeeklyPane)
+  await settle()
+  assert.deepEqual(getWeekly.mock.calls[0].arguments, ['28', 'manga'])
+  await choose(root, '选择榜单分类', '国漫')
+  await choose(root, '选择榜单期数', '第 27 期')
+  await settle()
+  assert.deepEqual(getWeekly.mock.calls.map((call) => call.arguments), [
+    ['28', 'manga'], ['28', 'manhua'], ['27', 'manhua'],
+  ])
+  assert.match(textOf(root), /该期该分类暂无内容/)
+
+  manga.resolve(ok({ total: 1, list: [{ id: 4, name: '过期数据' }] }))
+  manhua.reject(new Error('过期错误'))
+  await settle()
+  assert.deepEqual(store.getWeeklyResult.list, [])
+  assert.equal(message.error.mock.callCount(), 0)
+
+  getWeekly.mock.mockImplementationOnce(async () => failed('当前榜单超时'))
+  click(find(root, (el) => el.props['aria-label'] === '刷新榜单'))
+  await settle()
+  assert.match(message.error.mock.calls[0].arguments[0], /当前榜单超时/)
+  assert.equal(find(root, (el) => el.props['aria-label'] === '刷新榜单').props.disabled, false)
+})
+
+test('weekly shows unavailable metadata, then retries using the first valid type if manga is absent', async (t) => {
+  const getInfo = t.mock.method(commands, 'getWeeklyInfo', async () => ok({
+    ...weeklyInfo, type: [{ title: '缺少标识' }, { id: 'manhua', title: '国漫' }],
+  }))
+  getInfo.mock.mockImplementationOnce(async () => ok({ categories: [], type: weeklyInfo.type }))
+  const getWeekly = t.mock.method(commands, 'getWeekly', async () => ok({ total: 0, list: [] }))
+  const { root, message } = mount(t, WeeklyPane)
+  await settle()
+  assert.equal(getWeekly.mock.callCount(), 0)
+  assert.match(message.warning.mock.calls[0].arguments[0], /没有可用期数或分类/)
+  clickButton(root, '重新加载')
+  await settle()
+  assert.deepEqual(getWeekly.mock.calls[0].arguments, ['28', 'manhua'])
+  assert.match(textOf(root), /国漫/)
+})

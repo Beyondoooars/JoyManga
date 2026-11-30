@@ -4,18 +4,16 @@ use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, ensure, Context};
-use indexmap::IndexMap;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::archive_intents::ArchiveIntentStore;
+use crate::archive_intents::{ArchiveIntentStore, IntentFile};
 use crate::atomic_fs;
 use crate::config::{Config, ConfigStorage};
 use crate::download_queue::{DownloadQueue, DownloadSettings, StoredDownload};
 use crate::errors::{CommandError, CommandResult};
 use crate::extensions::AppHandleExt;
 use crate::library_catalog::DownloadedLibraryCache;
-use crate::types::CbzMode;
 
 const BACKUP_FORMAT_VERSION: u32 = 2;
 const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
@@ -128,9 +126,6 @@ fn save_config_blocking(
 
 fn apply_config_effects(app: &AppHandle, previous: &Config, next: &Config) {
     if previous.download_dir != next.download_dir {
-        if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-            cache.invalidate();
-        }
         // 日志与崩溃报告跟着书库走：位置变了要让日志目录重新解析并切到新书库。
         crate::logger::reset_logs_dir();
         let level = crate::logger::current_log_level();
@@ -262,11 +257,12 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
     tauri::async_runtime::spawn_blocking(move || {
         let storage = app.state::<ConfigStorage>();
         let default_config = Config::default(storage.base_dir());
-        replace_config_and_queue(&app, default_config, Vec::new(), Some(IndexMap::new()))?;
-
-        if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-            cache.invalidate();
-        }
+        replace_config_and_queue(
+            &app,
+            default_config,
+            Vec::new(),
+            Some(IntentFile::default()),
+        )?;
 
         tracing::info!("应用已恢复出厂设置并重置任务队列");
         Ok(get_config(app))
@@ -288,7 +284,7 @@ struct ParsedBackup {
     config: Config,
     entries: Vec<StoredDownload>,
     reading_state: Option<serde_json::Value>,
-    intents: Option<IndexMap<i64, CbzMode>>,
+    intents: Option<IntentFile>,
     backup_version: u32,
 }
 
@@ -369,7 +365,7 @@ fn replace_config_and_queue(
     app: &AppHandle,
     config: Config,
     entries: Vec<StoredDownload>,
-    intents: Option<IndexMap<i64, CbzMode>>,
+    intents: Option<IntentFile>,
 ) -> CommandResult<()> {
     let manager = app.get_download_manager();
     let mut changes = None;
@@ -396,16 +392,11 @@ fn replace_config_and_queue(
             } else {
                 None
             };
-            let intents_path = crate::archive_intents::intents_path(storage.config_path());
             let intents_managed = intents.is_some();
             let previous_intents = if intents_managed {
-                match crate::archive_intents::read_file_snapshot(&intents_path) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        tracing::warn!(error = %error, "读取旧归档意图快照失败，已跳过回滚快照");
-                        None
-                    }
-                }
+                let store = app.state::<ArchiveIntentStore>();
+                crate::archive_intents::read_file_snapshot(store.path())
+                    .context("读取旧归档意图快照失败")?
             } else {
                 None
             };
@@ -431,6 +422,9 @@ fn replace_config_and_queue(
             match result {
                 Ok(next) => {
                     app.get_jm_client().invalidate_session();
+                    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
+                        cache.invalidate();
+                    }
                     changes = Some((previous, next));
                     if let Err(error) = std::fs::remove_file(&journal_path) {
                         tracing::warn!(error = %error, "状态恢复已完成，提交记录留待下次清理");
@@ -504,7 +498,7 @@ fn backup_app_data_blocking(
         lock.clone()
     };
     let queue_content = app.get_download_manager().queue.backup_snapshot();
-    let intents = app.state::<ArchiveIntentStore>().export_entries();
+    let intents = app.state::<ArchiveIntentStore>().snapshot();
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -544,7 +538,7 @@ fn backup_app_data_blocking(
 fn build_backup_data(
     config: &Config,
     queue_content: serde_json::Value,
-    intents: IndexMap<i64, CbzMode>,
+    intents: IntentFile,
     reading_state: Option<serde_json::Value>,
     version: &str,
     timestamp: u64,
@@ -561,10 +555,7 @@ fn build_backup_data(
         "timestamp": timestamp,
         "config": backup_config,
         "queue": queue_content,
-        "archiveIntents": {
-            "version": 1,
-            "entries": intents,
-        },
+        "archiveIntents": intents,
         "readingState": reading_state,
     })
 }
@@ -624,10 +615,6 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
         .restore_pending_after_commit()
         .map_err(|err| CommandError::from("恢复下载队列失败", err))?;
 
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        cache.invalidate();
-    }
-
     tracing::info!(
         path = %backup_path,
         backup_version,
@@ -659,7 +646,14 @@ mod tests {
         let mut config = Config::default(std::path::Path::new("app-data"));
         config.username = "private-user".into();
         config.password = "private-password".into();
-        let backup = build_backup_data(&config, empty_queue(), IndexMap::new(), None, "test", 1);
+        let backup = build_backup_data(
+            &config,
+            empty_queue(),
+            IntentFile::default(),
+            None,
+            "test",
+            1,
+        );
         let serialized = serde_json::to_string(&backup).unwrap();
         assert!(!serialized.contains("private-user"));
         assert!(!serialized.contains("private-password"));
@@ -672,8 +666,19 @@ mod tests {
     #[test]
     fn v2_backup_marks_format_and_includes_new_sections() {
         let config = Config::default(std::path::Path::new("app-data"));
-        let mut intents = IndexMap::new();
-        intents.insert(42, CbzMode::Merge);
+        let root = std::env::temp_dir();
+        let manual = serde_json::json!([{
+            "comic_id": 73,
+            "root": root,
+            "sources": [{"chapter_id": 701, "path": root.join("old.cbz")}],
+        }]);
+        let intents = ArchiveIntentStore::parse_backup_section(Some(&serde_json::json!({
+            "version": 1,
+            "entries": {"42": "merge"},
+            "manual": manual,
+        })))
+        .unwrap()
+        .unwrap();
         let backup = build_backup_data(
             &config,
             empty_queue(),
@@ -690,7 +695,13 @@ mod tests {
         let parsed = parse_backup_document(&backup).unwrap();
         assert_eq!(parsed.backup_version, 2);
         assert_eq!(parsed.reading_state, Some(reading_state()));
-        assert_eq!(parsed.intents.unwrap().get(&42), Some(&CbzMode::Merge));
+        let intents = parsed.intents.unwrap();
+        assert_eq!(intents.len(), 2);
+        let reserialized = serde_json::to_value(intents).unwrap();
+        let record = &reserialized["scoped"][0];
+        assert_eq!(record["root"], manual[0]["root"]);
+        assert_eq!(record["manual"], true);
+        assert_eq!(record["cleanup"]["sources"], manual[0]["sources"]);
     }
 
     #[test]
@@ -710,8 +721,14 @@ mod tests {
     #[test]
     fn v2_backup_requires_matching_app_marker() {
         let config = Config::default(std::path::Path::new("app-data"));
-        let mut backup =
-            build_backup_data(&config, empty_queue(), IndexMap::new(), None, "test", 1);
+        let mut backup = build_backup_data(
+            &config,
+            empty_queue(),
+            IntentFile::default(),
+            None,
+            "test",
+            1,
+        );
         backup["app"] = serde_json::json!("other-app");
         assert!(parse_backup_document(&backup).is_err());
     }
@@ -719,8 +736,14 @@ mod tests {
     #[test]
     fn unsupported_backup_version_is_rejected() {
         let config = Config::default(std::path::Path::new("app-data"));
-        let mut backup =
-            build_backup_data(&config, empty_queue(), IndexMap::new(), None, "test", 1);
+        let mut backup = build_backup_data(
+            &config,
+            empty_queue(),
+            IntentFile::default(),
+            None,
+            "test",
+            1,
+        );
         backup["backupVersion"] = serde_json::json!(3);
         assert!(parse_backup_document(&backup).is_err());
     }
@@ -736,7 +759,7 @@ mod tests {
         let backup = build_backup_data(
             &config,
             empty_queue(),
-            IndexMap::new(),
+            IntentFile::default(),
             Some(invalid),
             "test",
             1,

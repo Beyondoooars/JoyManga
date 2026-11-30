@@ -32,6 +32,7 @@ const CHAPTER_ROW_HEIGHT = 40
 const checkedIds = ref<number[]>([])
 const downloadingSelected = ref(false)
 const refreshing = ref(false)
+const localDownloadUnknown = computed(() => store.pickedComic?.isDownloaded == null)
 
 const comicDownloaded = computed(() =>
   store.pickedComic
@@ -100,7 +101,7 @@ const chapterInfos = computed<(ChapterInfo & { state: State })[]>(() => {
 /** 可手动勾选章节：未下载、未在下载中（允许失败章节重新勾选下载） */
 const selectableChapterIds = computed(() =>
   chapterInfos.value
-    .filter((c) => c.isDownloaded !== true && !isDownloading(c.state))
+    .filter((c) => !localDownloadUnknown.value && c.isDownloaded !== true && !isDownloading(c.state))
     .map((c) => c.chapterId),
 )
 const selectableChapterIdSet = computed(() => new Set(selectableChapterIds.value))
@@ -108,7 +109,7 @@ const selectableChapterIdSet = computed(() => new Set(selectableChapterIds.value
 /** 一键全选未下载：排除正在下载与失败的章节，避免批量误选刚失败的章节 */
 const undownloadedIds = computed(() =>
   chapterInfos.value
-    .filter((c) => c.isDownloaded !== true && !isDownloading(c.state) && c.state !== 'Failed')
+    .filter((c) => !localDownloadUnknown.value && c.isDownloaded !== true && !isDownloading(c.state) && c.state !== 'Failed')
     .map((c) => c.chapterId),
 )
 
@@ -150,7 +151,7 @@ function toggleSelectAllUndownloaded() {
 
 async function downloadChapters() {
   const comic = store.pickedComic
-  if (comic === undefined || downloadingSelected.value) {
+  if (comic === undefined || localDownloadUnknown.value || downloadingSelected.value) {
     return
   }
   // 下载勾选的章节（默认自动封包为 CBZ，无需弹窗询问）
@@ -283,7 +284,8 @@ function isDownloading(state: State) {
           <div class="meta-stats-row">
             <span class="stats-item">共 <strong>{{ chapterInfos.length }}</strong> 话</span>
             <span class="dot-divider" aria-hidden="true">·</span>
-            <span class="stats-item">已下载 <strong>{{ chapterInfos.filter(c => c.isDownloaded).length }}</strong></span>
+            <span v-if="localDownloadUnknown" class="stats-item">本地下载状态未知</span>
+            <span v-else class="stats-item">已下载 <strong>{{ chapterInfos.filter(c => c.isDownloaded).length }}</strong></span>
             <span class="dot-divider" aria-hidden="true">·</span>
             <span class="stats-item is-brand">已选 <strong>{{ checkedIds.length }}</strong></span>
             <n-tag v-if="store.isArchiving(store.pickedComic.id)" type="warning" size="small" round class="archiving-tag">
@@ -310,7 +312,7 @@ function isDownloading(state: State) {
             <span>{{ chapterInfos.length }} 话</span>
           </div>
           <div class="chapters-tools">
-            <button type="button" class="select-all-chip" @click="toggleSelectAllUndownloaded">
+            <button v-if="!localDownloadUnknown" type="button" class="select-all-chip" @click="toggleSelectAllUndownloaded">
               {{ allUndownloadedSelected ? '取消全选' : '全选未下载' }}
             </button>
           </div>
@@ -337,7 +339,7 @@ function isDownloading(state: State) {
                   v-else
                   class="chapter-item"
                   :value="item.chapterId"
-                  :disabled="isDownloading(item.state)"
+                  :disabled="localDownloadUnknown || isDownloading(item.state)"
                   :class="{
                     downloading: isDownloading(item.state),
                   }">
@@ -392,7 +394,7 @@ function isDownloading(state: State) {
           <span>{{ hasReadingProgress ? '继续阅读' : '开始阅读' }}</span>
         </button>
         <button
-          v-else
+          v-else-if="!localDownloadUnknown"
           type="button"
           class="dock-cta-btn is-download"
           @click="toggleSelectAllUndownloaded">

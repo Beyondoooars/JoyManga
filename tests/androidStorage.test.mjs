@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 
 const state = {
   allFilesAccess: false,
@@ -84,6 +85,8 @@ const {
   watchNetworkVpn,
   withAndroidSelection,
 } = await import('../src/utils/androidStorage.ts')
+const { commands } = await import('../src/bindings.ts')
+const { libraryApi, onOpenExternalComic } = await import('../src/libraryApi.ts')
 
 function resetState() {
   state.allFilesAccess = false
@@ -97,6 +100,85 @@ function resetState() {
   state.networkKey = null
   mockDocument.visibilityState = 'visible'
 }
+
+test('external open waits for the reader handler, then continues after an import failure', async (t) => {
+  resetState()
+  const imports = []
+  const reports = []
+  const errors = []
+  const firstHandled = Promise.withResolvers()
+  const firstStarted = Promise.withResolvers()
+  const finalHandled = Promise.withResolvers()
+  const pageReady = t.mock.fn()
+  mockWindow.JmAndroid.notifyOpenFileReadyForPage = pageReady
+  t.after(() => { delete mockWindow.JmAndroid.notifyOpenFileReadyForPage })
+  let root = '/library-a'
+  t.mock.method(commands, 'importLocalComics', async ([path], expectedRoot) => {
+    imports.push([path, expectedRoot])
+    if (path === '/tmp/corrupt.cbz') throw new Error('corrupt')
+    return { status: 'ok', data: { imported: 0, skipped: 1, errors: [], comicIds: [-5] } }
+  })
+  const stop = onOpenExternalComic({
+    capture: () => root,
+    async onOpen(path, expectedRoot) {
+      reports.push(await libraryApi.importComics([path], expectedRoot))
+      if (reports.length === 1) {
+        firstStarted.resolve()
+        await firstHandled.promise
+      } else {
+        finalHandled.resolve()
+      }
+    },
+    onError: (error) => errors.push(error),
+  })
+  t.after(stop)
+  const [pageId] = pageReady.mock.calls[0].arguments
+  for (const [id, name] of ['existing', 'corrupt', 'next'].entries()) {
+    const detail = { id: String(id), path: `/tmp/${name}.cbz`, pageId }
+    assert.equal(mockWindow.dispatchEvent(new CustomEvent('jm-open-file', { cancelable: true, detail })), false)
+  }
+
+  await firstStarted.promise
+  assert.deepEqual(imports, [['/tmp/existing.cbz', '/library-a']])
+  assert.deepEqual(state.discarded, [])
+  root = '/library-b'
+  firstHandled.resolve()
+  await finalHandled.promise
+  await setImmediate()
+  assert.deepEqual(imports, [
+    ['/tmp/existing.cbz', '/library-a'],
+    ['/tmp/corrupt.cbz', '/library-a'],
+    ['/tmp/next.cbz', '/library-a'],
+  ])
+  assert.deepEqual(errors, ['corrupt'])
+  assert.deepEqual(state.discarded, ['0', '1', '2'])
+  assert.deepEqual(reports.map(({ comicIds }) => comicIds), [[-5], [-5]])
+})
+
+test('a new external-open listener only accepts deliveries for its own registration', (t) => {
+  const pageReady = t.mock.fn()
+  mockWindow.JmAndroid.notifyOpenFileReadyForPage = pageReady
+  t.after(() => { delete mockWindow.JmAndroid.notifyOpenFileReadyForPage })
+  const old = t.mock.fn()
+  const current = t.mock.fn()
+  const stopOld = onOpenFile(old)
+  const stopCurrent = onOpenFile(current)
+  t.after(stopOld)
+  t.after(stopCurrent)
+  const [[first], [second]] = pageReady.mock.calls.map(({ arguments: args }) => args)
+  assert.notEqual(first, second)
+  const dispatch = (pageId, path = '/tmp/book.cbz') => mockWindow.dispatchEvent(new CustomEvent('jm-open-file', {
+    cancelable: true, detail: { id: 'delivery', pageId, path },
+  }))
+  assert.equal(dispatch(first), true)
+  assert.equal(dispatch(second, ''), true)
+  stopOld()
+  assert.equal(dispatch(second), false)
+  assert.equal(old.mock.callCount(), 0)
+  assert.deepEqual(current.mock.calls[0].arguments, [{ id: 'delivery', path: '/tmp/book.cbz' }])
+  stopCurrent()
+  assert.equal(dispatch(second), true)
+})
 
 test('withAndroidSelection always discards imports on success, action throw, cancel and picker error', async () => {
   resetState()

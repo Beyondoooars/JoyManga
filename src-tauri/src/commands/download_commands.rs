@@ -11,10 +11,10 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
-use crate::archive_intents::ArchiveIntentStore;
 use crate::errors::{CommandError, CommandErrorKind, CommandResult};
 use crate::events::DownloadAllFavoritesEvent;
 use crate::extensions::{AnyhowErrorToStringChain, AppHandleExt};
+use crate::jm_client::SessionIdentity;
 use crate::types::{CbzMode, ChapterInfo, Comic, FavoriteSort};
 
 static DOWNLOAD_ALL_FAVORITES_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -67,7 +67,7 @@ pub fn get_startup_notices(app: AppHandle) -> Vec<String> {
         .messages()
 }
 
-/// 对已下载的漫画立即执行归档整理（合并为整本 CBZ / 逐话命名整理）。
+/// 对已下载的漫画登记手动整本 CBZ 整理。
 /// 供书库的手动「整理为整本」入口使用；下载完成后的自动整理由任务管线触发。
 #[tauri::command(async)]
 #[specta::specta]
@@ -77,21 +77,9 @@ pub async fn promote_comic_archive(
     cbz_mode: CbzMode,
 ) -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        if !app
-            .state::<crate::archive_finalize::ArchiveFinalizeState>()
-            .begin_with_downloads(&app.get_download_manager(), comic_id)
-        {
-            return Err(CommandError::from(
-                "整本整理失败",
-                anyhow!("该漫画仍有下载或整理任务正在进行，请稍后再试"),
-            ));
-        }
-        if let Err(error) = app.state::<ArchiveIntentStore>().set(comic_id, cbz_mode) {
-            crate::archive_finalize::abandon_registered_finalize(&app, comic_id);
-            return Err(CommandError::from("整本整理失败", error));
-        }
-        crate::archive_finalize::spawn_registered_finalize(app, comic_id);
-        Ok(())
+        let CbzMode::Merge = cbz_mode;
+        crate::archive_finalize::request_manual_finalize(&app, comic_id)
+            .map_err(|error| CommandError::from("整本整理失败", error))
     })
     .await
     .map_err(|err| CommandError::from("整本整理任务失败", err))?
@@ -101,7 +89,7 @@ pub async fn promote_comic_archive(
 #[specta::specta]
 pub async fn create_download_task(
     app: AppHandle,
-    comic: Comic,
+    mut comic: Comic,
     chapter_id: i64,
     cbz_mode: Option<CbzMode>,
 ) -> CommandResult<()> {
@@ -110,6 +98,21 @@ pub async fn create_download_task(
         let comic_title = comic.name.clone();
 
         ensure_download_allowed(&app, "无法开始下载")?;
+
+        if comic.is_downloaded.is_none() {
+            // 在线详情可能没有本地状态；写操作须独立完成严格的本地查询。
+            super::jm_commands::resolve_local_download_state(&app, &mut comic)
+                .map_err(|err| CommandError::from("无法核对本地下载状态", err))?;
+            if comic.chapter_infos.iter().any(|chapter| {
+                chapter.chapter_id == chapter_id && chapter.is_downloaded == Some(true)
+            }) {
+                return Err(CommandError::from("无法开始下载", anyhow!("该章节已下载")));
+            }
+        } else {
+            // 详情可能来自更早的完整扫描。当前索引有缺口时拒绝使用旧状态入队。
+            super::jm_commands::ensure_complete_local_download_index(&app)
+                .map_err(|err| CommandError::from("无法核对本地下载状态", err))?;
+        }
 
         download_manager
             .create_download_task_with_intent(comic, chapter_id, cbz_mode)
@@ -192,7 +195,7 @@ pub async fn download_comic(
 ) -> CommandResult<()> {
     ensure_download_allowed(&app, "一键下载漫画失败")?;
 
-    let comic = super::jm_commands::load_comic(app.clone(), aid)
+    let comic = super::jm_commands::load_comic_for_download(app.clone(), aid, None)
         .await
         .map_err(|err| CommandError::from(&format!("获取ID为`{aid}`的漫画信息失败"), err))?;
 
@@ -201,7 +204,7 @@ pub async fn download_comic(
     let chapter_ids: Vec<i64> = comic
         .chapter_infos
         .iter()
-        .filter(|chapter_info| chapter_info.is_downloaded != Some(true))
+        .filter(|chapter_info| chapter_info.is_downloaded == Some(false))
         .map(|chapter_info| chapter_info.chapter_id)
         .collect();
     let downloaded_count = comic
@@ -212,7 +215,7 @@ pub async fn download_comic(
 
     let result = tauri::async_runtime::spawn_blocking(move || {
         app.get_download_manager()
-            .create_download_tasks_with_intent(comic, &chapter_ids, cbz_mode, false)
+            .create_download_tasks_with_intent(comic, &chapter_ids, cbz_mode, false, None)
     })
     .await
     .map_err(|err| CommandError::from("一键下载漫画失败", err))?
@@ -249,6 +252,7 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     batch_errors: &mut Vec<String>,
     task_context: &str,
     cbz_mode: CbzMode,
+    session: SessionIdentity,
     mut on_start: OnStart,
     mut on_progress: OnProgress,
     mut on_end: OnEnd,
@@ -260,7 +264,7 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     let chapter_infos: Vec<&ChapterInfo> = comic
         .chapter_infos
         .iter()
-        .filter(|chapter_info| chapter_info.is_downloaded != Some(true))
+        .filter(|chapter_info| chapter_info.is_downloaded == Some(false))
         .collect();
 
     if chapter_infos.is_empty() {
@@ -277,7 +281,13 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     let create_result = tauri::async_runtime::spawn_blocking(move || {
         app_clone
             .get_download_manager()
-            .create_download_tasks_with_intent(comic_clone, &chapter_ids, Some(cbz_mode), true)
+            .create_download_tasks_with_intent(
+                comic_clone,
+                &chapter_ids,
+                Some(cbz_mode),
+                true,
+                Some(&session),
+            )
     })
     .await
     .map_err(anyhow::Error::from)
@@ -340,7 +350,11 @@ fn format_batch_errors(action_name: &str, batch_errors: Vec<String>) -> CommandR
 #[allow(clippy::cast_possible_wrap)]
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> CommandResult<()> {
+pub async fn download_all_favorites(
+    app: AppHandle,
+    folder_id: Option<i64>,
+    session_epoch: u64,
+) -> CommandResult<()> {
     ensure_download_allowed(&app, "下载收藏夹失败")?;
     let _single_flight = SingleFlightGuard::acquire(&DOWNLOAD_ALL_FAVORITES_RUNNING)
         .ok_or_else(|| CommandError::from("下载整个收藏夹失败", anyhow!("已有同类任务正在运行")))?;
@@ -349,29 +363,28 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
     let mut batch_errors = Vec::new();
     let default_cbz_mode = config.read().default_cbz_mode;
 
-    let account_id = jm_client
-        .session_snapshot()
-        .profile
-        .map(|profile| profile.uid)
-        .ok_or_else(|| CommandError::from("下载收藏夹失败", anyhow!("请先登录")))?;
-    let ensure_account = || {
-        anyhow::ensure!(
-            jm_client
-                .session_snapshot()
-                .profile
-                .is_some_and(|profile| profile.uid == account_id),
-            "账号已改变，已停止创建后续收藏下载任务"
-        );
-        Ok::<_, anyhow::Error>(())
+    let session = jm_client
+        .require_session("下载收藏夹")
+        .map_err(|err| CommandError::from("下载收藏夹失败", err))?;
+    if session.epoch != session_epoch {
+        return Err(CommandError::from(
+            "下载收藏夹中止",
+            anyhow!("账号已改变或退出，请重新确认下载收藏夹"),
+        ));
+    }
+    let ensure_session = || {
+        jm_client
+            .ensure_current_session(&session, "下载收藏夹")
+            .map_err(|err| CommandError::from("下载收藏夹中止", err))
     };
     let folder_id = folder_id.unwrap_or(0);
     let mut favorite_comics = Vec::new();
     let _ = DownloadAllFavoritesEvent::GetFavoritesStart.emit(&app);
     let first_page = jm_client
-        .get_favorite_folder(folder_id, 1, FavoriteSort::FavoriteTime)
+        .get_favorite_folder_for(folder_id, 1, FavoriteSort::FavoriteTime, &session)
         .await
         .map_err(|err| CommandError::from("获取收藏夹失败", err))?;
-    ensure_account().map_err(|err| CommandError::from("下载收藏夹中止", err))?;
+    ensure_session()?;
     favorite_comics.extend(first_page.list);
     let total = first_page.total;
     if total <= 0 {
@@ -392,23 +405,25 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
     for page in 2..=page_count {
         let jm_client = jm_client.clone();
         let sem = sem.clone();
+        let session = session.clone();
         join_set.spawn(async move {
             let _permit = sem.acquire().await?;
             let page_data = jm_client
-                .get_favorite_folder(folder_id, page, FavoriteSort::FavoriteTime)
+                .get_favorite_folder_for(folder_id, page, FavoriteSort::FavoriteTime, &session)
                 .await?;
             Ok::<_, anyhow::Error>((page, page_data))
         });
     }
     let mut remaining_pages = Vec::new();
     while let Some(join_result) = join_set.join_next().await {
+        ensure_session()?;
         let get_favorite_result = join_result
             .map_err(anyhow::Error::from)
             .map_err(|err| CommandError::from("获取收藏夹分页任务异常退出", err))?;
         let page = get_favorite_result.map_err(|err| CommandError::from("获取收藏夹失败", err))?;
         remaining_pages.push(page);
     }
-    ensure_account().map_err(|err| CommandError::from("下载收藏夹中止", err))?;
+    ensure_session()?;
     remaining_pages.sort_by_key(|(page, _)| *page);
     for (_, page) in remaining_pages {
         favorite_comics.extend(page.list);
@@ -417,11 +432,15 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
     favorite_comics.retain(|comic| seen_ids.insert(comic.id));
     let total = favorite_comics.len() as i64;
     for (i, comic) in favorite_comics.into_iter().enumerate() {
-        ensure_account().map_err(|err| CommandError::from("下载收藏夹中止", err))?;
+        ensure_session()?;
         let comic_title = &comic.name;
         let comic_id = comic.id;
 
-        let comic = match super::jm_commands::load_comic(app.clone(), comic_id).await {
+        let fetched_comic =
+            super::jm_commands::load_comic_for_download(app.clone(), comic_id, Some(&session))
+                .await;
+        ensure_session()?;
+        let comic = match fetched_comic {
             Ok(comic) => comic,
             Err(err) => {
                 let err_title = format!("下载收藏夹过程中，获取漫画`{comic_title}`失败，已跳过");
@@ -433,7 +452,6 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
             }
         };
 
-        ensure_account().map_err(|err| CommandError::from("下载收藏夹中止", err))?;
         let current = (i + 1) as i64;
         let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }.emit(&app);
 
@@ -443,6 +461,7 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
             &mut batch_errors,
             "批量创建收藏章节下载任务",
             default_cbz_mode,
+            session.clone(),
             |total_chapters| {
                 let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {
                     comic_id: comic.id,
@@ -465,6 +484,7 @@ pub async fn download_all_favorites(app: AppHandle, folder_id: Option<i64>) -> C
             },
         )
         .await;
+        ensure_session()?;
     }
     let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&app);
 

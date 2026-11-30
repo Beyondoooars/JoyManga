@@ -9,6 +9,7 @@ internal class ExternalOpenQueue<Source, Payload : Any, Receiver : Any> {
         val request: Request<Source>,
         val payload: Payload,
         val receiver: Receiver,
+        val pageId: String?,
     ) {
         val id: String = UUID.randomUUID().toString()
     }
@@ -16,26 +17,33 @@ internal class ExternalOpenQueue<Source, Payload : Any, Receiver : Any> {
     private val requests = ArrayDeque<Request<Source>>()
     private var receiver: Receiver? = null
     private var ready = false
+    private var pageId: String? = null
     private var copying = false
     private var payload: Payload? = null
     private var delivery: Delivery<Source, Payload, Receiver>? = null
 
-    fun attach(receiver: Receiver) {
-        if (this.receiver === receiver) return
+    fun attach(receiver: Receiver): Boolean {
+        if (this.receiver === receiver) return false
         this.receiver = receiver
         ready = false
+        pageId = null
         delivery = null
+        return true
     }
 
     fun detach(receiver: Receiver) {
         if (this.receiver !== receiver) return
         this.receiver = null
         ready = false
+        pageId = null
         delivery = null
     }
 
-    fun markReady(receiver: Receiver) {
-        if (this.receiver === receiver) ready = true
+    fun markReady(receiver: Receiver, pageId: String? = null) {
+        if (this.receiver !== receiver) return
+        this.pageId = pageId
+        ready = true
+        delivery = null
     }
 
     fun enqueue(request: Request<Source>): Boolean {
@@ -63,7 +71,14 @@ internal class ExternalOpenQueue<Source, Payload : Any, Receiver : Any> {
         if (!ready || delivery != null) return null
         val receiver = receiver ?: return null
         val payload = payload ?: return null
-        return Delivery(requests.first(), payload, receiver).also { delivery = it }
+        return Delivery(requests.first(), payload, receiver, pageId).also { delivery = it }
+    }
+
+    fun confirmDelivery(attempt: Delivery<Source, Payload, Receiver>, accepted: Boolean) {
+        if (delivery !== attempt || accepted) return
+        // The page may have navigated or removed its listener. The next ready can replay this file.
+        delivery = null
+        ready = false
     }
 
     fun rejectDelivery(attempt: Delivery<Source, Payload, Receiver>): Boolean {
@@ -73,9 +88,14 @@ internal class ExternalOpenQueue<Source, Payload : Any, Receiver : Any> {
     }
 
     // The front end can finish and discard a request before WebView calls back from evaluateJavascript.
-    fun acknowledgeDiscard(receiver: Receiver, id: String): Delivery<Source, Payload, Receiver>? {
+    fun acknowledgeDiscard(
+        receiver: Receiver,
+        id: String,
+        complete: (Request<Source>) -> Boolean = { true },
+    ): Delivery<Source, Payload, Receiver>? {
         val current = delivery ?: return null
         if (current.receiver !== receiver || current.id != id) return null
+        if (!complete(current.request)) return null
         removeHead()
         return current
     }

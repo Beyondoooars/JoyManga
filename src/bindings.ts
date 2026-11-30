@@ -62,7 +62,7 @@ export const commands = {
   getDownloadTasks: () => __TAURI_INVOKE<DownloadTaskSnapshot[]>('get_download_tasks'),
   getStartupNotices: () => __TAURI_INVOKE<string[]>('get_startup_notices'),
   /**
-   *  对已下载的漫画立即执行归档整理（合并为整本 CBZ / 逐话命名整理）。
+   *  对已下载的漫画登记手动整本 CBZ 整理。
    *  供书库的手动「整理为整本」入口使用；下载完成后的自动整理由任务管线触发。
    */
   promoteComicArchive: (comicId: number, cbzMode: CbzMode) =>
@@ -75,9 +75,10 @@ export const commands = {
     typedError<null, CommandError>(__TAURI_INVOKE('cancel_download_task', { chapterId })),
   downloadComic: (aid: number, cbzMode: CbzMode | null) =>
     typedError<null, CommandError>(__TAURI_INVOKE('download_comic', { aid, cbzMode })),
-  downloadAllFavorites: (folderId: number | null) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('download_all_favorites', { folderId })),
-  getDownloadedComics: () => __TAURI_INVOKE<Comic[]>('get_downloaded_comics'),
+  downloadAllFavorites: (folderId: number | null, sessionEpoch: number) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('download_all_favorites', { folderId, sessionEpoch })),
+  getDownloadedComics: () =>
+    typedError<DownloadedLibrarySnapshot, CommandError>(__TAURI_INVOKE('get_downloaded_comics')),
   /**
    *  检查本地书库当前是否真的读到了内容，供书库页在「空列表」时给出原因。
    *
@@ -86,7 +87,7 @@ export const commands = {
    *  2. 目录不可读（权限被撤销）或其中的 CBZ 无法识别，扫描全部失败。
    *  这两种情况此前都只呈现为「暂无漫画」，用户无从判断。
    */
-  diagnoseLibrary: () => __TAURI_INVOKE<LibraryDiagnosis | null>('diagnose_library'),
+  diagnoseLibrary: () => typedError<LibraryDiagnosis | null, CommandError>(__TAURI_INVOKE('diagnose_library')),
   getLogsDirSize: () => typedError<number, CommandError>(__TAURI_INVOKE('get_logs_dir_size')),
   exportLogs: (frontendLogs: string[] | null) =>
     typedError<ExportLogsResult, CommandError>(__TAURI_INVOKE('export_logs', { frontendLogs })),
@@ -117,10 +118,10 @@ export const commands = {
    */
   setNetworkVpn: (active: boolean, networkKey: string | null) =>
     typedError<null, CommandError>(__TAURI_INVOKE('set_network_vpn', { active, networkKey })),
-  importLocalComics: (paths: string[]) =>
-    typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths })),
-  removeLibraryComic: (comicId: number, deleteFiles: boolean) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('remove_library_comic', { comicId, deleteFiles })),
+  importLocalComics: (paths: string[], expectedRoot: string | null) =>
+    typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths, expectedRoot })),
+  removeLibraryComic: (comicId: number, deleteFiles: boolean, expectedRoot: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('remove_library_comic', { comicId, deleteFiles, expectedRoot })),
 }
 
 /** Events */
@@ -296,8 +297,8 @@ export type ComicInFavorite = {
   image: string
   category: CategoryRespData
   categorySub: CategorySubRespData
-  isDownloaded: boolean
-  comicDownloadDir: string
+  isDownloaded: boolean | null
+  comicDownloadDir: string | null
 }
 
 export type ComicInSearch = {
@@ -310,8 +311,8 @@ export type ComicInSearch = {
   liked: boolean
   isFavorite: boolean
   updateAt: number
-  isDownloaded: boolean
-  comicDownloadDir: string
+  isDownloaded: boolean | null
+  comicDownloadDir: string | null
 }
 
 export type ComicInWeekly = {
@@ -325,8 +326,8 @@ export type ComicInWeekly = {
   liked?: boolean
   is_favorite?: boolean
   update_at?: number
-  is_downloaded?: boolean
-  comic_download_dir?: string
+  is_downloaded?: boolean | null
+  comic_download_dir?: string | null
 }
 
 export type CommandError = {
@@ -517,6 +518,12 @@ export type DownloadTaskSnapshot = {
 
 export type DownloadTaskState = 'Pending' | 'Downloading' | 'Paused' | 'Cancelled' | 'Completed' | 'Failed'
 
+export type DownloadedLibrarySnapshot = {
+  comics: Comic[]
+  /**  只有完整扫描才能确认未列出的漫画未下载。 */
+  complete: boolean
+}
+
 export type ExportLogsResult = {
   success: boolean
   filePath: string
@@ -638,6 +645,8 @@ export type ImportReport = {
   imported: number
   skipped: number
   errors: string[]
+  /**  按处理顺序去重的可读漫画 ID，包含已入库和恢复的漫画。 */
+  comicIds: number[]
 }
 
 /**  书库诊断：没有报错时返回 `None`，有需要用户处理的异常时返回可展示的中文说明。 */

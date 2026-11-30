@@ -183,7 +183,7 @@ function saveProgress() {
   const progress = progressSnapshot()
   if (!progress) return
   // 每次翻页都写会做「排序 1000 条 + 全量 JSON.stringify + 同步 localStorage」，
-  // 长阅读时会拖慢翻页。这里防抖 300ms，并在关闭阅读器/切章时立即落盘。
+  // 长阅读时会拖慢翻页。这里防抖 300ms，并在关闭阅读器、切章或页面离开前台时立即落盘。
   pendingProgress = progress
   if (progressSaveTimer !== undefined) clearTimeout(progressSaveTimer)
   progressSaveTimer = setTimeout(flushProgress, 300)
@@ -201,12 +201,17 @@ function flushProgress() {
   }
 }
 
+function handleVisibilityChange() {
+  if (document.visibilityState === 'hidden') flushProgress()
+}
+
 function toggleCurrentBookmark() {
   const progress = progressSnapshot()
   if (progress) store.toggleReadingBookmark(progress)
 }
 
-watch(currentPage, saveProgress)
+// 翻页时同步记录待保存的页码，生命周期事件可立即写入；实际落盘仍然防抖。
+watch(currentPage, saveProgress, { flush: 'sync' })
 
 /**
  * 页面图片地址：直接交给浏览器按 `jmimg://` 协议加载，由原生/后端返回原始字节。
@@ -421,6 +426,8 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('pagehide', flushProgress)
   // 阅读器打开即保持常亮（可在设置关闭）；音量键仅 Android 生效
   keepScreenOnWatch = watch(
     () => [store.config?.keepScreenOn ?? true, Boolean(store.activeReaderTarget)] as const,
@@ -453,6 +460,8 @@ onUnmounted(() => {
   unsubscribeVolumeKeys = undefined
   chapterGeneration++
   window.removeEventListener('keydown', handleKeyDown)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('pagehide', flushProgress)
   imageErrors.value.clear()
   imageRetryToken.value.clear()
   chapterData.value = null

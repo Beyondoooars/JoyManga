@@ -2,6 +2,8 @@ package com.joymanga.app
 
 /** Activity callbacks and consumers run on the main thread. */
 internal class ActivityLifecycleState<T : Any> {
+    enum class DownloadOwner { ACTIVITY, RECREATING, NONE }
+
     private val liveActivities = mutableListOf<T>()
     val hasLiveActivities: Boolean get() = liveActivities.isNotEmpty()
     var current: T? = null
@@ -37,5 +39,11 @@ internal class ActivityLifecycleState<T : Any> {
         current = null
         foreground = false
         return true
+    }
+
+    fun downloadOwner(changingConfigurations: Boolean): DownloadOwner = when {
+        hasLiveActivities -> DownloadOwner.ACTIVITY
+        changingConfigurations -> DownloadOwner.RECREATING
+        else -> DownloadOwner.NONE
     }
 }

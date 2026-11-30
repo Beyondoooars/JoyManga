@@ -348,24 +348,35 @@ pub fn recover_file_backup(path: &Path) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    let parent = path.parent().context("恢复文件没有父目录")?;
-    if !parent.exists() {
-        return Ok(());
+    if let Some(backup) = find_legacy_file_backup(path)? {
+        std::fs::rename(backup, path).context("恢复旧版文件备份失败")?;
+        tracing::warn!(path = %path.display(), "已恢复旧版本遗留的文件备份");
     }
+    Ok(())
+}
+
+/// 查找旧版中断写入留下的备份，供只读扫描和恢复流程使用。
+pub(crate) fn find_legacy_file_backup(path: &Path) -> Result<Option<PathBuf>> {
+    let parent = path.parent().context("恢复文件没有父目录")?;
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("读取恢复文件的父目录失败"),
+    };
     let name = path
         .file_name()
         .context("恢复文件没有文件名")?
         .to_string_lossy();
     let prefix = format!(".{name}.backup-");
     let mut backups = Vec::new();
-    for entry in std::fs::read_dir(parent)? {
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if entry.file_type()?.is_file()
-            && name
-                .strip_prefix(&prefix)
-                .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+        if name
+            .strip_prefix(&prefix)
+            .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+            && entry.file_type()?.is_file()
         {
             backups.push(entry.path());
         }
@@ -375,11 +386,7 @@ pub fn recover_file_backup(path: &Path) -> Result<()> {
         "`{}`存在多个恢复备份，请先确认需要保留的版本",
         path.display()
     );
-    if let Some(backup) = backups.first() {
-        std::fs::rename(backup, path).context("恢复旧版文件备份失败")?;
-        tracing::warn!(path = %path.display(), "已恢复旧版本遗留的文件备份");
-    }
-    Ok(())
+    Ok(backups.pop())
 }
 
 /// 将文件或目录原子重命名移出到隐藏的 .trash-UUID 临时目录中，

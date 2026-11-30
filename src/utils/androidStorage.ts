@@ -27,13 +27,25 @@ declare global {
       networkSnapshot?(): string
       requestAllFilesAccess(): void
       notifyOpenFileReady(): void
+      notifyOpenFileReadyForPage?(pageId: string): void
     }
   }
 }
 
+function createRequestId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 function request(action: (id: string) => void): Promise<MobileResult> {
   if (!isAndroid || !window.JmAndroid) return Promise.reject(new Error('Android 文件服务尚未就绪，请重新打开应用'))
-  const requestId = crypto.randomUUID()
+  const requestId = createRequestId()
   return new Promise((resolve, reject) => {
     // 原生侧若因 Activity 被系统回收而丢失了 pendingPicker，就不会再回传结果。
     // 没有超时的话调用方（导入/备份/导出）会永久挂起，界面停在 loading。
@@ -298,20 +310,37 @@ export function watchNetworkVpn(handler: (active: boolean, networkKey: string | 
   return () => window.removeEventListener('jm-network-vpn', listener)
 }
 
+let activeOpenFileListener: ((event: Event) => void) | undefined
+
 /**
  * 「用 JoyManga 打开 CBZ」：原生把外部文件复制到暂存区后推送此事件。
  * 返回取消订阅函数；回调负责导入并在结束后调用 `discardImports(id)`。
  */
 export function onOpenFile(handler: (detail: { id?: string; path: string }) => void): () => void {
+  const bridge = window.JmAndroid
+  const pageId = typeof bridge?.notifyOpenFileReadyForPage === 'function' ? createRequestId() : null
   const listener = (event: Event) => {
-    const detail = (event as CustomEvent<{ id?: string; path?: string }>).detail
-    if (detail?.path) handler({ id: detail.id, path: detail.path })
+    const detail = (event as CustomEvent<{ id?: string; path?: string; pageId?: string | null }>).detail
+    if (event.defaultPrevented || (detail?.pageId ?? null) !== pageId || typeof detail?.path !== 'string' || !detail.path) return
+    handler({ id: detail.id, path: detail.path })
+    event.preventDefault()
   }
+  if (activeOpenFileListener) window.removeEventListener('jm-open-file', activeOpenFileListener)
+  activeOpenFileListener = listener
   window.addEventListener('jm-open-file', listener)
   // WebView 创建早于页面加载，原生在监听器注册前派发的事件会丢失。
   // 注册完成后主动通知原生，把冷启动/早期到达的「用 JoyManga 打开」补发过来。
-  try { window.JmAndroid?.notifyOpenFileReady() } catch (error) { console.error('通知原生打开文件监听器就绪失败', error) }
-  return () => window.removeEventListener('jm-open-file', listener)
+  try {
+    if (pageId !== null) bridge?.notifyOpenFileReadyForPage?.(pageId)
+    else bridge?.notifyOpenFileReady()
+  } catch (error) {
+    console.error('通知原生打开文件监听器就绪失败', error)
+  }
+  return () => {
+    if (activeOpenFileListener !== listener) return
+    window.removeEventListener('jm-open-file', listener)
+    activeOpenFileListener = undefined
+  }
 }
 
 /** 音量键翻页事件（Android 原生转发），返回取消订阅函数 */

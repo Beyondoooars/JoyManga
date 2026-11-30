@@ -29,6 +29,7 @@ use super::{DownloadManager, DownloadTaskState};
 #[derive(Default)]
 pub(crate) struct TaskFileWrites {
     pub(crate) cancelled: Mutex<bool>,
+    root: Option<(AppHandle, DownloadSettings)>,
 }
 
 impl TaskFileWrites {
@@ -43,6 +44,20 @@ impl TaskFileWrites {
     pub(crate) fn run<T>(&self, write: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         let cancelled = self.cancelled.lock();
         anyhow::ensure!(!*cancelled, "下载任务已取消，跳过文件写入");
+        if let Some((app, settings)) = &self.root {
+            return Self::write_at_root(&app.get_config(), settings, write);
+        }
+        write()
+    }
+
+    fn write_at_root<T>(
+        config: &RwLock<crate::config::Config>,
+        settings: &DownloadSettings,
+        write: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        // 配置提交等待已开始的写入，已排队的旧任务在换根后由同一校验拦下。
+        let config = config.read();
+        settings.ensure_current_root(&config.download_dir)?;
         write()
     }
 }
@@ -95,7 +110,7 @@ impl DownloadTask {
 
         let task = Self {
             task_id: uuid::Uuid::new_v4(),
-            app,
+            app: app.clone(),
             download_manager,
             comic: Arc::new(comic),
             chapter_info: Arc::new(chapter_info),
@@ -110,7 +125,10 @@ impl DownloadTask {
             image_failures: Arc::new(Mutex::new(Vec::new())),
             started_at: Instant::now(),
             event_lock: Arc::new(Mutex::new(())),
-            file_writes: Arc::default(),
+            file_writes: Arc::new(TaskFileWrites {
+                root: Some((app, settings.clone())),
+                ..TaskFileWrites::default()
+            }),
             settings,
             downloaded_bytes: Arc::new(AtomicU64::new(0)),
             transfer_network_nanos: Arc::new(AtomicU64::new(0)),
@@ -150,14 +168,7 @@ impl DownloadTask {
             }
         }
 
-        let completed = *self.state_sender.borrow() == DownloadTaskState::Completed;
-        self.download_manager
-            .remove_finished_task(self.chapter_info.chapter_id, self.task_id);
-        if completed {
-            // 该章节完成后，若这本漫画已没有待处理的下载任务，则触发归档最终整合
-            // （合并为整本 CBZ / 逐话命名整理），由后台单飞任务执行。
-            crate::archive_finalize::spawn_finalize_if_idle(&self.app, self.comic.id);
-        }
+        self.download_manager.finish_task(&self);
     }
 
     async fn download_chapter(&self) {
@@ -300,6 +311,7 @@ impl DownloadTask {
                         &task.comic,
                         &task.chapter_info,
                         &task.app,
+                        &task.settings.download_dir,
                         &temp_dir,
                         total_img_count as usize,
                     )
@@ -837,5 +849,82 @@ impl ChapterInfo {
         let temp_download_dir =
             parent.join(format!(".downloading-{safe_dir_name}-{}", self.chapter_id));
         Ok(temp_download_dir)
+    }
+}
+
+#[cfg(test)]
+mod file_write_tests {
+    use std::sync::Barrier;
+
+    use super::*;
+
+    #[test]
+    fn root_switch_waits_for_in_flight_write_and_rejects_late_old_root_write() {
+        let config = RwLock::new(crate::config::Config::default(Path::new("first")));
+        let settings = DownloadSettings::from(&*config.read());
+        let writes = TaskFileWrites::default();
+        let entered = Barrier::new(2);
+        let finish = Barrier::new(2);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                writes
+                    .run(|| {
+                        TaskFileWrites::write_at_root(&config, &settings, || {
+                            entered.wait();
+                            finish.wait();
+                            Ok(())
+                        })
+                    })
+                    .unwrap();
+            });
+            entered.wait();
+            assert!(config.try_write().is_none());
+            finish.wait();
+        });
+
+        config.write().download_dir = PathBuf::from("another library");
+        assert!(writes
+            .run::<()>(
+                || TaskFileWrites::write_at_root(&config, &settings, || panic!(
+                    "旧任务越过根目录校验"
+                ))
+            )
+            .is_err());
+        assert!(settings
+            .ensure_current_root(&config.read().download_dir)
+            .is_err());
+        config.write().download_dir = settings.download_dir.clone();
+        assert!(writes
+            .run(|| TaskFileWrites::write_at_root(&config, &settings, || Ok(())))
+            .is_ok());
+    }
+
+    #[test]
+    fn cancelled_task_fences_late_writes_after_an_in_flight_write() {
+        let writes = TaskFileWrites::default();
+        let entered = Barrier::new(2);
+        let finish = Barrier::new(2);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                writes
+                    .run(|| {
+                        entered.wait();
+                        finish.wait();
+                        Ok(())
+                    })
+                    .unwrap()
+            });
+            entered.wait();
+            assert!(writes.cancelled.try_lock().is_none());
+            scope.spawn(|| writes.cancel());
+            finish.wait();
+        });
+
+        assert!(writes.is_cancelled());
+        assert!(writes
+            .run::<()>(|| panic!("取消后的阻塞任务仍在写文件"))
+            .is_err());
     }
 }

@@ -8,157 +8,236 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     atomic_fs,
-    comic_scanner::{read_comic_id_from_cbz, walk_comic_metadata_files},
+    comic_scanner::{
+        file_metadata_if_present, is_library_storage_error, read_comic_id_from_cbz,
+        recognized_archive_data, walk_comic_metadata_files,
+    },
     config::ConfigStorage,
     extensions::{AppHandleExt, PathIsCbz},
     types::Comic,
 };
 
+pub(crate) const LIBRARY_SCAN_ATTEMPTS: usize = 2;
 pub(crate) static CATALOG_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-type ComicIndex = (PathBuf, HashMap<i64, Comic>);
-type PathMapIndex = (PathBuf, HashMap<i64, PathBuf>);
-
-/// 最近一次书库扫描的摘要，供 `diagnose_library` 复用，避免刷新后立刻再扫一遍整库。
-pub struct LibraryScanSnapshot {
+pub(crate) struct LibraryScanTicket {
     pub root: PathBuf,
-    pub comic_count: usize,
-    pub skipped: Vec<String>,
+    generation: u64,
+    order: u64,
+}
+
+struct PublishedLibrary {
+    root: PathBuf,
+    paths: PathIndex,
+    scan: Option<PublishedScan>,
+}
+
+type PathIndex = Result<HashMap<i64, PathBuf>, String>;
+
+struct PublishedScan {
+    order: u64,
+    comics: HashMap<i64, Comic>,
+    comic_count: usize,
+    skipped: Vec<String>,
 }
 
 #[derive(Default)]
-pub struct DownloadedLibraryCache {
-    map: RwLock<Option<PathMapIndex>>,
-    comics: RwLock<Option<ComicIndex>>,
-    scan: RwLock<Option<LibraryScanSnapshot>>,
+struct LibraryCacheState {
+    generation: u64,
+    next_order: u64,
+    published: Option<PublishedLibrary>,
 }
+
+#[derive(Default)]
+pub struct DownloadedLibraryCache(RwLock<LibraryCacheState>);
 
 impl DownloadedLibraryCache {
     pub fn new() -> Self {
-        Self {
-            map: RwLock::new(None),
-            comics: RwLock::new(None),
-            scan: RwLock::new(None),
-        }
+        Self::default()
     }
 
-    pub fn set_scan(&self, root: &Path, comic_count: usize, skipped: Vec<String>) {
-        *self.scan.write() = Some(LibraryScanSnapshot {
+    /// 固定配置根目录和缓存代际。切换根目录时持有同一配置锁并推进代际。
+    pub(crate) fn begin(&self, app: &AppHandle) -> LibraryScanTicket {
+        let config = app.get_config();
+        let config = config.read();
+        self.begin_at(&config.download_dir)
+    }
+
+    pub(crate) fn begin_at(&self, root: &Path) -> LibraryScanTicket {
+        let mut state = self.0.write();
+        state.next_order += 1;
+        LibraryScanTicket {
             root: root.to_path_buf(),
-            comic_count,
-            skipped,
-        });
+            generation: state.generation,
+            order: state.next_order,
+        }
     }
 
-    /// 只在书库根目录没变时复用；换过目录后旧摘要说明不了新目录的情况。
-    pub fn scan_summary(&self, root: &Path) -> Option<(usize, Vec<String>)> {
-        let guard = self.scan.read();
-        let snapshot = guard.as_ref()?;
-        (snapshot.root == root).then(|| (snapshot.comic_count, snapshot.skipped.clone()))
+    fn accepts(state: &LibraryCacheState, ticket: &LibraryScanTicket) -> bool {
+        state.generation == ticket.generation
+            && state
+                .published
+                .as_ref()
+                .and_then(|published| published.scan.as_ref())
+                .is_none_or(|scan| scan.order <= ticket.order)
     }
 
-    pub fn get(&self, root: &Path) -> Option<HashMap<i64, PathBuf>> {
-        let guard = self.map.read();
-        let (stored_root, map) = guard.as_ref()?;
-        (stored_root == root).then(|| map.clone())
+    pub(crate) fn is_current(&self, ticket: &LibraryScanTicket) -> bool {
+        Self::accepts(&self.0.read(), ticket)
     }
 
-    pub fn set(&self, root: &Path, map: HashMap<i64, PathBuf>) {
-        // 路径映射变了，基于旧映射建立的漫画快照同样失效；否则归档整合会拿到
-        // 章节没有下载路径的旧快照，整本合并直接失败。
-        *self.comics.write() = None;
-        *self.scan.write() = None;
-        *self.map.write() = Some((root.to_path_buf(), map));
+    pub(crate) fn is_same_generation(&self, ticket: &LibraryScanTicket) -> bool {
+        self.0.read().generation == ticket.generation
     }
 
-    #[cfg(test)]
-    pub fn insert(&self, root: &Path, id: i64, path: PathBuf) {
-        *self.comics.write() = None;
-        let mut guard = self.map.write();
-        if let Some((stored_root, map)) = guard.as_mut() {
-            if stored_root == root {
-                map.insert(id, path);
+    pub(crate) fn publish_scan(
+        &self,
+        ticket: &LibraryScanTicket,
+        visible: &[&Comic],
+        skipped: Vec<String>,
+        io_gap: Option<String>,
+    ) -> bool {
+        let mut paths = HashMap::new();
+        let mut comics = HashMap::new();
+        for comic in visible {
+            if let Some(path) = &comic.comic_download_dir {
+                paths.insert(comic.id, path.clone());
             }
+            let mut comic = (*comic).clone();
+            comic.local_cover_data = None;
+            comics.insert(comic.id, comic);
         }
+        let mut state = self.0.write();
+        if !Self::accepts(&state, ticket) {
+            return false;
+        }
+        state.published = Some(PublishedLibrary {
+            root: ticket.root.clone(),
+            paths: io_gap.map_or(Ok(paths), Err),
+            scan: Some(PublishedScan {
+                order: ticket.order,
+                comics,
+                comic_count: visible.len(),
+                skipped,
+            }),
+        });
+        true
     }
 
-    pub fn remove(&self, id: i64) {
-        *self.comics.write() = None;
-        let mut guard = self.map.write();
-        if let Some((_, map)) = guard.as_mut() {
-            map.remove(&id);
+    /// 路径发现只填充缺失的索引；完整扫描的路径、漫画与摘要始终同时替换。
+    fn publish_paths(&self, ticket: &LibraryScanTicket, paths: PathIndex) -> Option<PathIndex> {
+        let mut state = self.0.write();
+        if state.generation != ticket.generation {
+            return None;
         }
+        if let Some(published) = state
+            .published
+            .as_ref()
+            .filter(|data| data.root == ticket.root)
+        {
+            return Some(published.paths.clone());
+        }
+        state.published = Some(PublishedLibrary {
+            root: ticket.root.clone(),
+            paths: paths.clone(),
+            scan: None,
+        });
+        Some(paths)
+    }
+
+    pub fn scan_summary(&self, root: &Path) -> Option<(usize, Vec<String>, bool)> {
+        let state = self.0.read();
+        let published = state.published.as_ref().filter(|data| data.root == root)?;
+        let scan = published.scan.as_ref()?;
+        Some((
+            scan.comic_count,
+            scan.skipped.clone(),
+            published.paths.is_err(),
+        ))
+    }
+
+    fn get(&self, root: &Path) -> Option<PathIndex> {
+        let state = self.0.read();
+        let published = state.published.as_ref().filter(|data| data.root == root)?;
+        Some(published.paths.clone())
     }
 
     pub fn invalidate(&self) {
-        *self.map.write() = None;
-        *self.comics.write() = None;
-        // 扫描摘要同样过期：下载完成/整合后书库内容已经变了。
-        *self.scan.write() = None;
-    }
-
-    pub fn set_comics(&self, root: &Path, comics: Vec<Comic>) {
-        *self.comics.write() = Some((
-            root.to_path_buf(),
-            comics
-                .into_iter()
-                .map(|mut comic| {
-                    comic.local_cover_data = None;
-                    (comic.id, comic)
-                })
-                .collect(),
-        ));
+        let mut state = self.0.write();
+        state.generation += 1;
+        state.published = None;
     }
 
     pub fn comic(&self, root: &Path, id: i64) -> Option<Comic> {
-        let index = self.comics.read();
-        let (stored_root, comics) = index.as_ref()?;
-        if stored_root != root {
-            return None;
-        }
-        comics.get(&id).cloned()
+        let state = self.0.read();
+        let published = state.published.as_ref().filter(|data| data.root == root)?;
+        published.scan.as_ref()?.comics.get(&id).cloned()
     }
 }
 
 pub fn create_id_to_dir_map(app: &AppHandle) -> anyhow::Result<HashMap<i64, PathBuf>> {
-    let download_dir = app.get_config().read().download_dir.clone();
-    let catalog = {
-        let _guard = CATALOG_LOCK.lock();
-        LibraryCatalog::load(&catalog_path(app))?
-    };
-    let removed = catalog.removed_ids(&download_dir);
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        if let Some(mut cached_map) = cache.get(&download_dir) {
-            cached_map.retain(|id, _| !removed.contains(id));
-            return Ok(cached_map);
-        }
-    }
-
-    let mut id_to_dir_map: HashMap<i64, PathBuf> = HashMap::new();
-    if !download_dir.exists() {
-        if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-            cache.set(&download_dir, id_to_dir_map.clone());
-        }
-        return Ok(id_to_dir_map);
-    }
-
-    // 1. 扫描下载根目录下的平铺 .cbz 文件
-    if let Ok(entries) = std::fs::read_dir(&download_dir) {
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.is_file() && path.is_cbz() {
-                if let Ok(id) = read_comic_id_from_cbz(&path) {
-                    id_to_dir_map.entry(id).or_insert(path);
-                }
+    let cache = app.state::<DownloadedLibraryCache>();
+    for _ in 0..LIBRARY_SCAN_ATTEMPTS {
+        let ticket = cache.begin(app);
+        if let Some(index) = cache.get(&ticket.root) {
+            // 已缓存的索引也要检查当前根目录是否仍可读取，不进行整库重扫。
+            let readable =
+                std::fs::read_dir(&ticket.root).and_then(|mut entries| entries.next().transpose());
+            if cache.is_current(&ticket) {
+                readable
+                    .with_context(|| format!("无法读取书库目录 `{}`", ticket.root.display()))?;
+                return index.map_err(anyhow::Error::msg);
             }
+            continue;
+        }
+        let catalog = {
+            let _guard = CATALOG_LOCK.lock();
+            LibraryCatalog::load_for_scan(&catalog_path(app))
+        };
+        let index = catalog
+            .and_then(|catalog| scan_id_to_dir_map(&ticket.root, &catalog))
+            .map_err(|error| format!("{error:#}"));
+        if let Some(index) = cache.publish_paths(&ticket, index) {
+            return index.map_err(anyhow::Error::msg);
+        }
+    }
+    anyhow::bail!("书库正在更新，请稍后重试")
+}
+
+fn scan_id_to_dir_map(
+    download_dir: &Path,
+    catalog: &LibraryCatalog,
+) -> anyhow::Result<HashMap<i64, PathBuf>> {
+    let removed = catalog.removed_ids(download_dir);
+    let mut id_to_dir_map = HashMap::new();
+    // 1. 扫描下载根目录下的平铺 .cbz 文件
+    for entry in std::fs::read_dir(download_dir)
+        .with_context(|| format!("无法读取书库目录 `{}`", download_dir.display()))?
+    {
+        let path = entry
+            .with_context(|| format!("无法枚举书库目录 `{}`", download_dir.display()))?
+            .path();
+        if !path.is_cbz()
+            || !std::fs::metadata(&path)
+                .with_context(|| format!("无法检查归档路径 `{}`", path.display()))?
+                .is_file()
+        {
+            continue;
+        }
+        if let Some(id) = recognized_archive_data(read_comic_id_from_cbz(&path))
+            .with_context(|| format!("无法读取归档身份 `{}`", path.display()))?
+        {
+            id_to_dir_map.entry(id).or_insert(path);
         }
     }
 
     // 2. 扫描历史子目录中的 元数据.json
-    for entry in walk_comic_metadata_files(&download_dir) {
+    for entry in walk_comic_metadata_files(download_dir) {
+        let entry = entry?;
         let path = entry.path();
         let id = match read_comic_id(path) {
             Ok(id) => id,
+            Err(error) if is_library_storage_error(&error) => return Err(error),
             Err(err) => {
                 tracing::warn!(
                     path = %path.display(),
@@ -176,16 +255,14 @@ pub fn create_id_to_dir_map(app: &AppHandle) -> anyhow::Result<HashMap<i64, Path
         id_to_dir_map.entry(id).or_insert(parent.to_path_buf());
     }
 
-    for record in catalog.visible_imports(&download_dir) {
-        if record.path.is_file() {
+    for record in catalog.visible_imports(download_dir) {
+        if record.existing_archive()?.is_some() {
+            std::fs::File::open(&record.path)
+                .with_context(|| format!("无法读取已登记归档 `{}`", record.path.display()))?;
             id_to_dir_map.insert(record.id, record.path);
         }
     }
     id_to_dir_map.retain(|id, _| !removed.contains(id));
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        cache.set(&download_dir, id_to_dir_map.clone());
-    }
-
     Ok(id_to_dir_map)
 }
 
@@ -207,6 +284,16 @@ pub(crate) struct RegisteredCbz {
     root: String,
     pub id: i64,
     pub path: PathBuf,
+}
+
+impl RegisteredCbz {
+    fn existing_archive(&self) -> anyhow::Result<Option<&Path>> {
+        let metadata = file_metadata_if_present(&self.path)
+            .with_context(|| format!("无法检查已登记归档 `{}`", self.path.display()))?;
+        Ok(metadata
+            .filter(std::fs::Metadata::is_file)
+            .map(|_| self.path.as_path()))
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -262,6 +349,22 @@ pub(crate) fn restore_comic_in_catalog(app: &AppHandle, root: &Path, comic_id: i
 }
 
 impl LibraryCatalog {
+    /// 扫描和诊断可以查看单个旧备份，但没有写权限或发现损坏时保留原状。
+    pub(crate) fn load_for_scan(path: &Path) -> anyhow::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => Self::parse(&bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(backup) = atomic_fs::find_legacy_file_backup(path)? {
+                    Self::parse(&std::fs::read(&backup).context("读取书库记录备份失败")?)
+                } else {
+                    Ok(Self::default())
+                }
+            }
+            Err(error) => Err(error).context("读取书库记录失败"),
+        }
+        .with_context(|| format!("无法核对书库记录 `{}`", path.display()))
+    }
+
     /// 读取书库记录。文件损坏时先把原文件改名备份（便于恢复与排查），
     /// 再以空记录继续，避免一个坏文件让整个书库“消失”且无法自愈。
     pub fn load(path: &Path) -> anyhow::Result<Self> {
@@ -345,6 +448,18 @@ impl LibraryCatalog {
             .collect()
     }
 
+    pub(crate) fn has_import_in_another_root(&self, root: &Path, canonical_path: &Path) -> bool {
+        let key = root_key(root);
+        self.imports.iter().any(|record| {
+            record.root != key
+                && (record.path == canonical_path
+                    || record
+                        .path
+                        .canonicalize()
+                        .is_ok_and(|path| path == canonical_path))
+        })
+    }
+
     pub fn restore(&mut self, root: &Path, id: i64) -> bool {
         let key = root_key(root);
         let before = self.removed.len();
@@ -395,8 +510,10 @@ impl LibraryCatalog {
 
 pub(crate) fn registered_cbz_comic(record: &RegisteredCbz) -> anyhow::Result<crate::types::Comic> {
     use crate::types::{ChapterInfo, Comic};
-    ensure!(record.path.is_file(), "已登记的 CBZ 文件不存在");
-    let original = Comic::from_cbz(&record.path).ok();
+    let path = record
+        .existing_archive()?
+        .context("已登记的 CBZ 文件不存在")?;
+    let original = recognized_archive_data(Comic::from_cbz(path))?;
     let local_cover_data = original
         .as_ref()
         .and_then(|comic| comic.local_cover_data.clone())
@@ -407,7 +524,8 @@ pub(crate) fn registered_cbz_comic(record: &RegisteredCbz) -> anyhow::Result<cra
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let inspected = crate::comic_scanner::inspect_cbz_chapters(&record.path).unwrap_or_default();
+    let inspected = recognized_archive_data(crate::comic_scanner::inspect_cbz_chapters(path))?
+        .unwrap_or_default();
     let chapter_infos = if inspected.is_empty() {
         vec![ChapterInfo {
             chapter_id: record.id - 1,
@@ -451,6 +569,146 @@ pub(crate) fn registered_cbz_comic(record: &RegisteredCbz) -> anyhow::Result<cra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_scan_keeps_legacy_archives_and_skips_unrelated_or_invalid_content() {
+        use std::io::Write;
+
+        let root = std::env::temp_dir().join(format!("jm-index-format-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("invalid-meta")).unwrap();
+        let legacy = root.join("legacy.cbz");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&legacy).unwrap());
+        writer
+            .start_file("1.jpg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"fixture page").unwrap();
+        writer.finish().unwrap();
+        std::fs::write(root.join("broken.cbz"), b"not a ZIP").unwrap();
+        std::fs::write(root.join("unrelated.txt"), b"notes").unwrap();
+        std::fs::write(root.join("invalid-meta").join("元数据.json"), b"{}").unwrap();
+
+        let map = scan_id_to_dir_map(&root, &LibraryCatalog::default()).unwrap();
+        assert_eq!(
+            map,
+            HashMap::from([(crate::comic_scanner::external_cbz_id(&legacy), legacy)])
+        );
+        assert!(scan_id_to_dir_map(&root.join("missing"), &LibraryCatalog::default()).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_reads_legacy_catalog_backup_without_renaming_or_quarantining_files() {
+        let root =
+            std::env::temp_dir().join(format!("jm-read-only-catalog-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(".library.json");
+        let backup = root.join(format!("..library.json.backup-{}", uuid::Uuid::new_v4()));
+        let mut saved = LibraryCatalog::default();
+        saved.remove(&root, 7);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&backup, &bytes).unwrap();
+
+        assert!(LibraryCatalog::load_for_scan(&path)
+            .unwrap()
+            .removed_ids(&root)
+            .contains(&7));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+
+        std::fs::write(&path, b"corrupt catalog").unwrap();
+        assert!(LibraryCatalog::load_for_scan(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt catalog");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_metadata_invalidates_both_cold_and_cached_partial_path_indexes() {
+        use crate::commands::library_commands::scan_downloaded_comics;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!("jm-index-io-{}", uuid::Uuid::new_v4()));
+        for id in [1, 2] {
+            let book_dir = root.join(id.to_string());
+            std::fs::create_dir_all(&book_dir).unwrap();
+            let comic = Comic {
+                id,
+                ..Comic::default()
+            };
+            std::fs::write(
+                book_dir.join("元数据.json"),
+                serde_json::to_vec(&comic).unwrap(),
+            )
+            .unwrap();
+        }
+        let metadata = root.join("2").join("元数据.json");
+        let exclusive = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&metadata)
+            .unwrap();
+
+        let cache = DownloadedLibraryCache::new();
+        let paths = cache.begin_at(&root);
+        let full = cache.begin_at(&root);
+        let cold_error = scan_id_to_dir_map(&root, &LibraryCatalog::default()).unwrap_err();
+        assert!(is_library_storage_error(&cold_error));
+        assert!(format!("{cold_error:#}").contains(&metadata.display().to_string()));
+        let scan = scan_downloaded_comics(&root).unwrap();
+        let gap = scan
+            .io_gap
+            .clone()
+            .expect("unreadable metadata must mark the scan incomplete");
+        assert_eq!(
+            scan.comics.iter().map(|comic| comic.id).collect::<Vec<_>>(),
+            [1]
+        );
+        assert!(cache.publish_scan(
+            &full,
+            &scan.comics.iter().collect::<Vec<_>>(),
+            scan.skipped.clone(),
+            scan.io_gap
+        ));
+        assert_eq!(cache.get(&root), Some(Err(gap.clone())));
+        assert_eq!(cache.scan_summary(&root), Some((1, scan.skipped, true)));
+        assert!(cache.comic(&root, 1).is_some());
+        assert_eq!(
+            cache.publish_paths(&paths, Ok(HashMap::new())),
+            Some(Err(gap))
+        );
+
+        drop(exclusive);
+        let recovered = scan_downloaded_comics(&root).unwrap();
+        assert!(recovered.io_gap.is_none());
+        assert!(cache.publish_scan(
+            &cache.begin_at(&root),
+            &recovered.comics.iter().collect::<Vec<_>>(),
+            recovered.skipped,
+            recovered.io_gap
+        ));
+        assert_eq!(cache.get(&root).unwrap().unwrap().len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn path_scan_errors_are_reused_until_invalidation_or_a_full_scan() {
+        let cache = DownloadedLibraryCache::new();
+        let root = Path::new("downloads");
+        let first = cache.begin_at(root);
+        let failure = Err("cannot read a child directory".into());
+        assert_eq!(
+            cache.publish_paths(&first, failure.clone()),
+            Some(failure.clone())
+        );
+        assert_eq!(cache.get(root), Some(failure.clone()));
+        assert_eq!(
+            cache.publish_paths(&cache.begin_at(root), Ok(HashMap::new())),
+            Some(failure)
+        );
+        cache.invalidate();
+        assert!(cache.get(root).is_none());
+    }
 
     #[test]
     fn removed_records_survive_restart_preserve_files_and_can_be_reimported() {
@@ -524,68 +782,94 @@ mod tests {
     }
 
     #[test]
-    fn downloaded_library_cache_operations() {
+    fn invalidation_fences_both_scan_paths_and_late_ipc_responses() {
+        use std::sync::Barrier;
+
         let cache = DownloadedLibraryCache::new();
         let root = Path::new("downloads");
-        assert!(cache.get(root).is_none());
-
-        let mut map = HashMap::new();
-        map.insert(123, PathBuf::from("dir1"));
-        cache.set(root, map);
+        let old_snapshot_taken = Barrier::new(2);
+        let allow_old_publication = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let paths = cache.begin_at(root);
+                let full = cache.begin_at(root);
+                let comic = Comic {
+                    id: 1,
+                    comic_download_dir: Some(root.join("old.cbz")),
+                    ..Comic::default()
+                };
+                old_snapshot_taken.wait();
+                allow_old_publication.wait();
+                assert!(cache
+                    .publish_paths(&paths, Ok(HashMap::from([(1, root.join("old.cbz"))])))
+                    .is_none());
+                assert!(!cache.publish_scan(&full, &[&comic], vec!["old".into()], None));
+                assert!(!cache.is_current(&full));
+            });
+            old_snapshot_taken.wait();
+            cache.invalidate();
+            let latest = cache.begin_at(root);
+            assert!(cache.publish_scan(&latest, &[], vec!["new".into()], None));
+            allow_old_publication.wait();
+        });
+        assert!(cache.get(root).unwrap().unwrap().is_empty());
+        assert!(cache.comic(root, 1).is_none());
         assert_eq!(
-            cache.get(root).unwrap().get(&123),
-            Some(&PathBuf::from("dir1"))
+            cache.scan_summary(root),
+            Some((0, vec!["new".into()], false))
         );
-        assert!(cache.get(Path::new("other")).is_none());
-
-        cache.insert(root, 456, PathBuf::from("dir2"));
-        assert_eq!(
-            cache.get(root).unwrap().get(&456),
-            Some(&PathBuf::from("dir2"))
-        );
-
-        cache.remove(123);
-        assert_eq!(cache.get(root).unwrap().get(&123), None);
-
-        cache.invalidate();
-        assert!(cache.get(root).is_none());
     }
 
     #[test]
-    fn chapter_index_is_bound_to_root_and_invalidated_when_library_changes() {
+    fn full_scan_replaces_all_views_and_outlives_late_path_only_scans() {
         let cache = DownloadedLibraryCache::new();
         let root = Path::new("downloads");
+        let old_full = cache.begin_at(root);
+        let full = cache.begin_at(root);
+        let paths = cache.begin_at(root);
         let comic = Comic {
             id: 1,
+            comic_download_dir: Some(root.join("chapter.cbz")),
             local_cover_data: Some("large-cover".into()),
             ..Comic::default()
         };
-        cache.set_comics(root, vec![comic.clone()]);
+        assert!(cache.publish_scan(&full, &[&comic], vec!["one".into()], None));
+        assert!(!cache.publish_scan(&old_full, &[], Vec::new(), None));
+        assert!(!cache.is_current(&old_full));
+        assert!(cache.is_same_generation(&old_full));
+        assert_eq!(
+            cache.publish_paths(&paths, Ok(HashMap::new())),
+            cache.get(root)
+        );
+        assert_eq!(
+            cache.get(root).unwrap().unwrap().get(&1),
+            comic.comic_download_dir.as_ref()
+        );
         assert!(cache.comic(root, 1).unwrap().local_cover_data.is_none());
+        assert_eq!(
+            cache.scan_summary(root),
+            Some((1, vec!["one".into()], false))
+        );
         assert!(cache.comic(Path::new("other"), 1).is_none());
-        cache.insert(root, 1, root.join("chapter"));
-        assert!(cache.comic(root, 1).is_none());
-        cache.set_comics(root, vec![comic]);
         cache.invalidate();
-        assert!(cache.comic(root, 1).is_none());
+        assert!(!cache.is_same_generation(&full));
+        assert!(cache.scan_summary(root).is_none());
     }
 
     #[test]
-    fn replacing_the_path_map_invalidates_cached_comic_snapshots() {
+    fn switching_away_and_back_rejects_the_original_root_ticket() {
         let cache = DownloadedLibraryCache::new();
-        let root = Path::new("downloads");
-        let comic = Comic {
-            id: 1,
-            ..Comic::default()
-        };
-        cache.set_comics(root, vec![comic]);
-        assert!(cache.comic(root, 1).is_some());
-
-        let mut map = HashMap::new();
-        map.insert(1, root.join("chapter.cbz"));
-        cache.set(root, map);
-        // 重新扫描书库后，旧快照必须失效，否则归档整合会拿到没有下载路径的漫画。
-        assert!(cache.comic(root, 1).is_none());
+        let root = Path::new("first");
+        let original = cache.begin_at(root);
+        cache.invalidate();
+        let second = cache.begin_at(Path::new("second"));
+        assert!(cache.publish_paths(&second, Ok(HashMap::new())).is_some());
+        cache.invalidate();
+        let returned = cache.begin_at(root);
+        assert!(cache.publish_scan(&returned, &[], Vec::new(), None));
+        assert!(!cache.is_current(&original));
+        assert!(!cache.is_current(&second));
+        assert!(cache.is_current(&returned));
     }
 
     #[test]

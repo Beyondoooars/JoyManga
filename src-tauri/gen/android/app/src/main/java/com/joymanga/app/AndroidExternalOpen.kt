@@ -22,31 +22,83 @@ internal object AndroidExternalOpen {
     private const val STATE_PROCESS = "joymanga.external-open.process"
     private const val STATE_URIS = "joymanga.external-open.uris"
     private const val STATE_IDS = "joymanga.external-open.ids"
+    private const val STATE_RESTORE_UNTIL = "joymanga.external-open.restore-until"
     private val processId = UUID.randomUUID().toString()
-    private val restoredProcessIds = mutableSetOf<String>()
+    private val savedRequests = mutableMapOf<String, Long>()
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val queue = ExternalOpenQueue<Uri, Result<File>, WebView>()
 
     fun onCreate(context: Context, intent: Intent?, savedState: Bundle?) {
         val savedProcessId = savedState?.getString(STATE_PROCESS)
-        if (savedProcessId == null) {
+        if (savedState == null) {
             onNewIntent(context, intent)
-        } else if (savedProcessId != processId && restoredProcessIds.add(savedProcessId)) {
-            // Keep the original staging IDs so a finished copy can outlive the URI grant.
-            val ids = savedState.getStringArrayList(STATE_IDS).orEmpty()
-            savedState.getStringArrayList(STATE_URIS).orEmpty().forEachIndexed { index, uri ->
-                enqueue(Uri.parse(uri), ids.getOrNull(index)?.takeIf(::isStagingId) ?: UUID.randomUUID().toString())
+            worker.execute {
+                try {
+                    completions(context).read(System.currentTimeMillis(), ::logCleanupFailure)
+                } catch (error: Exception) {
+                    Log.w("JoyManga", "回收外部打开完成记录失败", error)
+                }
             }
-            pump(context)
+        } else if (savedProcessId != null && savedProcessId != processId) {
+            restore(context, savedState)
         }
     }
 
     fun onSaveInstanceState(outState: Bundle) {
         outState.putString(STATE_PROCESS, processId)
         val requests = queue.pendingRequests()
+        val restoreUntil = System.currentTimeMillis() + ExternalOpenCompletions.RESTORE_WINDOW_MS
+        outState.putLong(STATE_RESTORE_UNTIL, restoreUntil)
+        for (request in requests) {
+            savedRequests[request.id] = maxOf(savedRequests[request.id] ?: 0, restoreUntil)
+        }
         outState.putStringArrayList(STATE_URIS, ArrayList(requests.map { it.source.toString() }))
         outState.putStringArrayList(STATE_IDS, ArrayList(requests.map { it.id }))
+    }
+
+    private fun restore(context: Context, savedState: Bundle) {
+        val now = System.currentTimeMillis()
+        val completed = try {
+            completions(context).read(now, ::logCleanupFailure)
+        } catch (error: Exception) {
+            Log.w("JoyManga", "读取外部打开完成记录失败", error)
+            showError(context, "无法核对之前的打开记录，请从文件管理器重新打开")
+            return
+        }
+        val restoreUntil = savedState.getLong(STATE_RESTORE_UNTIL)
+        val ids = savedState.getStringArrayList(STATE_IDS).orEmpty()
+        val stagingRoot = AndroidStagingFiles(context).openRoot()
+        var skipped = false
+        for ((index, source) in savedState.getStringArrayList(STATE_URIS).orEmpty().withIndex()) {
+            val id = ids.getOrNull(index)?.takeIf(::isStagingId)
+            if (id == null) {
+                skipped = true
+                continue
+            }
+            if (id in completed) continue
+            val uri = Uri.parse(source)
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT) continue
+            // Older bundles lack a save time. A recent committed copy is their only proof of pending work.
+            val deadline = if (restoreUntil != 0L) restoreUntil else {
+                val staged = reusableExternalCopy(File(stagingRoot, id))
+                staged?.lastModified()?.plus(ExternalOpenCompletions.RESTORE_WINDOW_MS) ?: 0L
+            }
+            if (!ExternalOpenCompletions.canRestore(id, deadline, now, completed)) {
+                skipped = true
+                continue
+            }
+            savedRequests[id] = maxOf(savedRequests[id] ?: 0, deadline)
+            enqueue(uri, id)
+        }
+        if (skipped) showError(context, "之前的打开请求已失效，请从文件管理器重新打开")
+        pump(context)
+    }
+
+    private fun completions(context: Context) = ExternalOpenCompletions(File(context.filesDir, "android-open-completed"))
+
+    private fun logCleanupFailure(file: File) {
+        Log.w("JoyManga", "无法回收外部打开完成记录 ${file.name}")
     }
 
     fun onNewIntent(context: Context, intent: Intent?) {
@@ -64,13 +116,26 @@ internal object AndroidExternalOpen {
 
     fun detach(webView: WebView) = queue.detach(webView)
 
-    fun ready(context: Context, webView: WebView) {
-        queue.markReady(webView)
+    fun ready(context: Context, webView: WebView, pageId: String?) {
+        queue.markReady(webView, pageId)
         pump(context)
     }
 
     fun acknowledgeDiscard(context: Context, webView: WebView, id: String): Boolean {
-        val consumed = queue.acknowledgeDiscard(webView, id) ?: return false
+        val consumed = queue.acknowledgeDiscard(webView, id) { request ->
+            try {
+                val deadline = savedRequests[request.id]
+                if (deadline != null) {
+                    completions(context).record(request.id, deadline, System.currentTimeMillis())
+                }
+                savedRequests.remove(request.id)
+                true
+            } catch (error: Exception) {
+                Log.w("JoyManga", "保存外部打开完成记录失败", error)
+                showError(context, "无法保存打开记录，暂存文件仍保留")
+                false
+            }
+        } ?: return false
         releaseStaging(consumed.request.id, consumed.payload.getOrThrow().parentFile)
         pump(context)
         return true
@@ -118,16 +183,16 @@ internal object AndroidExternalOpen {
         }
         val id = JSONObject.quote(attempt.id)
         val path = JSONObject.quote(file.absolutePath)
+        val page = attempt.pageId?.let(JSONObject::quote) ?: "null"
         try {
             attempt.receiver.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('jm-open-file', {detail:{id:$id,path:$path}})); true",
+                "!window.dispatchEvent(new CustomEvent('jm-open-file',{cancelable:true,detail:{id:$id,path:$path,pageId:$page}}))",
             ) { result ->
-                // Successful evaluation only submits the event. The receiver's discard completes the request.
-                if (result != "true") reject(context, attempt, "阅读界面未能接收文件")
+                queue.confirmDelivery(attempt, accepted = result == "true")
             }
         } catch (error: RuntimeException) {
             Log.w("JoyManga", "向 WebView 推送外部文件失败", error)
-            reject(context, attempt, "阅读界面未能接收文件")
+            queue.confirmDelivery(attempt, accepted = false)
         }
     }
 
@@ -138,6 +203,7 @@ internal object AndroidExternalOpen {
     ) {
         if (!isCurrentReceiver(attempt.receiver)) return
         if (!queue.rejectDelivery(attempt)) return
+        savedRequests.remove(attempt.request.id)
         attempt.payload.getOrNull()?.let { releaseStaging(attempt.request.id, it.parentFile) }
         showError(context, message)
         pump(context)

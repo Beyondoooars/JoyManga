@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -8,18 +8,25 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
-use crate::archive_intents::ArchiveIntentStore;
-use crate::atomic_fs;
+use crate::archive_intents::{ArchiveCleanupPlan, ArchiveIntentStore};
 use crate::errors::classify_failure;
 use crate::events::ComicArchiveEvent;
 use crate::extensions::AppHandleExt;
-use crate::types::{ArchiveStage, ChapterInfo, Comic, TaskStage};
-use crate::utils;
+use crate::library_catalog::{
+    catalog_path, DownloadedLibraryCache, LibraryCatalog, LibraryScanTicket, CATALOG_LOCK,
+};
+use crate::types::{ArchiveStage, CbzMode, ChapterInfo, Comic, TaskStage};
+mod sources;
+
+use self::sources::{
+    cleanup_candidates, cleanup_committed_sources, committed_target, merged_target_covers_sources,
+    resolve_merged_target,
+};
 
 #[derive(Default)]
 struct FinalizeRuns {
     /// 正在执行归档最终整合的漫画 ID。
-    running: HashSet<i64>,
+    running: HashMap<i64, PathBuf>,
     /// 整合运行期间又被请求调度的漫画 ID：收尾后必须再跑一次。
     rerun: HashSet<i64>,
     /// 正在执行删除操作的漫画 ID：阻止删除期间启动新的归档整合。
@@ -33,61 +40,91 @@ pub struct ArchiveFinalizeState {
 }
 
 /// 删除漫画期间持有的整合互斥守卫；释放后解除对该漫画的整合封锁。
-pub(crate) struct RemovalFinalizeGuard {
-    app: AppHandle,
+pub(crate) struct RemovalFinalizeGuard<'a> {
+    state: &'a ArchiveFinalizeState,
     comic_id: i64,
+    root: PathBuf,
 }
 
-impl Drop for RemovalFinalizeGuard {
+impl RemovalFinalizeGuard<'_> {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn comic_id(&self) -> i64 {
+        self.comic_id
+    }
+
+    pub(crate) fn matches_download(
+        &self,
+        comic_id: i64,
+        settings: &crate::download_queue::DownloadSettings,
+    ) -> bool {
+        self.comic_id == comic_id && settings.ensure_current_root(&self.root).is_ok()
+    }
+}
+
+impl Drop for RemovalFinalizeGuard<'_> {
     fn drop(&mut self) {
-        if let Some(state) = self.app.try_state::<ArchiveFinalizeState>() {
-            state.runs.lock().removing.remove(&self.comic_id);
-        }
+        self.state.runs.lock().removing.remove(&self.comic_id);
     }
 }
 
 impl ArchiveFinalizeState {
-    /// 开始一次整合；若同一本漫画正在整合，则记录“结束后重跑”并返回 false。
-    ///
-    /// 记录重跑与 `end` 读取重跑标记共用同一把锁，完成事件与收尾交错时也不会丢失。
-    #[cfg(test)]
-    fn try_begin(&self, comic_id: i64) -> bool {
-        let mut runs = self.runs.lock();
-        if runs.removing.contains(&comic_id) {
-            return false;
-        }
-        if runs.running.insert(comic_id) {
-            true
-        } else {
-            runs.rerun.insert(comic_id);
-            false
-        }
-    }
-
-    /// 删除漫画前登记独占锁；若该漫画正在整合或已在删除中返回 `None`。
+    /// 与换根共用任务映射锁，原子核对请求根目录并登记删除。
+    /// 守卫只保留登记，事务期间不持有任务、配置或归档状态锁。
     pub(crate) fn try_lock_comic_for_removal(
         &self,
-        app: &AppHandle,
+        tasks: &parking_lot::RwLock<
+            std::collections::HashMap<i64, crate::download_manager::DownloadTask>,
+        >,
+        config: &parking_lot::RwLock<crate::config::Config>,
+        expected_root: &Path,
         comic_id: i64,
-    ) -> Option<RemovalFinalizeGuard> {
+    ) -> anyhow::Result<RemovalFinalizeGuard<'_>> {
+        let _tasks = tasks.write();
+        let root = config.read().download_dir.clone();
+        anyhow::ensure!(
+            root == expected_root,
+            "书库目录已切换，请重新选择要删除的漫画"
+        );
         let mut runs = self.runs.lock();
-        if runs.running.contains(&comic_id)
-            || runs.rerun.contains(&comic_id)
-            || !runs.removing.insert(comic_id)
-        {
-            return None;
-        }
-        Some(RemovalFinalizeGuard {
-            app: app.clone(),
+        anyhow::ensure!(
+            !runs.running.contains_key(&comic_id)
+                && !runs.rerun.contains(&comic_id)
+                && runs.removing.insert(comic_id),
+            "该漫画正在整理或移除，请稍后再试"
+        );
+        Ok(RemovalFinalizeGuard {
+            state: self,
             comic_id,
+            root,
         })
     }
 
-    /// 结束整合；返回是否有等待中的重跑请求。
-    fn end(&self, comic_id: i64) -> bool {
+    /// 补跑保留原登记。配置保存与收尾都可能持有任务读锁，只能在 runs 锁下完成交接。
+    fn finish_or_rerun(
+        &self,
+        tasks: &HashMap<i64, crate::download_manager::DownloadTask>,
+        run: &ArchiveRun,
+    ) -> bool {
         let mut runs = self.runs.lock();
+        let comic_id = run.comic_id;
+        if runs.running.get(&comic_id) != Some(&run.root) {
+            return false;
+        }
+        if runs.rerun.remove(&comic_id) && !has_active_download(tasks, comic_id) {
+            return true;
+        }
         runs.running.remove(&comic_id);
-        runs.rerun.remove(&comic_id)
+        false
+    }
+
+    fn request_rerun(&self, run: &ArchiveRun) {
+        let mut runs = self.runs.lock();
+        if runs.running.get(&run.comic_id) == Some(&run.root) {
+            runs.rerun.insert(run.comic_id);
+        }
     }
 
     fn is_rerun_pending(&self, comic_id: i64) -> bool {
@@ -98,7 +135,7 @@ impl ArchiveFinalizeState {
     pub fn ensure_download_allowed(&self, comic_id: i64) -> anyhow::Result<()> {
         let runs = self.runs.lock();
         anyhow::ensure!(
-            !runs.running.contains(&comic_id)
+            !runs.running.contains_key(&comic_id)
                 && !runs.rerun.contains(&comic_id)
                 && !runs.removing.contains(&comic_id),
             "该漫画正在整理 CBZ，请稍后再下载"
@@ -106,50 +143,28 @@ impl ArchiveFinalizeState {
         Ok(())
     }
 
-    /// 在任务映射写锁内重新检查活跃任务并登记 running。
-    pub fn begin_with_downloads(
+    /// 与配置切换共用任务锁。调用者提供同一临界区内取得的根目录。
+    pub(crate) fn begin_with_downloads_locked(
         &self,
-        manager: &crate::download_manager::DownloadManager,
+        tasks: &HashMap<i64, crate::download_manager::DownloadTask>,
         comic_id: i64,
-    ) -> bool {
-        let tasks = manager.download_tasks.write();
-        self.begin_with_downloads_locked(&tasks, comic_id)
-    }
-
-    /// 调用方提供持有任务映射写锁期间的快照，不重复获取锁。
-    pub fn begin_with_downloads_locked(
-        &self,
-        tasks: &std::collections::HashMap<i64, crate::download_manager::DownloadTask>,
-        comic_id: i64,
-    ) -> bool {
+        root: &Path,
+    ) -> Option<ArchiveRun> {
         let mut runs = self.runs.lock();
-        if runs.removing.contains(&comic_id) {
-            return false;
+        if runs.removing.contains(&comic_id) || has_active_download(tasks, comic_id) {
+            return None;
         }
-        if tasks.values().any(|task| {
-            task.comic.id == comic_id
-                && matches!(
-                    *task.state_sender.borrow(),
-                    crate::download_manager::DownloadTaskState::Pending
-                        | crate::download_manager::DownloadTaskState::Downloading
-                )
-        }) {
-            return false;
+        if let Some(running_root) = runs.running.get(&comic_id) {
+            if running_root == root {
+                runs.rerun.insert(comic_id);
+            }
+            return None;
         }
-        if !runs.running.insert(comic_id) {
-            // 任务完成、启动补跑或手动请求在运行期间到达：必须保留补跑意图。
-            // 新下载入口已由 ensure_download_allowed 拒绝，不会借此绕过互斥。
-            runs.rerun.insert(comic_id);
-            return false;
-        }
-        true
-    }
-
-    /// 该漫画当前是否正在整合（供单元测试检查，生产入口由 ensure_download_allowed / is_any_running 判定）。
-    #[cfg(test)]
-    pub fn is_running(&self, comic_id: i64) -> bool {
-        let runs = self.runs.lock();
-        runs.running.contains(&comic_id) || runs.removing.contains(&comic_id)
+        runs.running.insert(comic_id, root.to_path_buf());
+        Some(ArchiveRun {
+            comic_id,
+            root: root.to_path_buf(),
+        })
     }
 
     /// 是否有任意漫画正在整合（供清理类命令判断）。
@@ -159,65 +174,100 @@ impl ArchiveFinalizeState {
     }
 }
 
-/// 运行期守卫：无论 finalize 正常返回还是 panic，都会释放 running 标记，
-/// 避免一次 panic 让该漫画在本进程内永远无法再整合。
+fn has_active_download(
+    tasks: &HashMap<i64, crate::download_manager::DownloadTask>,
+    comic_id: i64,
+) -> bool {
+    use crate::download_manager::DownloadTaskState::{Downloading, Pending};
+    tasks.values().any(|task| {
+        task.comic.id == comic_id && matches!(*task.state_sender.borrow(), Pending | Downloading)
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct ArchiveRun {
+    comic_id: i64,
+    root: PathBuf,
+}
+
+/// 运行期间保留根目录的归档登记，正常与异常收尾均释放或原子交接。
 struct FinalizeGuard {
     app: AppHandle,
-    comic_id: i64,
+    run: ArchiveRun,
 }
 
 impl Drop for FinalizeGuard {
     fn drop(&mut self) {
         let manager = self.app.get_download_manager();
-        let should_spawn = {
-            let tasks = manager.download_tasks.read();
-            let rerun = self.app.state::<ArchiveFinalizeState>().end(self.comic_id);
-            rerun
-                && self
-                    .app
-                    .state::<ArchiveFinalizeState>()
-                    .begin_with_downloads_locked(&tasks, self.comic_id)
-        };
+        let should_spawn = self
+            .app
+            .state::<ArchiveFinalizeState>()
+            .finish_or_rerun(&manager.download_tasks.read(), &self.run);
         if should_spawn {
-            spawn_registered_finalize(self.app.clone(), self.comic_id);
-        } else if let Err(error) = manager.restore_pending_for_comic(self.comic_id) {
-            tracing::error!(comic_id = self.comic_id, error = %error, "归档结束后恢复下载失败");
+            spawn_registered_finalize(self.app.clone(), self.run.clone());
+        } else if let Err(error) = manager.restore_pending_for_comic(self.run.comic_id) {
+            tracing::error!(comic_id = self.run.comic_id, error = %error, "归档结束后恢复下载失败");
         }
     }
 }
 
-/// 章节任务完成且该漫画没有其他活跃任务时，在后台执行归档最终整合。
-///
-/// 整合方式取自归档意图存储（创建下载任务时写入），缺省使用配置中的默认方式。
-pub fn spawn_finalize_if_idle(app: &AppHandle, comic_id: i64) {
-    let state = app.state::<ArchiveFinalizeState>();
-    if !state.begin_with_downloads(&app.get_download_manager(), comic_id) {
+/// 调用方已在任务映射锁内登记运行权和根目录。
+pub(crate) fn spawn_registered_finalize(app: AppHandle, run: ArchiveRun) {
+    spawn_finalize(app, run, None);
+}
+
+fn spawn_finalize(app: AppHandle, run: ArchiveRun, prepared: Option<(Comic, LibraryScanTicket)>) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = FinalizeGuard {
+            app: app.clone(),
+            run,
+        };
+        finalize_comic_archive(&app, &guard.run, prepared);
+    });
+}
+
+pub(crate) fn request_manual_finalize(app: &AppHandle, comic_id: i64) -> anyhow::Result<()> {
+    let run = {
+        let manager = app.get_download_manager();
+        let tasks = manager.download_tasks.write();
+        let root = app.get_config().read().download_dir.clone();
+        app.state::<ArchiveFinalizeState>()
+            .begin_with_downloads_locked(&tasks, comic_id, &root)
+            .context("该漫画仍有下载或整理任务正在进行，请稍后再试")?
+    };
+    let registered = (|| -> anyhow::Result<_> {
+        let prepared = crate::commands::library_commands::find_local_comic_at(
+            app, &run.root, comic_id, false,
+        )?;
+        app.state::<ArchiveIntentStore>()
+            .set_manual(comic_id, &run.root)?;
+        Ok(prepared)
+    })();
+    let prepared = match registered {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            drop(FinalizeGuard {
+                app: app.clone(),
+                run,
+            });
+            return Err(error);
+        }
+    };
+    spawn_finalize(app.clone(), run, Some(prepared));
+    Ok(())
+}
+
+fn finalize_comic_archive(
+    app: &AppHandle,
+    run: &ArchiveRun,
+    prepared: Option<(Comic, LibraryScanTicket)>,
+) {
+    let comic_id = run.comic_id;
+    let root = &run.root;
+    if app.get_config().read().download_dir != *root {
+        tracing::warn!(comic_id, "放弃根目录已变更的归档运行");
         return;
     }
-    let app = app.clone();
-    spawn_registered_finalize(app, comic_id);
-}
-
-/// 调用方已通过任务映射与归档协调的共同临界区登记 running。
-pub fn spawn_registered_finalize(app: AppHandle, comic_id: i64) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = FinalizeGuard {
-            app: app.clone(),
-            comic_id,
-        };
-        finalize_comic_archive(&app, comic_id);
-    });
-}
-
-/// 登记 running 后、真正启动前失败：释放登记，同时不丢掉并发补跑请求。
-pub fn abandon_registered_finalize(app: &AppHandle, comic_id: i64) {
-    drop(FinalizeGuard {
-        app: app.clone(),
-        comic_id,
-    });
-}
-
-fn finalize_comic_archive(app: &AppHandle, comic_id: i64) {
     let run_id = next_run_id();
     // 排队期间可能又创建了新任务，再次确认空闲状态；运行期间新章节完成会重新调度
     if app
@@ -226,7 +276,30 @@ fn finalize_comic_archive(app: &AppHandle, comic_id: i64) {
     {
         return;
     }
-    let comic = match crate::commands::library_commands::find_local_comic(app, comic_id, false) {
+    let intents = app.state::<ArchiveIntentStore>();
+    let removed = {
+        let _catalog = CATALOG_LOCK.lock();
+        LibraryCatalog::load(&catalog_path(app))
+            .map(|catalog| catalog.removed_ids(root).contains(&comic_id))
+    };
+    if matches!(removed, Ok(true)) {
+        // 删除事务先恢复目录记录。已提交的移除标记使剩余意图失效。
+        intents.discard_for_removal(comic_id, root);
+        return;
+    }
+    let comic = match removed.and_then(|_| {
+        if let Some((comic, ticket)) = prepared {
+            if ticket.root == *root
+                && app
+                    .state::<DownloadedLibraryCache>()
+                    .is_same_generation(&ticket)
+            {
+                return Ok(comic);
+            }
+        }
+        crate::commands::library_commands::find_local_comic_at(app, root, comic_id, false)
+            .map(|(comic, _)| comic)
+    }) {
         Ok(comic) => comic,
         Err(error) => {
             tracing::error!(comic_id, error = %error, "归档最终整合：读取本地漫画失败");
@@ -242,12 +315,7 @@ fn finalize_comic_archive(app: &AppHandle, comic_id: i64) {
             return;
         }
     };
-    let mode = {
-        let intents = app.state::<ArchiveIntentStore>();
-        intents
-            .get(comic_id)
-            .unwrap_or_else(|| app.get_config().read().default_cbz_mode)
-    };
+    let mode = CbzMode::Merge;
     let comic_title = comic.name.clone();
     let total = downloaded_chapter_count(&comic);
     let _ = ComicArchiveEvent::Start {
@@ -260,27 +328,46 @@ fn finalize_comic_archive(app: &AppHandle, comic_id: i64) {
     .emit(app);
     let mut progress = ArchiveProgressReporter::new(app.clone(), comic_id, run_id, total);
 
-    match run_finalize(app, &comic, &mut progress) {
-        Ok(archive_path) => {
-            // 清理条件：本次执行完成后没有新活跃任务、没有暂停/失败等待续下载任务、且无重跑请求；
-            // 否则保留意图，待后续章节继续完成时触发下一次自动合并。
+    let result = root
+        .canonicalize()
+        .context("无法解析下载根目录")
+        .and_then(|canonical_root| {
+            let previous = intents.cleanup_plan(comic_id, &canonical_root);
+            run_finalize(
+                &canonical_root,
+                &comic,
+                previous.as_ref(),
+                |plan| intents.record_cleanup(comic_id, &canonical_root, plan),
+                || {
+                    anyhow::ensure!(
+                        app.get_config().read().download_dir == *root
+                            && root.canonicalize().is_ok_and(|path| path == canonical_root),
+                        "归档期间书库根目录已改变"
+                    );
+                    Ok(())
+                },
+                |stage, current| progress.emit(stage, current),
+            )
+        });
+    // 整本包可能已提交而来源清理失败，两种结果都必须使旧章节路径失效。
+    if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
+        cache.invalidate();
+    }
+    match result {
+        Ok(outcome) => {
             let manager = app.get_download_manager();
-            let has_new_tasks = manager.has_active_tasks_for_comic(comic_id);
-            let has_incomplete_tasks = manager.has_incomplete_tasks_for_comic(comic_id);
-            let rerun_pending = app
-                .state::<ArchiveFinalizeState>()
-                .is_rerun_pending(comic_id);
-            if !has_new_tasks && !has_incomplete_tasks && !rerun_pending {
-                // 运行期间用户可能重新选择了整理方式：只有仍与本次执行一致时才清除意图，
-                // 否则保留用户的新选择，交给下一次整合执行。
-                let intents = app.state::<ArchiveIntentStore>();
-                if intents.get(comic_id) == Some(mode) {
-                    intents.remove(comic_id);
-                }
+            let has_incomplete_tasks = manager.has_incomplete_tasks_for_comic(comic_id, root);
+            let state = app.state::<ArchiveFinalizeState>();
+            let rerun_pending = state.is_rerun_pending(comic_id) || outcome.remaining_chapters;
+            if intents
+                .complete_for_root(comic_id, root, rerun_pending, has_incomplete_tasks)
+                .is_ok()
+                && outcome.remaining_chapters
+            {
+                // 重放只结算原提交。新完成的章节由同根补跑独立归档。
+                state.request_rerun(run);
             }
-            if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
-                cache.invalidate();
-            }
+            let archive_path = outcome.path;
             let _ = ComicArchiveEvent::End {
                 comic_id,
                 comic_title,
@@ -304,10 +391,6 @@ fn finalize_comic_archive(app: &AppHandle, comic_id: i64) {
             .emit(app);
         }
     }
-
-    // 不要在这里直接补调度：此时 FinalizeGuard 尚未释放 running 标记，
-    // try_begin 必然失败。运行期间完成的章节已在 try_begin 中记录重跑，
-    // 由 FinalizeGuard 收尾时补跑。
 }
 
 fn next_run_id() -> u64 {
@@ -373,18 +456,39 @@ impl ArchiveProgressReporter {
     }
 }
 
-fn run_finalize(
-    app: &AppHandle,
-    comic: &Comic,
-    progress: &mut ArchiveProgressReporter,
-) -> anyhow::Result<PathBuf> {
-    progress.emit(ArchiveStage::Collecting, 0);
-    let download_dir = app.get_config().read().download_dir.clone();
-    std::fs::create_dir_all(&download_dir)
-        .context(format!("创建下载目录`{}`失败", download_dir.display()))?;
-    let canonical_root = std::fs::canonicalize(&download_dir)
-        .context(format!("无法解析下载根目录`{}`", download_dir.display()))?;
+struct FinalizeOutcome {
+    path: PathBuf,
+    remaining_chapters: bool,
+}
 
+fn run_finalize(
+    canonical_root: &Path,
+    comic: &Comic,
+    previous: Option<&ArchiveCleanupPlan>,
+    record_cleanup: impl FnOnce(ArchiveCleanupPlan) -> anyhow::Result<()>,
+    check_root: impl Fn() -> anyhow::Result<()>,
+    mut progress: impl FnMut(ArchiveStage, u32),
+) -> anyhow::Result<FinalizeOutcome> {
+    check_root()?;
+    if let Some(plan) = previous {
+        if let Some((target, archived)) = committed_target(canonical_root, comic.id, plan)? {
+            progress(ArchiveStage::Cleaning, downloaded_chapter_count(comic));
+            check_root()?;
+            cleanup_committed_sources(canonical_root, target, comic.id, &plan.sources)?;
+            let remaining_chapters = comic.chapter_infos.iter().any(|chapter| {
+                chapter.is_downloaded == Some(true)
+                    && chapter.chapter_download_dir.is_some()
+                    && !archived
+                        .iter()
+                        .any(|known| known.chapter_id == chapter.chapter_id)
+            });
+            return Ok(FinalizeOutcome {
+                path: target.to_path_buf(),
+                remaining_chapters,
+            });
+        }
+    }
+    progress(ArchiveStage::Collecting, 0);
     let mut downloaded: Vec<&ChapterInfo> = comic
         .chapter_infos
         .iter()
@@ -392,246 +496,108 @@ fn run_finalize(
             chapter.is_downloaded == Some(true) && chapter.chapter_download_dir.is_some()
         })
         .collect();
-    progress.emit(ArchiveStage::Sorting, 0);
+    progress(ArchiveStage::Sorting, 0);
     downloaded.sort_by_key(|chapter| (chapter.order, chapter.chapter_id));
     if downloaded.is_empty() {
         return Err(anyhow!("没有可整合的已下载章节"));
     }
-    progress.emit(ArchiveStage::Packing, 0);
 
-    let target = resolve_merged_target(&canonical_root, comic)?;
-    // 读句柄的释放放在真正的提交之前（write_merged_cbz_archive 内）：
-    // 合并耗时较长，提前释放会被期间的翻页重新缓存。
-    crate::archive_merge::write_merged_cbz_archive(comic, &downloaded, &target, |current| {
-        progress.emit(ArchiveStage::Packing, current);
-    })?;
-    progress.emit(
-        ArchiveStage::Finalizing,
-        u32::try_from(downloaded.len()).unwrap_or(u32::MAX),
-    );
-    progress.emit(
-        ArchiveStage::Cleaning,
-        u32::try_from(downloaded.len()).unwrap_or(u32::MAX),
-    );
-    cleanup_merged_sources(&canonical_root, &target, comic, &downloaded);
+    let existing = downloaded[0]
+        .chapter_download_dir
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok())
+        .filter(|path| path.parent() == Some(canonical_root));
+    let existing = match existing {
+        Some(path) if merged_target_covers_sources(&path, comic.id, &downloaded)? => Some(path),
+        _ => None,
+    };
+    let already_merged = existing.is_some();
+    let target = match existing {
+        Some(path) => path,
+        None => resolve_merged_target(canonical_root, comic)?,
+    };
+    let total = u32::try_from(downloaded.len()).unwrap_or(u32::MAX);
+    // 旧计划只保存来源。若本次重新打包，先把这些来源一起持久化，避免清理失败后丢失记录。
+    let mut sources = previous
+        .filter(|plan| plan.receipt.is_none())
+        .map_or_else(Vec::new, |plan| plan.sources.clone());
+    if !already_merged {
+        anyhow::ensure!(!target.is_symlink(), "拒绝替换符号链接归档");
+        let receipt = uuid::Uuid::new_v4().to_string();
+        sources.extend(cleanup_candidates(canonical_root, &target, &downloaded));
+        record_cleanup(ArchiveCleanupPlan {
+            target: Some(target.clone()),
+            receipt: Some(receipt.clone()),
+            sources: sources.clone(),
+        })?;
+        progress(ArchiveStage::Packing, 0);
+        check_root()?;
+        crate::archive_merge::write_merged_cbz_archive_with_receipt(
+            comic,
+            &downloaded,
+            &target,
+            &receipt,
+            &check_root,
+            |current| progress(ArchiveStage::Packing, current),
+        )?;
+    }
+    progress(ArchiveStage::Finalizing, total);
+    progress(ArchiveStage::Cleaning, total);
+    check_root()?;
+    cleanup_committed_sources(canonical_root, &target, comic.id, &sources)?;
     tracing::info!(
         comic_title = %comic.name,
         archive = %target.display(),
         chapters = downloaded.len(),
         "已自动合并为整本CBZ并清理来源章节文件"
     );
-    Ok(target)
-}
-
-/// 解析整本合并的目标路径：优先 `<本子名>.cbz`，被其他漫画占用时回退 `[JM{id}]` 后缀。
-fn resolve_merged_target(root: &Path, comic: &Comic) -> anyhow::Result<PathBuf> {
-    const MAX_TOTAL_BYTES: usize = 180;
-    let title = utils::filename_filter(&comic.name);
-    let title = if title.is_empty() {
-        format!("comic-{}", comic.id)
-    } else {
-        title
-    };
-
-    let plain = root.join(format!(
-        "{}.cbz",
-        utils::truncate_utf8_by_bytes(&title, MAX_TOTAL_BYTES.saturating_sub(".cbz".len()))
-    ));
-    let id_suffix = format!(" [JM{}].cbz", comic.id);
-    let with_id = root.join(format!(
-        "{}{}",
-        utils::truncate_utf8_by_bytes(&title, MAX_TOTAL_BYTES.saturating_sub(id_suffix.len())),
-        id_suffix
-    ));
-    if !plain.exists() || archive_belongs_to_comic(&plain, comic.id) {
-        return Ok(plain);
-    }
-    if !with_id.exists() || archive_belongs_to_comic(&with_id, comic.id) {
-        return Ok(with_id);
-    }
-    Err(anyhow!(
-        "下载目录中存在同名但属于其他漫画的 CBZ 文件，无法确定合并目标"
-    ))
-}
-
-fn archive_belongs_to_comic(path: &Path, comic_id: i64) -> bool {
-    crate::comic_scanner::read_merged_archive_identity(path)
-        .ok()
-        .flatten()
-        .is_some_and(|(id, _)| id == comic_id)
-}
-
-/// 合并成功后清理来源章节文件：只删除身份匹配的独立章节 CBZ（本应用下载产物），
-/// 目录来源、整本归档与本漫画之外的文件一律不动。
-fn cleanup_merged_sources(root: &Path, target: &Path, comic: &Comic, sources: &[&ChapterInfo]) {
-    let canonical_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    for chapter in sources {
-        let Some(source) = chapter.chapter_download_dir.as_deref() else {
-            continue;
-        };
-        if !source.is_file() {
-            continue;
-        }
-        let Ok(canonical_source) = std::fs::canonicalize(source) else {
-            continue;
-        };
-        if canonical_source == canonical_target || !canonical_source.starts_with(root) {
-            continue;
-        }
-        match crate::comic_scanner::read_chapter_identity(&canonical_source) {
-            Ok(Some(identity)) if identity == (comic.id, chapter.chapter_id) => {
-                // 来源章节可能正被阅读器打开：删除前释放读句柄
-                let remove_result = {
-                    let _guard = atomic_fs::commit_guard(&canonical_source);
-                    crate::commands::reader_commands::release_handle_for(&canonical_source);
-                    std::fs::remove_file(&canonical_source)
-                };
-                if let Err(error) = remove_result {
-                    tracing::warn!(
-                        path = %canonical_source.display(),
-                        error = %error,
-                        "清理来源章节文件失败，将在下次整合时重试"
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
+    Ok(FinalizeOutcome {
+        path: target,
+        remaining_chapters: false,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    fn make_chapter_cbz(path: &Path, comic_id: i64, chapter_id: i64) {
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-        zip.start_file("chapter.json", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(
-            serde_json::to_string(&serde_json::json!({"comicId":comic_id,"chapterId":chapter_id}))
-                .unwrap()
-                .as_bytes(),
-        )
-        .unwrap();
-        zip.start_file("0001.png", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"page").unwrap();
-        zip.finish().unwrap();
-    }
-
-    fn make_merged_book(path: &Path, comic_id: i64, chapter_ids: &[i64]) {
-        let chapters: Vec<ChapterInfo> = chapter_ids
-            .iter()
-            .enumerate()
-            .map(|(index, id)| ChapterInfo {
-                chapter_id: *id,
-                chapter_title: format!("第{}话", index + 1),
-                order: index as i64 + 1,
-                is_downloaded: None,
-                chapter_download_dir: None,
-            })
-            .collect();
-        let comic = Comic {
-            id: comic_id,
-            name: "书".into(),
-            chapter_infos: chapters,
-            ..Comic::default()
-        };
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-        zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(&serde_json::to_vec(&comic).unwrap()).unwrap();
-        zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"page").unwrap();
-        zip.finish().unwrap();
-    }
-
-    fn chapter(id: i64, title: &str, order: i64, dir: &Path) -> ChapterInfo {
-        ChapterInfo {
-            chapter_id: id,
-            chapter_title: title.into(),
-            order,
-            is_downloaded: Some(true),
-            chapter_download_dir: Some(dir.to_path_buf()),
-        }
-    }
 
     #[test]
-    fn merged_target_prefers_comic_name_and_avoids_other_comics_files() {
-        let root = std::env::temp_dir().join(format!("jm-target-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let comic = Comic {
-            id: 77,
-            name: "山间旅行".into(),
-            ..Comic::default()
-        };
-        // 初始：<本子名>.cbz 可用
-        let target = resolve_merged_target(&root, &comic).unwrap();
-        assert_eq!(target.file_name().unwrap(), "山间旅行.cbz");
-
-        // 被其他漫画占用 -> 回退 ID 后缀
-        make_merged_book(&root.join("山间旅行.cbz"), 999, &[1]);
-        let target = resolve_merged_target(&root, &comic).unwrap();
-        assert_eq!(target.file_name().unwrap(), "山间旅行 [JM77].cbz");
-
-        // 自己占用 -> 仍然使用 <本子名>.cbz（原位更新）
-        make_merged_book(&root.join("山间旅行.cbz"), 77, &[1]);
-        let target = resolve_merged_target(&root, &comic).unwrap();
-        assert_eq!(target.file_name().unwrap(), "山间旅行.cbz");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn cleanup_only_removes_own_chapter_files() {
-        let root = std::env::temp_dir().join(format!("jm-cleanup-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        // 同 rename 测试：先规范化根目录，保证与函数内部的 canonicalize 比较同一形式。
-        let root = std::fs::canonicalize(&root).unwrap();
-        let comic = Comic {
-            id: 8,
-            name: "书".into(),
-            ..Comic::default()
-        };
-        let own = root.join(crate::comic_scanner::storage_cbz_filename("书", 8, 801));
-        make_chapter_cbz(&own, 8, 801);
-        let foreign = root.join("other.cbz");
-        make_chapter_cbz(&foreign, 42, 801);
-        let target = root.join("书.cbz");
-        make_merged_book(&target, 8, &[801]);
-
-        let own_chapter = chapter(801, "第1话", 1, &own);
-        let foreign_chapter = chapter(801, "第1话", 1, &foreign);
-        let same_as_target = chapter(801, "第1话", 1, &target);
-        cleanup_merged_sources(
-            &root,
-            &target,
-            &comic,
-            &[&own_chapter, &foreign_chapter, &same_as_target],
-        );
-        assert!(!own.exists(), "自己的章节文件应被清理");
-        assert!(foreign.exists(), "其他漫画的文件不能被删除");
-        assert!(target.exists(), "合并目标不能被删除");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_completion_during_finalize_requests_an_atomic_rerun() {
+    fn rerun_keeps_original_root_reserved_until_the_last_worker_finishes() {
         let state = ArchiveFinalizeState::default();
-        assert!(state.try_begin(7));
-        assert!(state.is_running(7));
-
-        // 运行期间章节完成：调度被挡下，但必须留下重跑请求
-        assert!(!state.try_begin(7));
-        assert!(state.is_rerun_pending(7));
-
-        // 收尾时在同一把锁内结束运行并取走重跑请求
-        assert!(state.end(7));
-        assert!(!state.is_running(7));
+        let tasks = parking_lot::RwLock::new(HashMap::new());
+        let first = Path::new("first");
+        let second = Path::new("second");
+        let run = state
+            .begin_with_downloads_locked(&tasks.write(), 7, first)
+            .unwrap();
+        assert!(state
+            .begin_with_downloads_locked(&tasks.write(), 7, second)
+            .is_none());
         assert!(!state.is_rerun_pending(7));
+        assert!(state
+            .begin_with_downloads_locked(&tasks.write(), 7, first)
+            .is_none());
 
-        // 没有新请求时再次收尾不会产生额外重跑
-        assert!(!state.end(7));
+        let acquired_read_locks = std::sync::Barrier::new(2);
+        let handed_off = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _config_task_guard = tasks.read();
+                acquired_read_locks.wait();
+                assert!(state.is_any_running(), "配置提交在交接前看到运行登记");
+                handed_off.wait();
+                assert!(state.is_any_running(), "配置提交在交接后仍看到同一登记");
+            });
+            let worker_tasks = tasks.read();
+            acquired_read_locks.wait();
+            assert!(state.finish_or_rerun(&worker_tasks, &run));
+            handed_off.wait();
+        });
+        assert_eq!(run.root, first);
+        assert!(!state.finish_or_rerun(&tasks.read(), &run));
+        let next = state
+            .begin_with_downloads_locked(&tasks.write(), 7, second)
+            .unwrap();
+        assert_eq!(next.root, second);
     }
 }

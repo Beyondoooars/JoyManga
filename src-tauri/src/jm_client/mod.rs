@@ -20,18 +20,23 @@ use crate::config::{ApiDomainMode, Config};
 use crate::events::{FavoriteChangedEvent, SessionChangedEvent};
 use crate::extensions::AppHandleExt;
 use crate::responses::{
-    DailyCheckInRespData, DailyCheckInResultRespData, GetChapterRespData, GetComicRespData,
-    GetFavoriteRespData, GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, JmResp,
-    LoginRespData, SearchResp, SearchRespData, ToggleFavoriteRespData,
+    DailyCheckInRespData, GetChapterRespData, GetComicRespData, GetFavoriteRespData,
+    GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, JmResp, LoginRespData,
+    SearchResp, SearchRespData, ToggleFavoriteRespData,
 };
 use crate::types::{DailyCheckInOutcome, DailyCheckInState, FavoriteSort, SearchSort};
 
 pub(crate) mod crypto;
+mod daily_check_in;
 mod domains;
+mod session;
 
 pub(crate) use crypto::APP_TOKEN_SECRET;
 use crypto::{api_token, decrypt_data};
+use daily_check_in::reconcile_daily_check_in;
 use domains::{load_cached_api_domains, preset_mode_for_domain};
+pub(crate) use session::SessionIdentity;
+use session::{read_with_auth_refresh, refresh_already_completed, SessionState};
 
 pub(crate) const APP_VERSION: &str = "2.0.13";
 /// 与官方 App 一致的图片请求头，降低被 CDN 拒绝的概率。
@@ -48,21 +53,6 @@ const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 512;
-
-#[derive(Default)]
-struct SessionState {
-    epoch: u64,
-    /// 每次成功登录都递增；同账号刷新保持 session epoch 时仍能让排队 401 去重。
-    login_revision: u64,
-    /// 当前会话对应的登录账号名（trimmed），供 401 刷新时核对配置账密是否属于同一账号。
-    login_account: String,
-    token: String,
-    profile: Option<GetUserProfileRespData>,
-}
-
-fn refresh_already_completed(state: &SessionState, epoch: u64, login_revision: u64) -> bool {
-    state.epoch == epoch && state.profile.is_some() && state.login_revision != login_revision
-}
 
 #[derive(Debug)]
 pub(crate) struct ApiFailure {
@@ -369,6 +359,7 @@ impl JmClient {
                         ts,
                         true,
                         &api_domain,
+                        None,
                     )
                     .await?;
                 let status = http_resp.status();
@@ -401,6 +392,29 @@ impl JmClient {
             session_epoch: state.epoch,
             profile: state.profile.clone(),
         }
+    }
+
+    pub(crate) fn require_session(&self, action: &str) -> anyhow::Result<SessionIdentity> {
+        self.session
+            .read()
+            .identity()
+            .with_context(|| format!("尚未登录，请登录后{action}"))
+    }
+
+    pub(crate) fn ensure_current_session(
+        &self,
+        identity: &SessionIdentity,
+        action: &str,
+    ) -> anyhow::Result<()> {
+        identity.ensure_current(&self.session.read(), action)
+    }
+
+    pub(crate) fn guard_current_session<'a>(
+        &'a self,
+        identity: &SessionIdentity,
+        action: &str,
+    ) -> anyhow::Result<impl Drop + 'a> {
+        identity.guard_current(&self.session, action)
     }
 
     pub fn cancel_login(&self) {
@@ -496,17 +510,28 @@ impl JmClient {
         ts: u64,
         retry: bool,
         api_domain: &str,
+        identity: Option<&SessionIdentity>,
     ) -> anyhow::Result<(reqwest::Response, u64)> {
         let tokenparam = format!("{ts},{}", self.app_version());
         let token = api_token(ts, path == ApiPath::GetScrambleId);
         let (login_revision, avs) = {
             let session = self.session.read();
+            if let Some(identity) = identity {
+                identity.ensure_current(&session, path.action_name())?;
+            }
             (session.login_revision, session.token.clone())
         };
         let path_str = path.as_str();
         let is_credential_login = path_str == "/login" && form.is_some();
         let url = format!("https://{api_domain}{path_str}");
-        let mut request = if retry {
+        let mut request = if path == ApiPath::DailyCheckIn {
+            // 不让重定向或传输层重试重放签到请求。
+            let client = api_reqwest_client_builder(&self.app)
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()?;
+            reqwest_middleware::ClientBuilder::new(client).build().request(method, &url)
+        } else if retry {
             self.api_client.read().request(method, &url)
         } else {
             self.api_client_without_retry.read().request(method, &url)
@@ -560,10 +585,15 @@ impl JmClient {
         F: FnMut(String, u64) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<T>>,
     {
-        self.run_candidates(true, &mut attempt).await
+        self.run_candidates(true, true, &mut attempt).await
     }
 
-    async fn run_candidates<T, Fut, F>(&self, retry: bool, attempt: &mut F) -> anyhow::Result<T>
+    async fn run_candidates<T, Fut, F>(
+        &self,
+        retry: bool,
+        allow_failover: bool,
+        attempt: &mut F,
+    ) -> anyhow::Result<T>
     where
         F: FnMut(String, u64) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<T>>,
@@ -591,6 +621,9 @@ impl JmClient {
                 }
                 Err(error) if is_route_unreachable(&error) => {
                     self.record_failure_if_current(network_epoch, &candidate);
+                    if !allow_failover {
+                        return Err(error);
+                    }
                     tracing::warn!(
                         domain = %candidate,
                         retry,
@@ -626,6 +659,15 @@ impl JmClient {
         path: ApiPath,
         query: Option<serde_json::Value>,
     ) -> anyhow::Result<T> {
+        self.jm_get_in_session(path, query, None).await
+    }
+
+    async fn jm_get_in_session<T: serde::de::DeserializeOwned>(
+        &self,
+        path: ApiPath,
+        query: Option<serde_json::Value>,
+        identity: Option<&SessionIdentity>,
+    ) -> anyhow::Result<T> {
         let action = path.action_name();
         self.with_candidates(|api_domain, ts| {
             let query = query.clone();
@@ -639,6 +681,7 @@ impl JmClient {
                         ts,
                         true,
                         &api_domain,
+                        identity,
                     )
                     .await?;
                 parse_encrypted_resp_with_revision(http_resp, ts, action, login_revision).await
@@ -647,33 +690,38 @@ impl JmClient {
         .await
     }
 
-    /// 写接口：每条线路上只发送一次（不自动重试），保证不会重复提交；
-    /// 传输层失败 / 网关异常 / 被拦截的响应可以安全地换下一条候选线路。
+    /// 禁用中间件重试。签到禁止换线重放，其他调用沿用各自的线路选择策略。
     async fn post_without_retry_parsed<T: serde::de::DeserializeOwned>(
         &self,
         path: ApiPath,
         query: Option<serde_json::Value>,
         payload: Option<serde_json::Value>,
         action: &str,
+        identity: Option<&SessionIdentity>,
     ) -> anyhow::Result<T> {
-        self.run_candidates(false, &mut |api_domain, ts| {
-            let query = query.clone();
-            let payload = payload.clone();
-            async move {
-                let (http_resp, login_revision) = self
-                    .jm_request_on(
-                        reqwest::Method::POST,
-                        path,
-                        query,
-                        payload,
-                        ts,
-                        false,
-                        &api_domain,
-                    )
-                    .await?;
-                parse_encrypted_resp_with_revision(http_resp, ts, action, login_revision).await
-            }
-        })
+        self.run_candidates(
+            false,
+            path != ApiPath::DailyCheckIn,
+            &mut |api_domain, ts| {
+                let query = query.clone();
+                let payload = payload.clone();
+                async move {
+                    let (http_resp, login_revision) = self
+                        .jm_request_on(
+                            reqwest::Method::POST,
+                            path,
+                            query,
+                            payload,
+                            ts,
+                            false,
+                            &api_domain,
+                            identity,
+                        )
+                        .await?;
+                    parse_encrypted_resp_with_revision(http_resp, ts, action, login_revision).await
+                }
+            },
+        )
         .await
     }
 
@@ -707,7 +755,7 @@ impl JmClient {
         }
         let config = self.app.get_config().read().clone();
         let result = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, username, password, generation)) => {
+            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, username, password, generation, None)) => {
                 result.map_err(|_| anyhow!("登录整体超时，请在设置 → 网络中检查线路或代理"))?
             },
             _ = cancellation.wait_for(|&cancel_gen| cancel_gen > generation) => {
@@ -775,6 +823,7 @@ impl JmClient {
         username: &str,
         password: &str,
         generation: u64,
+        refresh: Option<&SessionIdentity>,
     ) -> anyhow::Result<LoginRespData> {
         // 登录客户端在开始时按当时的 VPN/代理路径构建；路径变化后整轮结果作废。
         let network_epoch = crate::network_state::network_epoch();
@@ -847,6 +896,7 @@ impl JmClient {
                         profile,
                         generation,
                         network_epoch,
+                        refresh,
                     );
                     if let Err(error) = &outcome {
                         tracing::warn!(
@@ -896,6 +946,7 @@ impl JmClient {
             .context("连接失败，请在设置 → 网络中手动切换线路"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_login(
         &self,
         base: &Config,
@@ -904,6 +955,7 @@ impl JmClient {
         mut profile: GetUserProfileRespData,
         generation: u64,
         network_epoch: u64,
+        refresh: Option<&SessionIdentity>,
     ) -> anyhow::Result<LoginRespData> {
         anyhow::ensure!(
             !profile.uid.is_empty() && !profile.s.is_empty(),
@@ -938,6 +990,7 @@ impl JmClient {
             if !network_unchanged {
                 return Err(crate::errors::login_settings_changed());
             }
+            self.session.read().validate_login(refresh, &profile.uid)?;
             let mut next = current.clone();
             next.api_domain_mode = mode;
             let saved = if next.api_domain_mode != current.api_domain_mode {
@@ -950,17 +1003,11 @@ impl JmClient {
             profile.jar.clear();
             profile.photo = absolute_profile_photo(&saved.get_image_domain(), &profile.photo);
             let mut state = self.session.write();
-            let same_user = state
-                .profile
-                .as_ref()
-                .is_some_and(|existing| existing.uid == profile.uid);
-            if !same_user || state.epoch == 0 {
-                state.epoch += 1;
+            let current_generation = self.auth_generation.load(Ordering::SeqCst);
+            if current_generation != generation {
+                return Err(self.cancelled_login_error(generation));
             }
-            state.login_revision += 1;
-            state.login_account = username.trim().to_owned();
-            state.token = token;
-            state.profile = Some(profile.clone());
+            state.install_login(refresh, username, token, profile.clone())?;
             Ok((saved, state.epoch))
         })
         .ok_or_else(|| {
@@ -994,21 +1041,23 @@ impl JmClient {
     }
 
     pub async fn get_user_profile(&self) -> anyhow::Result<GetUserProfileRespData> {
-        let snapshot = self.session_snapshot();
-        let expected = snapshot.profile.context("尚未登录，请登录后重试")?;
+        let identity = self.require_session("刷新用户资料")?;
+        self.get_user_profile_in_session(&identity).await
+    }
+
+    async fn get_user_profile_in_session(
+        &self,
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<GetUserProfileRespData> {
         let mut profile: GetUserProfileRespData = self
-            .post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料")
+            .post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料", Some(identity))
             .await?;
         let config = self.app.get_config();
         {
             let config = config.read();
             let mut session = self.session.write();
-            anyhow::ensure!(
-                session.epoch == snapshot.session_epoch
-                    && session.profile.is_some()
-                    && profile.uid == expected.uid,
-                "账号已改变，忽略过期用户资料"
-            );
+            identity.ensure_current(&session, "刷新用户资料")?;
+            anyhow::ensure!(profile.uid == identity.uid, "账号已改变，忽略过期用户资料");
             if !profile.s.is_empty() {
                 session.token = profile.s.clone();
             }
@@ -1018,7 +1067,7 @@ impl JmClient {
             session.profile = Some(profile.clone());
         }
         let _ = SessionChangedEvent {
-            session_epoch: snapshot.session_epoch,
+            session_epoch: identity.epoch,
             profile: Some(profile.clone()),
         }
         .emit(&self.app);
@@ -1033,10 +1082,11 @@ impl JmClient {
         if refresh_already_completed(&self.session.read(), epoch, login_revision) {
             return Ok(());
         }
-        let expected_account = {
+        let (identity, expected_account) = {
             let state = self.session.read();
-            anyhow::ensure!(state.profile.is_some(), "会话已退出，请重新登录");
-            state.login_account.clone()
+            let identity = state.identity().context("会话已退出，请重新登录")?;
+            anyhow::ensure!(identity.epoch == epoch, "账号已改变，请重新登录");
+            (identity, state.login_account.clone())
         };
         let config = self.app.get_config().read().clone();
         anyhow::ensure!(
@@ -1050,7 +1100,7 @@ impl JmClient {
         let mut cancellation = self.auth_cancel.subscribe();
         let generation = self.auth_generation.load(Ordering::SeqCst);
         tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &config.username, &config.password, generation)) => {
+            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &config.username, &config.password, generation, Some(&identity))) => {
                 result.map_err(|_| anyhow!("刷新登录超时"))??; Ok(())
             },
             _ = cancellation.wait_for(|&cancel_gen| cancel_gen > generation) => {
@@ -1166,19 +1216,22 @@ impl JmClient {
         Ok(())
     }
 
-    /// 当前会话的用户 ID；未登录直接报错，避免拿空 uid 去请求签到接口。
-    fn require_uid(&self) -> anyhow::Result<String> {
-        let state = self.session.read();
-        let uid = state.profile.as_ref().map(|p| p.uid.clone());
-        uid.filter(|uid| !uid.is_empty())
-            .context("尚未登录，请登录后签到")
-    }
-
     /// 当月签到面板。`GET /daily?user_id=...`
     pub async fn get_daily_check_in(&self) -> anyhow::Result<DailyCheckInState> {
-        let uid = self.require_uid()?;
+        let identity = self.require_session("获取签到状态")?;
+        self.get_daily_check_in_for(&identity).await
+    }
+
+    async fn get_daily_check_in_for(
+        &self,
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<DailyCheckInState> {
         let resp: DailyCheckInRespData = self
-            .jm_get_parsed(ApiPath::DailyCheckInStatus, Some(json!({ "user_id": uid })))
+            .get_with_auth_refresh(
+                ApiPath::DailyCheckInStatus,
+                json!({ "user_id": identity.uid }),
+                identity,
+            )
             .await?;
         Ok(DailyCheckInState::from_resp_data(resp))
     }
@@ -1189,65 +1242,43 @@ impl JmClient {
     /// HTTP 状态，也不能匹配中文文案（文案随时会改）。做法是签到后重新拉一次面板，
     /// 用「已签天数是否增加」判定，并把最新面板一并返回供界面刷新。
     pub async fn daily_check_in(&self, session_epoch: u64) -> anyhow::Result<DailyCheckInOutcome> {
-        let uid = self.require_uid()?;
-        // 写操作按账号串行，避免连点造成重复提交；与收藏互不阻塞
-        let _guard = self.daily_check_in_lock.lock().await;
-        self.ensure_session_epoch_for(session_epoch, "签到")?;
-
-        let before = self.get_daily_check_in().await?;
+        let identity = self.require_session("签到")?;
+        anyhow::ensure!(
+            identity.epoch == session_epoch,
+            "账号已改变或退出，请重新确认签到"
+        );
+        // 写入和回查使用同一把锁，重叠的调用不进入等待队列。
+        let _guard = self
+            .daily_check_in_lock
+            .try_lock()
+            .context("正在核对上一笔签到，请稍后刷新签到状态")?;
+        let before = self.get_daily_check_in_for(&identity).await?;
         anyhow::ensure!(
             before.daily_id > 0,
             "签到活动信息缺失，请在「我的」页下拉刷新后重试"
         );
-        // 发起写请求前再次确认会话未被切换或登出，避免用旧 uid 顶着新会话 Cookie 签到
-        self.ensure_session_epoch_for(session_epoch, "签到")?;
-
-        let payload = json!({ "user_id": uid, "daily_id": before.daily_id.to_string() });
-        let result: DailyCheckInResultRespData = self
-            .post_without_retry_parsed(ApiPath::DailyCheckIn, None, Some(payload), "签到")
-            .await
-            .context("签到请求失败，请稍后重试")?;
-
-        // 回查：接口文案不可靠，以面板状态为准。回查失败时不能猜结果——
-        // 服务端已受理，但界面显示的状态会是旧的，必须让用户知道要去确认。
-        let after = match self.get_daily_check_in().await {
-            Ok(state) => state,
-            Err(error) => {
-                let server_msg = result.msg.trim();
-                let detail = if server_msg.is_empty() {
-                    String::new()
-                } else {
-                    format!("（服务端返回：{server_msg}）")
-                };
-                return Err(error.context(format!(
-                    "签到已提交{detail}，但刷新签到状态失败，请稍后下拉刷新确认"
-                )));
-            }
-        };
-        // 期间切换过账号（或退出）时，这份面板属于别的会话，不能交给界面显示
-        self.ensure_session_epoch_for(session_epoch, "签到")?;
-        let just_signed = after.signed_days > before.signed_days;
-
-        let message = if !result.msg.trim().is_empty() {
-            result.msg
-        } else if just_signed {
-            "签到成功".to_string()
-        } else {
-            "今日已签到".to_string()
-        };
-
-        if just_signed {
+        let payload = json!({ "user_id": identity.uid, "daily_id": before.daily_id.to_string() });
+        let outcome = reconcile_daily_check_in(
+            before.signed_days,
+            self.post_without_retry_parsed(
+                ApiPath::DailyCheckIn,
+                None,
+                Some(payload),
+                "签到",
+                Some(&identity),
+            ),
+            self.get_daily_check_in_for(&identity),
+        )
+        .await?;
+        if outcome.just_signed {
             // 金币与经验都挂靠在用户资料上，签到后需要重新拉取才能看到新数值
-            if let Err(error) = self.get_user_profile().await {
+            if let Err(error) = self.get_user_profile_in_session(&identity).await {
                 tracing::warn!(error = %error, "签到成功但刷新用户资料失败");
             }
         }
 
-        Ok(DailyCheckInOutcome {
-            just_signed,
-            message,
-            state: after,
-        })
+        self.ensure_current_session(&identity, "签到")?;
+        Ok(outcome)
     }
 
     pub async fn search(
@@ -1275,6 +1306,7 @@ impl JmClient {
                             ts,
                             true,
                             &api_domain,
+                            None,
                         )
                         .await?;
                     parse_encrypted_raw_data(http_resp, ts, "搜索").await
@@ -1294,8 +1326,17 @@ impl JmClient {
     }
 
     pub async fn get_comic(&self, aid: i64) -> anyhow::Result<GetComicRespData> {
+        self.get_comic_in_session(aid, None).await
+    }
+
+    pub(crate) async fn get_comic_in_session(
+        &self,
+        aid: i64,
+        identity: Option<&SessionIdentity>,
+    ) -> anyhow::Result<GetComicRespData> {
         let query = json!({"id": aid});
-        self.jm_get_parsed(ApiPath::GetComic, Some(query)).await
+        self.jm_get_in_session(ApiPath::GetComic, Some(query), identity)
+            .await
     }
 
     pub async fn get_chapter(&self, id: i64) -> anyhow::Result<GetChapterRespData> {
@@ -1324,6 +1365,7 @@ impl JmClient {
                         ts,
                         true,
                         &api_domain,
+                        None,
                     )
                     .await?;
                 let status = http_resp.status();
@@ -1341,28 +1383,36 @@ impl JmClient {
         page: i64,
         sort: FavoriteSort,
     ) -> anyhow::Result<GetFavoriteRespData> {
-        let fetch = || async {
-            let query = json!({
-                "page": page,
-                "o": sort.as_str(),
-                "folder_id": folder_id,
-            });
-            self.jm_get_parsed::<GetFavoriteRespData>(ApiPath::GetFavoriteFolder, Some(query))
-                .await
-        };
+        let identity = self.require_session("获取收藏夹")?;
+        self.get_favorite_folder_for(folder_id, page, sort, &identity)
+            .await
+    }
 
-        let epoch = self.session.read().epoch;
-        match fetch().await {
-            Ok(data) => Ok(data),
-            Err(error) if is_authentication_error(&error) => {
-                let revision =
-                    request_login_revision(&error).context("认证失败缺少请求登录代际")?;
-                self.refresh_session(epoch, revision).await?;
-                self.ensure_session_epoch_for(epoch, "获取收藏夹")?;
-                fetch().await
-            }
-            Err(error) => Err(error),
-        }
+    pub(crate) async fn get_favorite_folder_for(
+        &self,
+        folder_id: i64,
+        page: i64,
+        sort: FavoriteSort,
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<GetFavoriteRespData> {
+        let query = json!({"page": page, "o": sort.as_str(), "folder_id": folder_id});
+        self.get_with_auth_refresh(ApiPath::GetFavoriteFolder, query, identity)
+            .await
+    }
+
+    async fn get_with_auth_refresh<T: serde::de::DeserializeOwned>(
+        &self,
+        path: ApiPath,
+        query: serde_json::Value,
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<T> {
+        let fetch = || self.jm_get_in_session(path, Some(query.clone()), Some(identity));
+        let result = read_with_auth_refresh(fetch, |revision| {
+            self.refresh_session(identity.epoch, revision)
+        })
+        .await;
+        self.ensure_current_session(identity, path.action_name())?;
+        result
     }
 
     pub async fn get_weekly_info(&self) -> anyhow::Result<GetWeeklyInfoRespData> {
@@ -1390,6 +1440,7 @@ impl JmClient {
             None,
             Some(form),
             "收藏/取消收藏",
+            None,
         )
         .await
     }
@@ -1545,12 +1596,14 @@ pub fn create_api_clients(app: &AppHandle) -> (ClientWithMiddleware, ClientWithM
 }
 
 fn create_api_reqwest_client(app: &AppHandle) -> reqwest::Client {
+    api_reqwest_client_builder(app).build().unwrap()
+}
+
+fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
     let builder = timed_client_builder(Duration::from_secs(20));
-    let builder = app
-        .get_config()
+    app.get_config()
         .read()
-        .apply_proxy_best_effort(builder, "JmClient");
-    builder.build().unwrap()
+        .apply_proxy_best_effort(builder, "JmClient")
 }
 
 pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
@@ -1930,22 +1983,8 @@ mod review_regression_tests {
     }
 
     #[test]
-    fn same_account_login_deduplicates_waiting_refresh() {
+    fn wrapped_errors_preserve_route_and_auth_classification() {
         use crate::extensions::AnyhowErrorToStringChain;
-        let mut state = SessionState {
-            epoch: 3,
-            login_revision: 1,
-            profile: Some(GetUserProfileRespData::default()),
-            ..SessionState::default()
-        };
-        assert!(!refresh_already_completed(&state, 3, 1));
-        state.login_revision = 2;
-        assert!(refresh_already_completed(&state, 3, 1));
-        // 退出登录或切换账号会推进 epoch：绝不能误判成「同账号已完成刷新」。
-        assert!(!refresh_already_completed(&state, 2, 1));
-        assert!(!refresh_already_completed(&state, 3, 2));
-        // 迟到的 401 使用请求发出时的代际，不能重新采样已刷新的 revision。
-        assert!(refresh_already_completed(&state, 3, 1));
 
         for unavailable_err in [
             api_failure_with_revision(StatusCode::METHOD_NOT_ALLOWED, None, "", Some(1)),

@@ -21,12 +21,35 @@ internal object AndroidDownloadNotifications {
     private const val DONE_ID = 1202
     private const val REQUEST_NOTIFICATION_PERMISSION = 101
     private const val UPDATE_DELAY_MS = 750L
+    private const val ACTIVITY_HANDOFF_MS = 5_000L
 
     private val state = DownloadStatusState()
     private val handler = Handler(Looper.getMainLooper())
     private var update: Runnable? = null
+    private var activityHandoff: Runnable? = null
     private var foregroundService: DownloadService? = null
     val progress: DownloadProgress? get() = state.progress
+
+    fun onActivityCreated() {
+        activityHandoff?.let { handler.removeCallbacks(it) }
+        activityHandoff = null
+    }
+
+    fun onActivityDestroyed(context: Context, changingConfigurations: Boolean) {
+        when (mainActivityState.downloadOwner(changingConfigurations)) {
+            ActivityLifecycleState.DownloadOwner.ACTIVITY -> Unit
+            ActivityLifecycleState.DownloadOwner.NONE -> clear(context)
+            ActivityLifecycleState.DownloadOwner.RECREATING -> {
+                onActivityCreated()
+                val handoff = Runnable {
+                    activityHandoff = null
+                    if (!mainActivityState.hasLiveActivities) clear(context)
+                }
+                activityHandoff = handoff
+                handler.postDelayed(handoff, ACTIVITY_HANDOFF_MS)
+            }
+        }
+    }
 
     fun onActivityStarted(activity: MainActivity) {
         if (progress == null) return
@@ -69,6 +92,7 @@ internal object AndroidDownloadNotifications {
     }
 
     fun clear(context: Context) {
+        onActivityCreated()
         state.reset()
         stopOngoing(context)
     }

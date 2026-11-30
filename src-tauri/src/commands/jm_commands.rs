@@ -2,24 +2,35 @@ use tauri::AppHandle;
 
 use crate::errors::{CommandError, CommandResult};
 use crate::extensions::AppHandleExt;
+use crate::jm_client::SessionIdentity;
 use crate::responses::{GetUserProfileRespData, GetWeeklyInfoRespData, LoginRespData, SearchResp};
 use crate::types::{
     Comic, DailyCheckInOutcome, DailyCheckInState, FavoriteSort, GetFavoriteResult,
     GetWeeklyResult, SearchDualResult, SearchResultVariant, SearchSort,
 };
 
-pub(crate) async fn load_comic(app: AppHandle, aid: i64) -> anyhow::Result<Comic> {
-    let jm_client = app.get_jm_client();
+mod local_download_state;
 
-    let comic_resp_data = jm_client.get_comic(aid).await?;
+use local_download_state::{enrich_online_comic, online_download_map};
+pub(super) use local_download_state::{
+    ensure_complete_local_download_index, resolve_local_download_state,
+};
 
-    let comic = tauri::async_runtime::spawn_blocking(move || {
-        Comic::from_comic_resp_data(&app, comic_resp_data)
+pub(super) async fn load_comic_for_download(
+    app: AppHandle,
+    aid: i64,
+    session: Option<&SessionIdentity>,
+) -> anyhow::Result<Comic> {
+    let response = app
+        .get_jm_client()
+        .get_comic_in_session(aid, session)
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut comic = Comic::from_comic_resp_data(response)?;
+        resolve_local_download_state(&app, &mut comic)?;
+        Ok(comic)
     })
-    .await
-    .map_err(anyhow::Error::from)??;
-
-    Ok(comic)
+    .await?
 }
 
 #[tauri::command]
@@ -103,15 +114,6 @@ pub async fn search_dual(
         return Ok(result);
     }
 
-    let id_to_dir_map = std::sync::Arc::new(
-        tauri::async_runtime::spawn_blocking({
-            let app = app.clone();
-            move || crate::library_catalog::create_id_to_dir_map(&app)
-        })
-        .await
-        .map_err(|err| CommandError::from("搜索失败", err))?
-        .map_err(|err| CommandError::from("搜索失败", err))?,
-    );
     let jm_client = app.get_jm_client();
 
     let original_page = original_page.map(|page| page.max(1));
@@ -133,85 +135,76 @@ pub async fn search_dual(
     };
     let (original_resp, converted_resp) = tokio::join!(original_future, converted_future);
 
-    if let Some(resp) = original_resp {
-        match resp {
-            Ok(resp) => {
-                let app_clone = app.clone();
-                let map = std::sync::Arc::clone(&id_to_dir_map);
-                let keyword_clone = keyword.clone();
-                let page = original_page.unwrap_or(1);
-                let converted = tauri::async_runtime::spawn_blocking(move || {
-                    SearchResultVariant::from_search_resp_with_map(
-                        &app_clone,
-                        resp,
-                        page,
-                        &keyword_clone,
-                        &map,
-                    )
-                })
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|res| res);
-                match converted {
-                    Ok(variant) => result.original = Some(variant),
-                    Err(err) => result.original_error = Some(format!("{err:#}")),
-                }
-            }
-            Err(err) => result.original_error = Some(format!("{err:#}")),
-        }
-    }
-
-    if let Some(resp) = converted_resp {
-        // 转换变体的跳转没有意义：只有用户原文是 JM 号时才该跳转，
-        // 而纯数字关键词不会产生转换变体。返回 Comic 变体让前端把该流标记为
-        // 已结束（前端不会对 converted 的 Comic 触发跳转），而不是留下 null
-        // 被前端误判成“服务端未返回结果”。
-        let ignored_comic = matches!(&resp, Ok(SearchResp::ComicRespData(_)));
-        match resp {
-            Ok(resp) => {
-                let app_clone = app.clone();
-                let map = std::sync::Arc::clone(&id_to_dir_map);
-                let keyword_used = converted_keyword.clone().unwrap_or_default();
-                let page = converted_page.unwrap_or(1);
-                let converted = tauri::async_runtime::spawn_blocking(move || {
-                    SearchResultVariant::from_search_resp_with_map(
-                        &app_clone,
-                        resp,
-                        page,
-                        &keyword_used,
-                        &map,
-                    )
-                })
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|res| res);
-                match converted {
-                    Ok(variant) => {
-                        if ignored_comic {
-                            result
-                                .warnings
-                                .push("转换后的关键词被识别为漫画编号，已忽略".to_string());
-                        }
-                        result.converted = Some(variant);
+    tauri::async_runtime::spawn_blocking(move || {
+        let has_list = [&original_resp, &converted_resp]
+            .into_iter()
+            .any(|resp| matches!(resp, Some(Ok(SearchResp::SearchRespData(_)))));
+        let has_redirect = matches!(original_resp, Some(Ok(SearchResp::ComicRespData(_))));
+        let map = (has_list || has_redirect)
+            .then(|| online_download_map(&app))
+            .flatten();
+        let convert = |resp, page: Option<i64>, keyword| {
+            SearchResultVariant::from_search_resp_with_map(
+                resp,
+                page.unwrap_or(1),
+                keyword,
+                map.as_ref(),
+            )
+        };
+        if let Some(resp) = original_resp {
+            match resp.and_then(|resp| convert(resp, original_page, &keyword)) {
+                Ok(mut variant) => {
+                    if let SearchResultVariant::Comic(comic) = &mut variant {
+                        enrich_online_comic(&app, comic, map.as_ref());
                     }
-                    Err(err) => result.converted_error = Some(format!("{err:#}")),
+                    result.original = Some(variant);
                 }
+                Err(err) => result.original_error = Some(format!("{err:#}")),
             }
-            Err(err) => result.converted_error = Some(format!("{err:#}")),
         }
-    }
-
-    Ok(result)
+        if let Some(resp) = converted_resp {
+            // 转换变体的漫画跳转仅用于让前端结束该流。
+            match resp.and_then(|resp| {
+                convert(
+                    resp,
+                    converted_page,
+                    converted_keyword.as_deref().unwrap_or_default(),
+                )
+            }) {
+                Ok(variant) => {
+                    if matches!(variant, SearchResultVariant::Comic(_)) {
+                        result
+                            .warnings
+                            .push("转换后的关键词被识别为漫画编号，已忽略".to_string());
+                    }
+                    result.converted = Some(variant);
+                }
+                Err(err) => result.converted_error = Some(format!("{err:#}")),
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|err| CommandError::from("搜索失败", err))
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_comic(app: AppHandle, aid: i64) -> CommandResult<Comic> {
-    let comic = load_comic(app.clone(), aid)
+    let error_title = format!("获取ID为`{aid}`的漫画信息失败");
+    let response = app
+        .get_jm_client()
+        .get_comic(aid)
         .await
-        .map_err(|err| CommandError::from(&format!("获取ID为`{aid}`的漫画信息失败"), err))?;
-
-    Ok(comic)
+        .map_err(|err| CommandError::from(&error_title, err))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut comic = Comic::from_comic_resp_data(response)?;
+        enrich_online_comic(&app, &mut comic, online_download_map(&app).as_ref());
+        Ok(comic)
+    })
+    .await
+    .map_err(|err| CommandError::from(&error_title, err))?
+    .map_err(|err: anyhow::Error| CommandError::from(&error_title, err))
 }
 
 #[tauri::command(async)]
@@ -229,14 +222,14 @@ pub async fn get_favorite_folder(
         .await
         .map_err(|err| CommandError::from("获取收藏夹失败", err))?;
 
-    let get_favorite_result = tauri::async_runtime::spawn_blocking(move || {
-        GetFavoriteResult::from_resp_data(&app, get_favorite_resp_data)
+    tauri::async_runtime::spawn_blocking(move || {
+        GetFavoriteResult::from_resp_data(
+            get_favorite_resp_data,
+            online_download_map(&app).as_ref(),
+        )
     })
     .await
-    .map_err(|err| CommandError::from("获取收藏夹失败", err))?
-    .map_err(|err| CommandError::from("获取收藏夹失败", err))?;
-
-    Ok(get_favorite_result)
+    .map_err(|err| CommandError::from("获取收藏夹失败", err))
 }
 
 #[tauri::command(async)]
@@ -266,14 +259,11 @@ pub async fn get_weekly(
         .await
         .map_err(|err| CommandError::from("获取每周必看失败", err))?;
 
-    let get_weekly_result = tauri::async_runtime::spawn_blocking(move || {
-        GetWeeklyResult::from_resp_data(&app, get_weekly_resp_data)
+    tauri::async_runtime::spawn_blocking(move || {
+        GetWeeklyResult::from_resp_data(get_weekly_resp_data, online_download_map(&app).as_ref())
     })
     .await
-    .map_err(|err| CommandError::from("获取每周必看失败", err))?
-    .map_err(|err| CommandError::from("获取每周必看失败", err))?;
-
-    Ok(get_weekly_result)
+    .map_err(|err| CommandError::from("获取每周必看失败", err))
 }
 
 #[tauri::command(async)]

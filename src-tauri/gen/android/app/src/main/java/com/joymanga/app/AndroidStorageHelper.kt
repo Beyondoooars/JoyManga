@@ -36,6 +36,7 @@ internal class AndroidStorageHelper(
     private val pickerRequests = SafPickerRequests<Picker>()
     private val importOwners = mutableMapOf<String, Picker>()
     private var readyWebView: WebView? = null
+    private var readyPageId: String? = null
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var destroyed = false
     private val stagingFiles = AndroidStagingFiles(activity) { destroyed }
@@ -59,7 +60,10 @@ internal class AndroidStorageHelper(
     }
 
     fun onWebViewCreated(webView: WebView) {
-        if (readyWebView !== webView) readyWebView = null
+        if (readyWebView !== webView) {
+            readyWebView = null
+            readyPageId = null
+        }
         val obsoleteImports = importOwners.filterValues { it.receiver !== webView }.keys
         val pickerInterrupted = pickerRequests.current?.receiver?.let { it !== webView } == true
         if (pickerInterrupted) pickerRequests.clear()
@@ -75,8 +79,9 @@ internal class AndroidStorageHelper(
     fun onActivityCurrent() {
         val view = webViewProvider() ?: return
         if (!isCurrentView(view)) return
-        AndroidExternalOpen.attach(view)
-        if (readyWebView === view) AndroidExternalOpen.ready(activity.applicationContext, view)
+        if (AndroidExternalOpen.attach(view) && readyWebView === view) {
+            AndroidExternalOpen.ready(activity.applicationContext, view, readyPageId)
+        }
     }
 
     fun handleViewIntent(intent: Intent) = AndroidExternalOpen.onNewIntent(activity.applicationContext, intent)
@@ -85,6 +90,7 @@ internal class AndroidStorageHelper(
         destroyed = true
         onActivityLostCurrent()
         readyWebView = null
+        readyPageId = null
         val interrupted = pickerRequests.current != null || importOwners.isNotEmpty()
         pickerRequests.clear()
         importOwners.keys.toList().forEach(::retireImport)
@@ -189,11 +195,13 @@ internal class AndroidStorageHelper(
         false
     }
 
-    fun notifyOpenFileReady(webView: WebView) {
+    fun notifyOpenFileReady(webView: WebView, pageId: String? = null) {
+        if (pageId != null && !validId(pageId)) return
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || webViewProvider() !== webView) return@runOnUiThread
             readyWebView = webView
-            if (isCurrentActivity()) AndroidExternalOpen.ready(activity.applicationContext, webView)
+            readyPageId = pageId
+            if (isCurrentActivity()) AndroidExternalOpen.ready(activity.applicationContext, webView, pageId)
         }
     }
 

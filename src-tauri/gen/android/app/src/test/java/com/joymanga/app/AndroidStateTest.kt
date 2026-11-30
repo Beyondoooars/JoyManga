@@ -2,6 +2,7 @@ package com.joymanga.app
 
 import com.joymanga.app.DownloadStatusState.Change
 import com.joymanga.app.DownloadStatusState.Presentation
+import com.joymanga.app.ActivityLifecycleState.DownloadOwner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -58,6 +59,24 @@ class AndroidStateTest {
         assertTrue(state.hasLiveActivities)
         assertTrue(state.destroyed(older))
         assertFalse(state.hasLiveActivities)
+    }
+
+    @Test
+    fun lastActivityReleasesDownloadOwnershipUnlessAReplacementIsExpected() {
+        val state = ActivityLifecycleState<Any>()
+        val older = Any()
+        val newer = Any()
+        state.created(older)
+        state.created(newer)
+        state.destroyed(newer)
+        assertEquals(DownloadOwner.ACTIVITY, state.downloadOwner(changingConfigurations = false))
+
+        // Even if the current reference was cleared first, the final destruction ends ownership.
+        assertFalse(state.destroyed(older))
+        assertEquals(DownloadOwner.NONE, state.downloadOwner(changingConfigurations = false))
+        assertEquals(DownloadOwner.RECREATING, state.downloadOwner(changingConfigurations = true))
+        state.created(Any())
+        assertEquals(DownloadOwner.ACTIVITY, state.downloadOwner(changingConfigurations = true))
     }
 
     @Test
@@ -221,6 +240,78 @@ class AndroidStateTest {
         val replay = checkNotNull(queue.beginDelivery())
         assertNull(queue.acknowledgeDiscard(old, oldDelivery.id))
         assertSame(replay, queue.acknowledgeDiscard(old, replay.id))
+    }
+
+    @Test
+    fun sameWebViewReplaysForNewPagesAndWaitsIfNoListenerAccepts() {
+        val queue = ExternalOpenQueue<String, String, Any>()
+        val view = Any()
+        assertTrue(queue.attach(view))
+        queue.markReady(view, "first")
+        queue.enqueue(ExternalOpenQueue.Request("head", "book.cbz"))
+        queue.enqueue(ExternalOpenQueue.Request("tail", "next.cbz"))
+        queue.finishCopy(checkNotNull(queue.beginCopy()), "staged/book.cbz")
+        val first = checkNotNull(queue.beginDelivery())
+        queue.confirmDelivery(first, accepted = true)
+        assertFalse(queue.attach(view))
+        assertNull(queue.beginDelivery())
+
+        queue.markReady(view, "second")
+        val second = checkNotNull(queue.beginDelivery())
+        assertEquals("second", second.pageId)
+        assertFalse(first.id == second.id)
+        queue.confirmDelivery(first, accepted = false)
+        assertNull(queue.acknowledgeDiscard(view, first.id))
+        var currentAckReached = false
+        queue.acknowledgeDiscard(view, second.id) {
+            currentAckReached = true
+            false
+        }
+        assertTrue(currentAckReached)
+        queue.confirmDelivery(second, accepted = false)
+        assertNull(queue.acknowledgeDiscard(view, second.id))
+        assertNull(queue.beginDelivery())
+        assertEquals(listOf("head", "tail"), queue.pendingRequests().map { it.id })
+
+        queue.markReady(view, "third")
+        val third = checkNotNull(queue.beginDelivery())
+        assertEquals("staged/book.cbz", third.payload)
+        queue.confirmDelivery(second, accepted = true)
+        assertSame(third, queue.acknowledgeDiscard(view, third.id))
+        assertEquals("tail", queue.beginCopy()?.id)
+    }
+
+    @Test
+    fun durableCompletionBlocksOldBundleReplayUntilTheSnapshotExpires() {
+        val directory = files.newFolder()
+        val window = ExternalOpenCompletions.RESTORE_WINDOW_MS
+        val savedAt = window * 2
+        val oldBundleUntil = savedAt + window
+        val newerBundleUntil = oldBundleUntil + 2
+        val completedAt = savedAt + 3
+        val keepUntil = completedAt + window
+        val queue = ExternalOpenQueue<String, String, Any>()
+        val view = Any()
+        queue.attach(view)
+        queue.markReady(view)
+        queue.enqueue(ExternalOpenQueue.Request("done", "book.cbz"))
+        queue.finishCopy(checkNotNull(queue.beginCopy()), "staged/book.cbz")
+        val delivery = checkNotNull(queue.beginDelivery())
+        assertNull(queue.acknowledgeDiscard(view, delivery.id) { false })
+        assertEquals("done", queue.pendingRequests().single().id)
+        assertSame(delivery, queue.acknowledgeDiscard(view, delivery.id) {
+            ExternalOpenCompletions(directory).record(it.id, oldBundleUntil, completedAt)
+            true
+        })
+
+        val restored = ExternalOpenCompletions(directory)
+        val completed = restored.read(oldBundleUntil - 1)
+        assertFalse(ExternalOpenCompletions.canRestore("done", oldBundleUntil, oldBundleUntil - 1, completed))
+        assertTrue(ExternalOpenCompletions.canRestore("pending", oldBundleUntil, oldBundleUntil - 1, completed))
+        assertFalse(ExternalOpenCompletions.canRestore("done", newerBundleUntil, oldBundleUntil, restored.read(oldBundleUntil)))
+        assertTrue(restored.read(keepUntil).isEmpty())
+        assertTrue(directory.listFiles().orEmpty().isEmpty())
+        assertFalse(ExternalOpenCompletions.canRestore("done", newerBundleUntil, keepUntil, emptySet()))
     }
 
     @Test
