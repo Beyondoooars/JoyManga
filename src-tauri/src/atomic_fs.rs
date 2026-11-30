@@ -156,7 +156,7 @@ pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()
         error.raw_os_error(),
         Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
     ) {
-        return link_file_no_replace(from, to);
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, error));
     }
     Err(error)
 }
@@ -176,19 +176,8 @@ pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()
 }
 
 #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
-pub(crate) use link_file_no_replace as move_file_no_replace;
-
-#[cfg(not(windows))]
-pub(crate) fn link_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    if let Err(error) = std::fs::remove_file(from) {
-        // 只有上面的原子创建成功以后才可删除新文件。
-        if let Err(rollback) = std::fs::remove_file(to) {
-            tracing::warn!(%rollback, path = %to.display(), "撤销新导入文件失败");
-        }
-        return Err(error);
-    }
-    Ok(())
+pub(crate) fn move_file_no_replace(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {

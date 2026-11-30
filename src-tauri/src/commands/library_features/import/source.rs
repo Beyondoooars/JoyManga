@@ -13,7 +13,10 @@ use crate::utils;
 use super::{ImportOutcome, MAX_PAGES};
 
 mod publication;
+#[cfg(test)]
+pub(super) use publication::force_marker_cleanup_failure;
 pub(crate) use publication::recover_interrupted_imports;
+use publication::Fingerprint;
 pub(super) use publication::Publication;
 
 const MAX_CBZ_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -56,6 +59,7 @@ pub(super) struct StagedImport {
     id: i64,
     archive_name: Option<std::ffi::OsString>,
     files: Vec<PathBuf>,
+    fingerprints: Vec<Fingerprint>,
 }
 
 impl StagedImport {
@@ -86,8 +90,14 @@ impl StagedImport {
         }
         let journal = publication::journal_path(&self.staging.0, private_dir)?;
         *self.staging.1.borrow_mut() = Some(journal.clone());
-        let mut publication =
-            Publication::reserve(&self.staging.0, target, &self.files, journal, was_removed)?;
+        let mut publication = Publication::reserve(
+            &self.staging.0,
+            target,
+            &self.files,
+            &self.fingerprints,
+            journal,
+            was_removed,
+        )?;
         if let Err(error) = publication.move_files(&self.staging.0, self.id) {
             let error = error.context("核对已发布的导入文件失败");
             return Err(match publication.rollback() {
@@ -105,7 +115,15 @@ impl StagedImport {
     fn has_existing_book(&self) -> anyhow::Result<bool> {
         let target = self.book_path();
         Ok(!crate::comic_scanner::import_is_pending(&target)?
+            && crate::comic_scanner::pending_import_journal(&target)?.is_none()
             && target.join("元数据.json").try_exists()?)
+    }
+
+    fn seal(mut self, comic: &Comic) -> anyhow::Result<ImportOutcome> {
+        comic.save_comic_metadata(Some(&self.staging.0))?;
+        // 摘要在锁外读取已准备文件，恢复时用于核对最终路径的字节身份。
+        self.fingerprints = publication::fingerprint_staging(&self.staging.0, &self.files)?;
+        Ok(ImportOutcome::Staged(self))
     }
 }
 
@@ -210,6 +228,7 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
         staging,
         id,
         files: vec![PathBuf::from(&archive_name)],
+        fingerprints: Vec::new(),
         archive_name: Some(archive_name),
     };
     if staged.has_existing_book()? {
@@ -261,8 +280,7 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
         chapter_infos,
         ..Comic::default()
     };
-    comic.save_comic_metadata(Some(&staged.staging.0))?;
-    Ok(ImportOutcome::Staged(staged))
+    staged.seal(&comic)
 }
 
 pub(super) fn stage_image_folder(
@@ -273,7 +291,10 @@ pub(super) fn stage_image_folder(
     if std::fs::canonicalize(download_dir).is_ok_and(|root| source.starts_with(root)) {
         if source.is_dir() {
             let metadata_path = source.join("元数据.json");
-            if !crate::comic_scanner::import_is_pending(&source)? && metadata_path.is_file() {
+            if !crate::comic_scanner::import_is_pending(&source)?
+                && crate::comic_scanner::pending_import_journal(&source)?.is_none()
+                && metadata_path.is_file()
+            {
                 let id = readable_comic_id(&metadata_path)?;
                 return Ok(ImportOutcome::Existing {
                     id,
@@ -291,6 +312,7 @@ pub(super) fn stage_image_folder(
         id,
         archive_name: None,
         files: Vec::new(),
+        fingerprints: Vec::new(),
     };
     if staged.has_existing_book()? {
         return existing_import(&staged.book_path(), id);
@@ -361,8 +383,7 @@ pub(super) fn stage_image_folder(
         });
     }
     ensure!(!comic.chapter_infos.is_empty(), "未找到可导入的漫画页面");
-    comic.save_comic_metadata(Some(&staged.staging.0))?;
-    Ok(ImportOutcome::Staged(staged))
+    staged.seal(&comic)
 }
 
 fn existing_import(target: &Path, expected_id: i64) -> anyhow::Result<ImportOutcome> {

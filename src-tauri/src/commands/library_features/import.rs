@@ -204,6 +204,10 @@ pub(in crate::commands) fn read_committed_book(
         "导入作品不在当前书库中"
     );
     let comic = if book_path.is_dir() {
+        ensure!(
+            crate::comic_scanner::pending_import_journal(&book_path)?.is_none(),
+            "漫画导入尚未完成，请重试导入"
+        );
         let metadata = book_path
             .join("元数据.json")
             .canonicalize()
@@ -341,6 +345,7 @@ fn commit_imports(
     let removed = catalog.removed_ids(&root.path);
     let mut report = ImportReport::default();
     let mut seen_ids = HashSet::new();
+    let mut completed_items = Vec::new();
     let mut published = Vec::new();
     let mut published_ids = HashSet::new();
     let mut committed_books = Vec::new();
@@ -405,6 +410,27 @@ fn commit_imports(
                 continue;
             }
         };
+        completed_items.push((path, imported, id));
+    }
+    let mut unreleased =
+        finalize_publications(records_path, &previous_catalog, &catalog, &mut published)
+            .inspect_err(|_| cache.invalidate())?;
+    if unreleased.keys().any(|id| removed.contains(id)) {
+        for &id in unreleased.keys().filter(|id| removed.contains(id)) {
+            catalog.remove(&root.path, id);
+        }
+        if let Err(error) = catalog.save(records_path) {
+            for message in unreleased.values_mut() {
+                *message = format!("{message}，恢复原有移除记录失败：{error:#}");
+            }
+        }
+    }
+    committed_books.retain(|book| !unreleased.contains_key(&book.comic_id));
+    for (path, imported, id) in completed_items {
+        if let Some(error) = id.and_then(|id| unreleased.get(&id)) {
+            report.errors.push(format!("{}：{error}", path.display()));
+            continue;
+        }
         if imported {
             report.imported += 1;
         } else {
@@ -414,11 +440,6 @@ fn commit_imports(
             report.comic_ids.push(id);
         }
     }
-    finalize_publications(records_path, &previous_catalog, &catalog, &mut published).inspect_err(
-        |_| {
-            cache.invalidate();
-        },
-    )?;
     let reader_location =
         committed_books
             .first()
@@ -462,7 +483,7 @@ fn finalize_publications(
     previous: &LibraryCatalog,
     catalog: &LibraryCatalog,
     published: &mut [source::Publication],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<HashMap<i64, String>> {
     let saved = catalog.save(records_path).context("保存导入记录失败");
     let mut error = match saved {
         Ok(()) => match published
@@ -470,10 +491,13 @@ fn finalize_publications(
             .try_for_each(source::Publication::finish)
         {
             Ok(()) => {
+                let mut errors = HashMap::new();
                 for publication in published {
-                    publication.retire();
+                    if let Err(error) = publication.retire() {
+                        errors.insert(publication.id(), format!("{error:#}"));
+                    }
                 }
-                return Ok(());
+                return Ok(errors);
             }
             Err(error) => {
                 if let Err(rollback) = previous.save(records_path) {
@@ -1298,6 +1322,73 @@ mod tests {
         );
         assert_eq!(confirmed.len(), 2);
         assert!(scan.comics.is_empty());
+    }
+
+    #[test]
+    fn marker_cleanup_failure_keeps_the_book_pending_without_success_or_event() {
+        let test = TestLibrary::new();
+        let source = test.root.join("locked-marker.cbz");
+        write_cbz(&source, "001.png");
+        let id = content_id(&source);
+        std::fs::create_dir(&test.library).unwrap();
+        test.remove_record(id);
+        let paths = [source.to_string_lossy().into_owned()];
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        source::force_marker_cleanup_failure(Some(id));
+        let report = import_batch(
+            &paths,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(cache.begin_external_reader_request()),
+            |_| panic!("未清除标记的导入不得发事件"),
+        )
+        .unwrap();
+        source::force_marker_cleanup_failure(None);
+        assert_eq!((report.imported, report.skipped), (0, 0));
+        assert!(report.comic_ids.is_empty() && report.reader_target.is_none());
+        assert!(report.errors[0].contains("导入标记无法清除"));
+        assert!(cache.begin_at(&test.library).pending_imports.is_empty());
+        assert!(LibraryCatalog::load_for_scan(&test.records)
+            .unwrap()
+            .removed_ids(&test.library)
+            .contains(&id));
+        let book = test.library.join("本地导入").join(format!("local-{}", -id));
+        assert!(book.join("元数据.json").is_file());
+        assert!(crate::comic_scanner::pending_import_journal(&book)
+            .unwrap()
+            .is_some());
+        assert!(scan_downloaded_comics(&test.library)
+            .unwrap()
+            .comics
+            .is_empty());
+
+        let mut notified = false;
+        let report = import_batch(
+            &paths,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(cache.begin_external_reader_request()),
+            |_| notified = true,
+        )
+        .unwrap();
+        assert!(notified);
+        assert!(report.errors.is_empty());
+        assert_eq!(report.comic_ids, [id]);
+        assert_eq!(report.reader_target.unwrap().comic_id, id);
+        assert!(!LibraryCatalog::load_for_scan(&test.records)
+            .unwrap()
+            .removed_ids(&test.library)
+            .contains(&id));
+        assert!(crate::comic_scanner::pending_import_journal(&book)
+            .unwrap()
+            .is_none());
+        assert_eq!(num_pages(test.comic(id)), 1);
     }
 
     #[test]

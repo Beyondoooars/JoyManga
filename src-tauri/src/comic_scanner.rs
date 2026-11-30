@@ -925,6 +925,30 @@ fn is_app_work_dir_name(name: &str) -> bool {
 
 pub(crate) const IMPORT_PENDING_MARKER: &str = ".jm-import-pending.json";
 
+// 只信任由应用私有目录登记的事务，公开 marker 本身不能隐藏已入库漫画。
+static PENDING_IMPORTS: std::sync::LazyLock<parking_lot::RwLock<HashMap<PathBuf, PathBuf>>> =
+    std::sync::LazyLock::new(|| parking_lot::RwLock::new(HashMap::new()));
+
+pub(crate) fn set_pending_import_journal(target: &Path, journal: Option<&Path>) {
+    let mut pending = PENDING_IMPORTS.write();
+    if let Some(journal) = journal {
+        pending.insert(target.to_path_buf(), journal.to_path_buf());
+    } else {
+        pending.remove(target);
+    }
+}
+
+pub(crate) fn pending_import_journal(target: &Path) -> io::Result<Option<PathBuf>> {
+    if import_book_id(target).is_none() || PENDING_IMPORTS.read().is_empty() {
+        return Ok(None);
+    }
+    match target.canonicalize() {
+        Ok(target) => Ok(PENDING_IMPORTS.read().get(&target).cloned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn import_book_id(path: &Path) -> Option<i64> {
     if path.parent()?.file_name()? != "本地导入" {
         return None;
@@ -975,10 +999,7 @@ fn should_descend_for_comic_metadata(entry: &walkdir::DirEntry) -> anyhow::Resul
     let path = entry.path();
     let name = entry.file_name().to_string_lossy();
     let inspect = || -> io::Result<bool> {
-        if entry.depth() > 0
-            && import_is_pending(path)?
-            && !path.join("元数据.json").try_exists()?
-        {
+        if entry.depth() > 0 && pending_import_journal(path)?.is_some() {
             return Ok(false);
         }
         if entry.depth() > 0 && name.starts_with('.') {
