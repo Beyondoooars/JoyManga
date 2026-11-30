@@ -1,4 +1,6 @@
 import { test } from 'node:test'
+import { commands } from '../src/bindings.ts'
+import { createTransfers } from '../src/store/transfers.ts'
 import assert from 'node:assert/strict'
 import { applyDownloadEvent, describeFailure, failureKindLabels } from '../src/utils/downloadProgress.ts'
 
@@ -73,4 +75,32 @@ test('failure summary carries kind, stage, attempts and line', () => {
   assert.equal(describeFailure(failure), '存储失败 · 归档阶段 · 第 3 次尝试 · cdn.example')
   assert.equal(describeFailure(null), '')
   assert.equal(failureKindLabels.upstream, '站点异常')
+})
+
+test('a notification is accepted synchronously only when a running chapter can be cancelled', async (t) => {
+  const transfers = createTransfers(() => {})
+  const target = new EventTarget()
+  let cancellation
+  target.addEventListener('cancel', (event) => {
+    cancellation = transfers.cancelCurrentDownload(() => event.preventDefault())
+  })
+  let finishCommand
+  const cancelledIds = []
+  t.mock.method(commands, 'cancelDownloadTask', (chapterId) => {
+    cancelledIds.push(chapterId)
+    return new Promise((resolve) => { finishCommand = resolve })
+  })
+
+  transfers.progresses.value.set(12, snapshot(1, 'Pending').data)
+  assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), true)
+  assert.equal(await cancellation, null)
+  assert.deepEqual(cancelledIds, [])
+
+  transfers.progresses.value.set(12, snapshot(2, 'Downloading', 'active', {
+    chapterInfo: { chapterId: 12, chapterTitle: 'Test chapter' },
+  }).data)
+  assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), false)
+  assert.deepEqual(cancelledIds, [12])
+  finishCommand({ status: 'ok', data: null })
+  assert.equal(await cancellation, 'Test chapter')
 })

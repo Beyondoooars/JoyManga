@@ -79,6 +79,16 @@ impl From<&Config> for DownloadSettings {
     }
 }
 
+impl DownloadSettings {
+    pub(crate) fn ensure_current_root(&self, current: &std::path::Path) -> anyhow::Result<()> {
+        ensure!(
+            self.download_dir == current,
+            "下载目录已改变，请恢复原配置后重试，或按当前配置重新下载"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredDownload {
     pub snapshot: DownloadTaskSnapshot,
@@ -87,10 +97,7 @@ pub struct StoredDownload {
 
 impl StoredDownload {
     pub fn resumed_state(&self, settings: &DownloadSettings) -> anyhow::Result<DownloadTaskState> {
-        ensure!(
-            self.settings.download_dir == settings.download_dir,
-            "下载目录已改变，请恢复原配置后重试，或按当前配置重新下载"
-        );
+        self.settings.ensure_current_root(&settings.download_dir)?;
         Ok(match self.snapshot.state {
             DownloadTaskState::Downloading => DownloadTaskState::Pending,
             state => state,

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure, Context};
@@ -199,6 +199,18 @@ fn render_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn from_metadata(metadata_path: &Path) -> anyhow::Result<Comic> {
+    read_comic_metadata(metadata_path, None)
+}
+
+/// 外部打开已知归档的精确路径，可直接解析对应章节。
+pub(crate) fn from_metadata_with_archive(
+    metadata_path: &Path,
+    archive: &Path,
+) -> anyhow::Result<Comic> {
+    read_comic_metadata(metadata_path, Some(archive))
+}
+
+fn read_comic_metadata(metadata_path: &Path, archive: Option<&Path>) -> anyhow::Result<Comic> {
     let comic_json = std::fs::read_to_string(metadata_path)
         .context(format!("读取`{}`失败", metadata_path.display()))?;
     let mut comic = serde_json::from_str::<Comic>(&comic_json).context(format!(
@@ -212,10 +224,12 @@ pub fn from_metadata(metadata_path: &Path) -> anyhow::Result<Comic> {
     let comic_download_dir = parent.to_path_buf();
 
     comic.comic_download_dir = Some(comic_download_dir.clone());
-    comic.local_cover_data = load_local_cover_data(&comic_download_dir);
+    if archive.is_none() {
+        comic.local_cover_data = load_local_cover_data(&comic_download_dir);
+    }
 
-    update_chapter_infos_fields(&mut comic).context("更新章节信息字段失败")?;
-    if comic.local_cover_data.is_none() {
+    update_chapter_locations(&mut comic, archive).context("更新章节信息字段失败")?;
+    if archive.is_none() && comic.local_cover_data.is_none() {
         comic.local_cover_data = comic
             .chapter_infos
             .iter()
@@ -239,27 +253,16 @@ pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
         zip::ZipArchive::new(file).context(format!("解析CBZ文件`{}`失败", cbz_path.display()))?;
 
     // 优先读取内置的元数据.json / metadata.json
-    let mut comic_opt = None;
-    for metadata_name in &["元数据.json", "metadata.json"] {
-        if let Ok(mut entry) = archive.by_name(metadata_name) {
-            let declared_size = entry.size();
-            if let Ok(content) = crate::image_data::read_limited(
-                &mut entry,
-                declared_size,
-                crate::image_data::MAX_METADATA_BYTES,
-            ) {
-                if let Ok(comic) = serde_json::from_slice::<Comic>(&content) {
-                    comic_opt = Some(comic);
-                    break;
-                }
-            }
-        }
-    }
+    let comic_opt = read_embedded_comic_metadata(&mut archive, |content| {
+        serde_json::from_slice::<Comic>(content).ok()
+    })?;
 
     let metadata_present = comic_opt.is_some();
     let mut comic = if let Some(comic) = comic_opt {
         comic
-    } else if let Ok(mut entry) = archive.by_name("ComicInfo.xml") {
+    } else if let Some(mut entry) =
+        recognized_archive_data(archive.by_name("ComicInfo.xml").map_err(Into::into))?
+    {
         let declared_size = entry.size();
         let content = crate::image_data::read_limited(
             &mut entry,
@@ -358,7 +361,7 @@ pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
     let merged_full_book = identity.is_none()
         && metadata_present
         && chapter_count >= 2
-        && archive_has_chapter_layout(&mut archive);
+        && archive_has_chapter_layout(&archive);
     for chapter in &mut comic.chapter_infos {
         chapter.chapter_download_dir = None;
         chapter.is_downloaded = None;
@@ -401,10 +404,28 @@ pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
     Ok(comic)
 }
 
-pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
+/// `new_staging` 只能是调用方独占、尚未发布的导入目录。公开目录使用原子替换。
+pub fn save_comic_metadata(comic: &Comic, new_staging: Option<&Path>) -> anyhow::Result<()> {
     let mut clean_comic = comic.clone();
     // 元数据只保留漫画状态，不携带当前机器上的下载路径与封面缓存。
     clean_comic.clear_local_download_state();
+    let comic_json =
+        serde_json::to_string_pretty(&clean_comic).context("将Comic序列化为json失败")?;
+
+    if let Some(staging) = new_staging {
+        // Android 共享盘上，先改名元数据、再改名父目录会让最终路径的打开失败。
+        // 暂存目录不参与扫描，直接写最终文件名，整目录改名才对书库发布。
+        let metadata_path = staging.join("元数据.json");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&metadata_path)
+            .with_context(|| format!("创建导入元数据`{}`失败", metadata_path.display()))?;
+        file.write_all(comic_json.as_bytes())
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("写入导入元数据`{}`失败", metadata_path.display()))?;
+        return Ok(());
+    }
 
     let comic_download_dir = comic
         .comic_download_dir
@@ -414,9 +435,6 @@ pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
 
     std::fs::create_dir_all(comic_download_dir)
         .context(format!("创建目录`{}`失败", comic_download_dir.display()))?;
-
-    let comic_json =
-        serde_json::to_string_pretty(&clean_comic).context("将Comic序列化为json失败")?;
 
     atomic_fs::write_checked(&metadata_path, comic_json, |existing_path| {
         let existing_json = std::fs::read_to_string(existing_path).context(format!(
@@ -441,36 +459,39 @@ pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
 }
 
 pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
+    update_chapter_locations(comic, None)
+}
+
+fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow::Result<()> {
     let Some(comic_download_dir) = &comic.comic_download_dir else {
         return Err(anyhow!("`comic_download_dir`字段为`None`"));
     };
 
-    if !comic_download_dir.exists() {
-        return Ok(());
-    }
-
+    let metadata = std::fs::metadata(comic_download_dir)
+        .with_context(|| format!("无法检查漫画目录 `{}`", comic_download_dir.display()))?;
+    let is_flat_mode = metadata.is_file();
     let mut cbz_files = Vec::new();
-    let search_dirs = if comic_download_dir.is_file() {
-        vec![comic_download_dir
-            .parent()
-            .unwrap_or(comic_download_dir)
-            .to_path_buf()]
+    if let Some(archive) = archive {
+        cbz_files.push(archive.to_path_buf());
     } else {
-        vec![comic_download_dir.clone(), comic_download_dir.join("cbz")]
-    };
+        let search_dir = if is_flat_mode {
+            comic_download_dir.parent().unwrap_or(comic_download_dir)
+        } else {
+            comic_download_dir.as_path()
+        };
+        append_chapter_archives(search_dir, &mut cbz_files)?;
 
-    for dir in search_dirs {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if path.is_file() && path.is_cbz() {
-                    cbz_files.push(path);
-                }
+        if !is_flat_mode {
+            let dir = comic_download_dir.join("cbz");
+            if file_metadata_if_present(&dir)
+                .with_context(|| format!("无法检查漫画归档目录 `{}`", dir.display()))?
+                .is_some_and(|metadata| metadata.is_dir())
+            {
+                append_chapter_archives(&dir, &mut cbz_files)?;
             }
         }
     }
 
-    let is_flat_mode = comic_download_dir.is_file();
     let comic_name_filtered = utils::filename_filter(&comic.name);
     let comic_prefix = format!("{comic_name_filtered} - ");
     let merged_suffix = format!("[JM{}]", comic.id);
@@ -494,15 +515,18 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
         .collect::<Vec<_>>();
 
     // 整本合并以包内漫画与章节身份为准：标题截断或云端改名后仍能认回。
-    let merged_archives: Vec<(std::path::PathBuf, Vec<ChapterInfo>)> = merged_candidates
-        .iter()
-        .filter_map(|path| match read_merged_archive_identity(path) {
-            Ok(Some((comic_id, chapters))) if comic_id == comic.id => {
-                Some((path.clone(), chapters))
+    let mut merged_archives = Vec::new();
+    for path in merged_candidates {
+        if let Some((comic_id, chapters)) =
+            recognized_archive_data(read_merged_archive_identity(&path))
+                .with_context(|| format!("无法读取整本归档身份 `{}`", path.display()))?
+                .flatten()
+        {
+            if comic_id == comic.id {
+                merged_archives.push((path, chapters));
             }
-            _ => None,
-        })
-        .collect();
+        }
+    }
 
     let has_jm_tag = |file_name: &str| {
         file_name
@@ -522,12 +546,17 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
     };
     let single_archive_orders: Option<(std::path::PathBuf, std::collections::HashSet<i64>)> =
         if !is_flat_mode && cbz_files.len() == 1 {
-            std::fs::File::open(&cbz_files[0])
-                .ok()
-                .and_then(|file| zip::ZipArchive::new(file).ok())
-                .map(|mut archive| {
-                    let orders = image_entry_names(&mut archive)
-                        .into_iter()
+            let path = &cbz_files[0];
+            let archive = std::fs::File::open(path)
+                .map_err(anyhow::Error::from)
+                .and_then(|file| zip::ZipArchive::new(file).map_err(Into::into));
+            recognized_archive_data(archive)
+                .with_context(|| format!("无法读取章节归档 `{}`", path.display()))?
+                .map(|archive| {
+                    let orders = archive
+                        .file_names()
+                        .filter_map(Result::ok)
+                        .filter(|name| is_page_image(name))
                         .filter_map(|name| bracket_order(&name))
                         .collect();
                     (cbz_files[0].clone(), orders)
@@ -554,27 +583,29 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
         let order_space = format!(" {}.cbz", chapter.order);
         let order_prefix = format!("{:04}", chapter.order);
 
-        let matched = cbz_files.iter().find(|cbz_path| {
+        let match_archive = |cbz_path: &PathBuf| -> anyhow::Result<bool> {
             if is_flat_mode && cbz_path.as_path() == comic_download_dir && chapter_count == 1 {
-                return true;
+                return Ok(true);
             }
             let Some(file_name) = cbz_path.file_name().and_then(|n| n.to_str()) else {
-                return false;
+                return Ok(false);
             };
             if file_name.ends_with(&format!("[JM{}-{}].cbz", comic.id, chapter.chapter_id)) {
-                return read_chapter_identity(cbz_path).ok().flatten()
-                    == Some((comic.id, chapter.chapter_id));
+                return Ok(recognized_archive_data(read_chapter_identity(cbz_path))
+                    .with_context(|| format!("无法读取章节归档身份 `{}`", cbz_path.display()))?
+                    .flatten()
+                    == Some((comic.id, chapter.chapter_id)));
             }
             if has_jm_tag(file_name) {
                 // 明确带有其他漫画或章节 `[JM...]` 标签的文件，绝不降级走名称/序号模糊匹配。
-                return false;
+                return Ok(false);
             }
             if file_name == expected_cbz_name {
-                return true;
+                return Ok(true);
             }
             if !is_flat_mode {
                 if file_name == chapter_title_cbz {
-                    return true;
+                    return Ok(true);
                 }
                 if chapter_count == 1
                     && cbz_files.len() == 1
@@ -582,7 +613,7 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
                 {
                     // 单话本：目录里唯一的 CBZ 视为本章，但文件名必须属于本漫画（本地导入负数 ID 除外），
                     // 否则会把同目录里其他漫画的孤本误标记为已下载
-                    return true;
+                    return Ok(true);
                 }
                 if chapter_count > 1 {
                     if file_name.contains(&order_dash_pad)
@@ -590,12 +621,12 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
                         || file_name.ends_with(&order_space)
                         || file_name.starts_with(&order_prefix)
                     {
-                        return true;
+                        return Ok(true);
                     }
                     if !chapter.chapter_title.is_empty()
                         && file_name.contains(&chapter.chapter_title)
                     {
-                        return true;
+                        return Ok(true);
                     }
                 }
             } else {
@@ -605,17 +636,25 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
                         || file_name.contains(&order_dash)
                         || file_name.ends_with(&order_space)
                     {
-                        return true;
+                        return Ok(true);
                     }
                     if !chapter.chapter_title.is_empty()
                         && file_name.contains(&chapter.chapter_title)
                     {
-                        return true;
+                        return Ok(true);
                     }
                 }
             }
-            false
-        });
+            Ok(false)
+        };
+        let matched = cbz_files
+            .iter()
+            .find_map(|path| match match_archive(path) {
+                Ok(true) => Some(Ok(path)),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .transpose()?;
 
         if let Some(cbz_path) = matched {
             chapter.chapter_download_dir = Some(cbz_path.clone());
@@ -639,10 +678,8 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
             chapter.is_downloaded = Some(true);
         } else if !is_flat_mode {
             let directory = comic_download_dir.join(utils::filename_filter(&chapter.chapter_title));
-            if directory.is_dir()
-                && std::fs::read_dir(&directory).is_ok_and(|mut entries| {
-                    entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_img()))
-                })
+            if contains_chapter_images(&directory)
+                .with_context(|| format!("无法读取章节图片目录 `{}`", directory.display()))?
             {
                 chapter.chapter_download_dir = Some(directory);
                 chapter.is_downloaded = Some(true);
@@ -653,6 +690,37 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn append_chapter_archives(dir: &Path, paths: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("无法读取漫画归档目录 `{}`", dir.display()))?
+    {
+        let path = entry
+            .with_context(|| format!("无法枚举漫画归档目录 `{}`", dir.display()))?
+            .path();
+        if path.is_cbz()
+            && path
+                .metadata()
+                .with_context(|| format!("无法检查章节归档 `{}`", path.display()))?
+                .is_file()
+        {
+            paths.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn contains_chapter_images(directory: &Path) -> io::Result<bool> {
+    if file_metadata_if_present(directory)?.is_none_or(|metadata| !metadata.is_dir()) {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(directory)? {
+        if entry?.path().is_img() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn read_chapter_identity(path: &Path) -> anyhow::Result<Option<(i64, i64)>> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     read_chapter_identity_from_archive(&mut archive)
@@ -661,7 +729,9 @@ pub(crate) fn read_chapter_identity(path: &Path) -> anyhow::Result<Option<(i64, 
 pub(crate) fn read_chapter_identity_from_archive<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> anyhow::Result<Option<(i64, i64)>> {
-    let Ok(mut entry) = archive.by_name("chapter.json") else {
+    let Some(mut entry) =
+        recognized_archive_data(archive.by_name("chapter.json").map_err(Into::into))?
+    else {
         return Ok(None);
     };
     let size = entry.size();
@@ -688,17 +758,12 @@ pub(crate) fn bracket_order(entry_name: &str) -> Option<i64> {
 
 /// 归档条目中是否存在 `[NN] ` 话目录布局（本应用整本合并产物的结构特征）。
 fn archive_has_chapter_layout<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+    archive: &zip::ZipArchive<R>,
 ) -> bool {
-    (0..archive.len()).any(|index| {
-        archive.by_index(index).ok().is_some_and(|entry| {
-            entry
-                .name()
-                .ok()
-                .and_then(|name| bracket_order(name.as_ref()))
-                .is_some()
-        })
-    })
+    archive
+        .file_names()
+        .filter_map(Result::ok)
+        .any(|name| bracket_order(&name).is_some())
 }
 
 /// 从归档的图片条目中选出指定话的页面。
@@ -731,13 +796,15 @@ pub(crate) fn read_merged_archive_identity(
     path: &Path,
 ) -> anyhow::Result<Option<(i64, Vec<ChapterInfo>)>> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    if archive.by_name("chapter.json").is_ok() {
+    if recognized_archive_data(archive.by_name("chapter.json").map_err(Into::into))?.is_some() {
         return Ok(None);
     }
     // 元数据是应用整本包的稳定身份；多话包有 `[NN]` 目录，单话包则平铺页面。
     // 旧式多话单章包没有目录布局，仍按普通章节文件处理。
-    let has_chapter_layout = archive_has_chapter_layout(&mut archive);
-    let Ok(mut entry) = archive.by_name("元数据.json") else {
+    let has_chapter_layout = archive_has_chapter_layout(&archive);
+    let Some(mut entry) =
+        recognized_archive_data(archive.by_name("元数据.json").map_err(Into::into))?
+    else {
         return Ok(None);
     };
     let size = entry.size();
@@ -856,59 +923,174 @@ fn is_app_work_dir_name(name: &str) -> bool {
     name.starts_with("import-") || name.starts_with("downloading-") || name.contains(".trash-")
 }
 
+pub(crate) const IMPORT_PENDING_MARKER: &str = ".jm-import-pending.json";
+
+// 只信任由应用私有目录登记的事务，公开 marker 本身不能隐藏已入库漫画。
+static PENDING_IMPORTS: std::sync::LazyLock<parking_lot::RwLock<HashMap<PathBuf, PathBuf>>> =
+    std::sync::LazyLock::new(|| parking_lot::RwLock::new(HashMap::new()));
+
+pub(crate) fn set_pending_import_journal(target: &Path, journal: Option<&Path>) {
+    let mut pending = PENDING_IMPORTS.write();
+    if let Some(journal) = journal {
+        pending.insert(target.to_path_buf(), journal.to_path_buf());
+    } else {
+        pending.remove(target);
+    }
+}
+
+pub(crate) fn clear_pending_import_journal(target: &Path, journal: &Path) {
+    let mut pending = PENDING_IMPORTS.write();
+    if pending
+        .get(target)
+        .is_some_and(|current| current == journal)
+    {
+        pending.remove(target);
+    }
+}
+
+pub(crate) fn pending_import_journal(target: &Path) -> io::Result<Option<PathBuf>> {
+    if import_book_id(target).is_none() || PENDING_IMPORTS.read().is_empty() {
+        return Ok(None);
+    }
+    match target.canonicalize() {
+        Ok(target) => Ok(PENDING_IMPORTS.read().get(&target).cloned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn import_book_id(path: &Path) -> Option<i64> {
+    if path.parent()?.file_name()? != "本地导入" {
+        return None;
+    }
+    let number = path.file_name()?.to_str()?.strip_prefix("local-")?;
+    let id: i64 = number.parse().ok()?;
+    (id > 0 && number == id.to_string()).then_some(-id)
+}
+
+pub(crate) fn import_is_pending(path: &Path) -> io::Result<bool> {
+    if import_book_id(path).is_none() {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(path.join(IMPORT_PENDING_MARKER)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// 智能遍历下载目录中的漫画元数据文件。
 /// 通过智能剪枝跳过包含章节元数据（即纯图片子目录）的深层递归，避免访问数万张图片文件。
-pub fn walk_comic_metadata_files(download_dir: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
-    WalkDir::new(download_dir)
-        .into_iter()
-        .filter_entry(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            // 应用自己的工作目录与删除残留（`.import-`、`.downloading-`、
-            // `.原名.trash-*`）必须跳过，避免残留被误识别成新漫画。
-            // 但旧版书库允许漫画目录以 `.` 开头：只要它直接包含元数据，
-            // 仍按漫画继续扫描，否则这类漫画会从书库里消失且无法删除。
-            if entry.depth() > 0 && name.starts_with('.') {
-                let is_app_work_dir = is_app_work_dir_name(&name);
-                let is_comic_dir =
-                    entry.file_type().is_dir() && entry.path().join("元数据.json").is_file();
-                if is_app_work_dir || !is_comic_dir {
-                    return false;
+pub fn walk_comic_metadata_files(
+    download_dir: &Path,
+) -> impl Iterator<Item = anyhow::Result<walkdir::DirEntry>> {
+    let mut entries = WalkDir::new(download_dir).into_iter();
+    std::iter::from_fn(move || loop {
+        let entry = match entries.next()? {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error.into())),
+        };
+        if entry.file_type().is_dir() {
+            match should_descend_for_comic_metadata(&entry) {
+                Ok(true) => {}
+                Ok(false) => entries.skip_current_dir(),
+                Err(error) => {
+                    entries.skip_current_dir();
+                    return Some(Err(error));
                 }
             }
-            if entry.file_type().is_dir() {
-                // 如果当前目录是章节目录（包含章节元数据），则跳过下钻
-                !entry.path().join("章节元数据.json").exists()
-            } else {
-                // 文件只关心 元数据.json
-                entry.file_name() == "元数据.json"
+        } else if entry.is_comic_metadata() {
+            return Some(Ok(entry));
+        }
+    })
+}
+
+fn should_descend_for_comic_metadata(entry: &walkdir::DirEntry) -> anyhow::Result<bool> {
+    let path = entry.path();
+    let name = entry.file_name().to_string_lossy();
+    let inspect = || -> io::Result<bool> {
+        if entry.depth() > 0 && pending_import_journal(path)?.is_some() {
+            return Ok(false);
+        }
+        if entry.depth() > 0 && name.starts_with('.') {
+            // 应用工作目录可直接剪枝；旧版隐藏漫画目录仍可使用。
+            if is_app_work_dir_name(&name)
+                || file_metadata_if_present(&path.join("元数据.json"))?
+                    .is_none_or(|metadata| !metadata.is_file())
+            {
+                return Ok(false);
             }
-        })
-        .filter_map(Result::ok)
-        .filter(|entry| entry.is_comic_metadata())
+        }
+        // 已知是纯图片章节目录时跳过深层遍历。
+        Ok(!path.join("章节元数据.json").try_exists()?)
+    };
+    inspect().with_context(|| format!("无法检查漫画目录 `{}`", path.display()))
+}
+
+pub(crate) fn file_metadata_if_present(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// 文件系统失败会遮住可能存在的下载。格式错误、压缩数据截断或校验失败可跳过。
+pub(crate) fn is_library_storage_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<walkdir::Error>()
+            .is_some_and(|error| error.io_error().is_some())
+            || cause.downcast_ref::<io::Error>().is_some_and(|error| {
+                error.raw_os_error().is_some()
+                    || !matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                    )
+            })
+    })
+}
+
+pub(crate) fn recognized_archive_data<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_library_storage_error(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn read_embedded_comic_metadata<R: Read + Seek, T>(
+    archive: &mut ZipArchive<R>,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> anyhow::Result<Option<T>> {
+    for name in ["元数据.json", "metadata.json"] {
+        let Some(mut entry) = recognized_archive_data(archive.by_name(name).map_err(Into::into))?
+        else {
+            continue;
+        };
+        let size = entry.size();
+        let bytes = recognized_archive_data(crate::image_data::read_limited(
+            &mut entry,
+            size,
+            crate::image_data::MAX_METADATA_BYTES,
+        ))?;
+        if let Some(metadata) = bytes.as_deref().and_then(&parse) {
+            return Ok(Some(metadata));
+        }
+    }
+    Ok(None)
 }
 
 pub fn read_comic_id_from_cbz(path: &Path) -> anyhow::Result<i64> {
     let file = std::fs::File::open(path)?;
     let mut archive = zip::ZipArchive::new(file)?;
-    for name in &["元数据.json", "metadata.json"] {
-        if let Ok(mut entry) = archive.by_name(name) {
-            let declared_size = entry.size();
-            let Ok(bytes) = crate::image_data::read_limited(
-                &mut entry,
-                declared_size,
-                crate::image_data::MAX_METADATA_BYTES,
-            ) else {
-                continue;
-            };
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                if let Some(id) = v.get("id").and_then(serde_json::Value::as_i64) {
-                    return Ok(id);
-                }
-            }
-        }
-    }
-    Ok(external_cbz_id(path))
+    let id = read_embedded_comic_metadata(&mut archive, |bytes| {
+        serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()?
+            .get("id")?
+            .as_i64()
+    })?;
+    Ok(id.unwrap_or_else(|| external_cbz_id(path)))
 }
 
 /// 外部 CBZ（无本应用元数据）的漫画/章节标识。
@@ -1101,7 +1283,9 @@ mod scanner_utils_tests {
         std::fs::write(chapter_dir.join("0001.jpg"), b"fake_img").unwrap();
         std::fs::write(chapter_dir.join("0002.jpg"), b"fake_img").unwrap();
 
-        let entries: Vec<_> = walk_comic_metadata_files(sandbox.path()).collect();
+        let entries = walk_comic_metadata_files(sandbox.path())
+            .collect::<anyhow::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].file_name(), "元数据.json");
     }
@@ -1121,7 +1305,9 @@ mod scanner_utils_tests {
             std::fs::write(dir.join("元数据.json"), b"{}").unwrap();
         }
 
-        let entries: Vec<_> = walk_comic_metadata_files(sandbox.path()).collect();
+        let entries = walk_comic_metadata_files(sandbox.path())
+            .collect::<anyhow::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path(), comic_dir.join("元数据.json"));
     }
@@ -1136,9 +1322,79 @@ mod scanner_utils_tests {
         // 普通隐藏目录仍然剪枝，避免无谓下钻
         std::fs::create_dir_all(sandbox.path().join(".cache")).unwrap();
 
-        let entries: Vec<_> = walk_comic_metadata_files(sandbox.path()).collect();
+        let entries = walk_comic_metadata_files(sandbox.path())
+            .collect::<anyhow::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path(), hidden_comic.join("元数据.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walker_reports_unreadable_directory_probe_and_still_keeps_other_metadata() {
+        let sandbox = TestDir::new();
+        let unreadable = sandbox.path().join("chapter-candidate");
+        std::fs::create_dir(&unreadable).unwrap();
+        let marker = unreadable.join("章节元数据.json");
+        // 自引用链接使路径探测返回 ELOOP；测试不依赖当前用户是否能绕过权限检查。
+        std::os::unix::fs::symlink(&marker, &marker).unwrap();
+        let valid = sandbox.path().join("legacy");
+        std::fs::create_dir(&valid).unwrap();
+        let metadata = valid.join("元数据.json");
+        std::fs::write(&metadata, b"{}").unwrap();
+
+        let (entries, errors): (Vec<_>, Vec<_>) =
+            walk_comic_metadata_files(sandbox.path()).partition(Result::is_ok);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].as_ref().unwrap().path(), metadata);
+        assert_eq!(errors.len(), 1);
+        assert!(super::is_library_storage_error(
+            errors[0].as_ref().unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn embedded_metadata_does_not_fall_back_when_the_archive_reader_fails() {
+        use std::{
+            cell::Cell,
+            io::{self, Cursor, Read, Seek, SeekFrom, Write},
+            rc::Rc,
+        };
+
+        struct FaultingReader {
+            data: Cursor<Vec<u8>>,
+            fail: Rc<Cell<bool>>,
+        }
+
+        impl Read for FaultingReader {
+            fn read(&mut self, target: &mut [u8]) -> io::Result<usize> {
+                if self.fail.get() {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                self.data.read(target)
+            }
+        }
+
+        impl Seek for FaultingReader {
+            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+                self.data.seek(position)
+            }
+        }
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"id":7}"#).unwrap();
+        let fail = Rc::new(Cell::new(false));
+        let mut archive = zip::ZipArchive::new(FaultingReader {
+            data: zip.finish().unwrap(),
+            fail: fail.clone(),
+        })
+        .unwrap();
+        fail.set(true);
+
+        let error = super::read_embedded_comic_metadata(&mut archive, |_| Some(7)).unwrap_err();
+        assert!(super::is_library_storage_error(&error));
     }
 
     #[test]
@@ -1305,7 +1561,9 @@ mod new_storage_tests {
             zip.write_all(b"page").unwrap();
             zip.finish().unwrap();
         }
-        let books = crate::commands::library_commands::scan_downloaded_comics(&root).comics;
+        let books = crate::commands::library_commands::scan_downloaded_comics(&root)
+            .unwrap()
+            .comics;
         assert_eq!(books.len(), 1);
         let downloaded: Vec<_> = books[0]
             .chapter_infos

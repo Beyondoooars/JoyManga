@@ -366,12 +366,19 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let manual_root = root.canonicalize().unwrap();
+        let manual = serde_json::json!([{
+            "comic_id": 7,
+            "root": manual_root,
+            "sources": [{"chapter_id": 701, "path": manual_root.join("old.cbz")}],
+        }]);
         let journal = StateJournal {
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             previous_intents: Some(serde_json::json!({
                 "version": 1,
                 "entries": { "1": "merge" },
+                "manual": manual,
             })),
             intents_managed: true,
             committed: false,
@@ -384,6 +391,12 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&intents_path).unwrap()).unwrap();
         assert_eq!(restored["entries"]["1"], "merge");
         assert!(restored["entries"].get("2").is_none());
+        assert_eq!(restored["scoped"][0]["root"], manual[0]["root"]);
+        assert_eq!(restored["scoped"][0]["manual"], true);
+        assert_eq!(
+            restored["scoped"][0]["cleanup"]["sources"],
+            manual[0]["sources"]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

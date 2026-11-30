@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { PhArrowClockwise, PhCaretRight } from '@phosphor-icons/vue'
 import { useMessage } from 'naive-ui'
 import {
@@ -219,6 +219,13 @@ function cancelRunningSpeedTest() {
   void commands.cancelImageSpeedTest().catch(() => { /* 旧后端没有该命令 */ })
 }
 
+function onlineSampleId() {
+  const pickedId = store.pickedComic?.id
+  if (pickedId !== undefined && pickedId > 0) return pickedId
+  return store.searchResult?.content.find(({ id }) => (id ?? 0) > 0)?.id
+    ?? store.getWeeklyResult?.list.find(({ id }) => (id ?? 0) > 0)?.id
+}
+
 async function testImageSpeed() {
   if (!store.config || speedTesting.value) return
   const current = ++speedGeneration
@@ -228,9 +235,9 @@ async function testImageSpeed() {
   speedError.value = ''
   armSpeedTimeout(runId, current)
   try {
-    const sampleId = store.pickedComic?.id ?? store.searchResult?.content[0]?.id ?? store.getWeeklyResult?.list[0]?.id
-    if (!sampleId || sampleId <= 0) throw new Error('先打开一本在线漫画或加载每周必看，再测速')
-    const result = await commands.testImageDownloadSpeed(structuredClone(toRaw(store.config)), sampleId)
+    const sampleId = onlineSampleId()
+    if (sampleId === undefined) throw new Error('先打开一本在线漫画或加载每周必看，再测速')
+    const result = await commands.testImageDownloadSpeed({ ...store.config }, sampleId)
     if (disposed || current !== speedGeneration || runId !== activeSpeedRunId) return
     if (result.status === 'error') speedError.value = result.error.err_message
     else speedReport.value = result.data
@@ -279,11 +286,7 @@ async function checkNetwork() {
   checkResult.value = undefined
   networkError.value = ''
   try {
-    const sampleId = store.pickedComic?.id ?? store.searchResult?.content[0]?.id ?? store.getWeeklyResult?.list[0]?.id
-    const result = await commands.checkNetwork(
-      structuredClone(toRaw(store.config)),
-      sampleId && sampleId > 0 ? sampleId : null,
-    )
+    const result = await commands.checkNetwork({ ...store.config }, onlineSampleId() ?? null)
     if (disposed || current !== checkGeneration) return
     if (result.status === 'error') networkError.value = result.error.err_message
     else checkResult.value = result.data

@@ -128,6 +128,58 @@ pub fn temp_path(path: &Path) -> Result<PathBuf> {
     sibling_path(path, "part")
 }
 
+/// 移动单个新文件，由文件系统原子拒绝已经存在的目标。
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from_name = CString::new(from.as_os_str().as_bytes())?;
+    let to_name = CString::new(to.as_os_str().as_bytes())?;
+    // Bionic 的 renameat2 包装器在较新 API 才可用，使用内核调用保持 Android 7 兼容。
+    // 两个路径都以 NUL 结束，并在系统调用返回前保持有效。
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from_name.as_ptr(),
+            libc::AT_FDCWD,
+            to_name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    ) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, error));
+    }
+    Err(error)
+}
+
+#[cfg(windows)]
+pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+    // NUL 结尾路径在函数返回前保持有效。未设置 MOVEFILE_REPLACE_EXISTING。
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
+pub(crate) fn move_file_no_replace(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     write_checked(path, contents, |_| Ok(()))
 }
@@ -328,8 +380,14 @@ where
     F: FnOnce(&Path) -> Result<()>,
 {
     let _guard = replace_guard_for(target_path);
-    if !target_path.exists() {
-        return rename_or_copy_fallback(temp_path, target_path);
+    match target_path.symlink_metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return rename_or_copy_fallback(temp_path, target_path);
+        }
+        Err(error) => {
+            return Err(error).context(format!("无法检查替换目标`{}`", target_path.display()))
+        }
     }
 
     validate_existing(target_path)
@@ -348,24 +406,35 @@ pub fn recover_file_backup(path: &Path) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    let parent = path.parent().context("恢复文件没有父目录")?;
-    if !parent.exists() {
-        return Ok(());
+    if let Some(backup) = find_legacy_file_backup(path)? {
+        std::fs::rename(backup, path).context("恢复旧版文件备份失败")?;
+        tracing::warn!(path = %path.display(), "已恢复旧版本遗留的文件备份");
     }
+    Ok(())
+}
+
+/// 查找旧版中断写入留下的备份，供只读扫描和恢复流程使用。
+pub(crate) fn find_legacy_file_backup(path: &Path) -> Result<Option<PathBuf>> {
+    let parent = path.parent().context("恢复文件没有父目录")?;
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("读取恢复文件的父目录失败"),
+    };
     let name = path
         .file_name()
         .context("恢复文件没有文件名")?
         .to_string_lossy();
     let prefix = format!(".{name}.backup-");
     let mut backups = Vec::new();
-    for entry in std::fs::read_dir(parent)? {
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if entry.file_type()?.is_file()
-            && name
-                .strip_prefix(&prefix)
-                .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+        if name
+            .strip_prefix(&prefix)
+            .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+            && entry.file_type()?.is_file()
         {
             backups.push(entry.path());
         }
@@ -375,11 +444,7 @@ pub fn recover_file_backup(path: &Path) -> Result<()> {
         "`{}`存在多个恢复备份，请先确认需要保留的版本",
         path.display()
     );
-    if let Some(backup) = backups.first() {
-        std::fs::rename(backup, path).context("恢复旧版文件备份失败")?;
-        tracing::warn!(path = %path.display(), "已恢复旧版本遗留的文件备份");
-    }
-    Ok(())
+    Ok(backups.pop())
 }
 
 /// 将文件或目录原子重命名移出到隐藏的 .trash-UUID 临时目录中，

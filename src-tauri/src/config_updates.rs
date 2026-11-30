@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use crate::extensions::AppHandleExt;
@@ -7,14 +8,25 @@ use parking_lot::{Mutex, MutexGuard};
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-static CONFIG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static CONFIG_WRITE_LOCK: OnceLock<Mutex<Cell<u64>>> = OnceLock::new();
 
-/// 序列化配置落盘提交的写锁令牌；持锁期间仅保护「检查修订号 → 写盘 → 交换内存配置」顺序，
+/// 序列化配置落盘提交与依赖当前根目录的写入，维护根目录代际，
 /// 磁盘 I/O 不再阻塞 `Config` 读锁访问。
-pub struct ConfigWriteGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
+pub struct ConfigWriteGuard(MutexGuard<'static, Cell<u64>>);
+
+impl ConfigWriteGuard {
+    /// 只在配置提交改变书库根目录时递增，与 config 写入共用同一配置提交锁。
+    pub(crate) fn library_root_generation(&self) -> u64 {
+        self.0.get()
+    }
+}
 
 pub fn write_guard() -> ConfigWriteGuard {
-    ConfigWriteGuard(CONFIG_WRITE_LOCK.get_or_init(|| Mutex::new(())).lock())
+    ConfigWriteGuard(
+        CONFIG_WRITE_LOCK
+            .get_or_init(|| Mutex::new(Cell::new(0)))
+            .lock(),
+    )
 }
 
 pub fn merge_config_changes(
@@ -51,7 +63,7 @@ pub fn merge_config_changes(
 
 pub fn commit(
     app: &AppHandle,
-    _guard: &ConfigWriteGuard,
+    guard: &ConfigWriteGuard,
     mut next: Config,
 ) -> anyhow::Result<Config> {
     let current_revision = app.get_config().read().revision;
@@ -62,7 +74,16 @@ pub fn commit(
     next.validate()?;
     std::fs::create_dir_all(&next.download_dir).context("创建书库目录失败")?;
     next.save(app)?;
-    *app.get_config().write() = next.clone();
+    let config = app.get_config();
+    let mut current = config.write();
+    if current.download_dir != next.download_dir {
+        guard.0.set(guard.library_root_generation().wrapping_add(1));
+        use tauri::Manager;
+        if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
+            cache.invalidate_root();
+        }
+    }
+    *current = next.clone();
     Ok(next)
 }
 

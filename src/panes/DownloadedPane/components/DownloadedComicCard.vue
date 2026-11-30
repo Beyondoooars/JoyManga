@@ -54,6 +54,7 @@ const archiveFailureTitle = computed(() => {
 
 const props = defineProps<{
   comic: Comic
+  libraryRoot: string | undefined
   checked: boolean
   selectionMode: boolean
 }>()
@@ -108,6 +109,7 @@ const menuOpen = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
 const merging = ref(false)
+let mergeMenuTarget: { comicId: number; root: string; epoch: number } | undefined
 
 useBackHandler(() => {
   if (!menuOpen.value) return false
@@ -131,6 +133,11 @@ const menuOptions = computed(() => [
 
 function openMenu(event: MouseEvent) {
   event.stopPropagation()
+  mergeMenuTarget = props.libraryRoot === undefined ? undefined : {
+    comicId: props.comic.id,
+    root: props.libraryRoot,
+    epoch: store.downloadedLibraryResetEpoch,
+  }
   // bottom-end：x 是菜单右边缘的锚点，贴着 ⋯ 按钮右侧展开
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   menuX.value = rect.right + 4
@@ -139,6 +146,9 @@ function openMenu(event: MouseEvent) {
 }
 
 async function handleMenu(key: string) {
+  if (!menuOpen.value) return
+  const target = mergeMenuTarget
+  mergeMenuTarget = undefined
   menuOpen.value = false
   if (key === 'select') {
     emit('long-press', props.comic)
@@ -149,7 +159,7 @@ async function handleMenu(key: string) {
     return
   }
   if (key === 'merge') {
-    await handleMergeCbz()
+    await handleMergeCbz(target)
     return
   }
   await copyComicDownloadDir()
@@ -161,11 +171,17 @@ async function copyComicDownloadDir() {
   await copyPathWithToast(dir, message)
 }
 
-async function handleMergeCbz() {
+async function handleMergeCbz(target: typeof mergeMenuTarget) {
+  if (!target || target.root !== props.libraryRoot || target.comicId !== props.comic.id
+    || target.epoch !== store.downloadedLibraryResetEpoch) {
+    message.warning('书库位置已变化，请重新选择要整理的漫画')
+    return
+  }
   if (merging.value || !isMergeableComic(props.comic) || archiving.value) return
   merging.value = true
   try {
-    const result = await commands.promoteComicArchive(props.comic.id, 'merge')
+    const result = await commands.promoteComicArchive(target.comicId, 'merge', target.root)
+    if (target.epoch !== store.downloadedLibraryResetEpoch || target.root !== props.libraryRoot) return
     if (result.status === 'error') message.error(`整理失败：${formatCommandError(result.error)}`)
     else message.success('已开始整理；完成后分话文件自动清理')
   } catch (error) {

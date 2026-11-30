@@ -1,5 +1,7 @@
 # JoyManga 结构优化与重构候选
 
+[现行项目架构与开发指南](docs/designs/项目架构与开发指南1201.md)
+
 * **Author:** Beyondoooars
 * **Date:** 2026-11-16
 
@@ -36,7 +38,7 @@
 
 **证据等级：已核对实现，完整交互时序未运行复现。**
 
-[download_task.rs](src-tauri/src/download_manager/download_task.rs:289) 在图片完成后进入校验和打包阶段；打包成功后，`Completed` 只允许从 `Downloading` 迁移（同文件 `:339`）。但打包是同步收尾工作，期间用户或系统仍可能把状态改为 `Paused`。若完成迁移被拒绝，任务随后仍会从运行期映射中删除（同文件 `:164`），而持久化队列可能保留 `Paused`。此时章节 CBZ 已写入，但当前会话点继续可能得到“未找到任务”，并影响续传或本次整本合并触发。
+[download_task.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/download_manager/download_task.rs#L289) 在图片完成后进入校验和打包阶段；打包成功后，`Completed` 只允许从 `Downloading` 迁移（同文件 `:339`）。但打包是同步收尾工作，期间用户或系统仍可能把状态改为 `Paused`。若完成迁移被拒绝，任务随后仍会从运行期映射中删除（同文件 `:164`），而持久化队列可能保留 `Paused`。此时章节 CBZ 已写入，但当前会话点继续可能得到“未找到任务”，并影响续传或本次整本合并触发。
 
 **建议：**明确“打包已经成功”的终态优先级，允许收尾成功后的 `Paused → Completed`，或提供不能被普通暂停覆盖的终态写入；同时保证任务移出运行期映射前，队列已经达到一致终态。只在 `Verifying`/`Archiving` 阶段禁止暂停并不足够，因为状态检查与真正迁移之间仍有窗口。
 
@@ -46,7 +48,7 @@
 
 **证据等级：已核对实现。**
 
-当前版本常量是 2（[config.rs](src-tauri/src/config.rs:194)），但默认配置写 1（同文件 `:558`），每次提交也强制写 1（[config_updates.rs](src-tauri/src/config_updates.rs:40)）。读取时，v1 会对仍指向应用私有目录的书库重置 `androidStorageInitialized`（[config.rs](src-tauri/src/config.rs:208)）。因此配置可能在 1 和 2 之间反复变化，重复执行本应只做一次的迁移；对公共书库通常只是多余工作，对应用私有书库则可能重复触发存储初始化。
+当前版本常量是 2（[config.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/config.rs#L194)），但默认配置写 1（同文件 `:558`），每次提交也强制写 1（[config_updates.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/config_updates.rs#L40)）。读取时，v1 会对仍指向应用私有目录的书库重置 `androidStorageInitialized`（[config.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/config.rs#L208)）。因此配置可能在 1 和 2 之间反复变化，重复执行本应只做一次的迁移；对公共书库通常只是多余工作，对应用私有书库则可能重复触发存储初始化。
 
 **建议：**若保留迁移机制，两处写入统一使用当前版本常量，并让未来的版本递增走显式逐级迁移。若决定利用“不做旧数据迁移”的授权删除旧迁移，就应整体删除相关版本路径，而不是只删版本号、留下会重复执行的路径重置。
 
@@ -56,8 +58,8 @@
 
 **证据等级：已核对实现。**
 
-- 阅读器加载失败后的重试只传漫画和章节 ID（[ReaderDialog.vue](src/dialogs/ReaderDialog.vue:869)），而 `loadChapter` 的页码默认是 1（同文件 `:384`）。成功重试后还会保存进度，可能把原续读页覆盖成第 1 页。应使用本次请求原本要打开的页码，而不是依赖失败后已被重置的 `currentPage`。
-- 收藏页只在成功后提交收藏夹、排序和页码（[FavoritePane.vue](src/panes/FavoritePane.vue:62)）。失败后的重试因此可能使用上一次成功参数，而非刚失败的请求。应单独保存最近一次实际尝试的请求参数，并保留现有 generation、会话和收藏修订号守卫。
+- 阅读器加载失败后的重试只传漫画和章节 ID（[ReaderDialog.vue](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/dialogs/ReaderDialog.vue#L869)），而 `loadChapter` 的页码默认是 1（同文件 `:384`）。成功重试后还会保存进度，可能把原续读页覆盖成第 1 页。应使用本次请求原本要打开的页码，而不是依赖失败后已被重置的 `currentPage`。
+- 收藏页只在成功后提交收藏夹、排序和页码（[FavoritePane.vue](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/panes/FavoritePane.vue#L62)）。失败后的重试因此可能使用上一次成功参数，而非刚失败的请求。应单独保存最近一次实际尝试的请求参数，并保留现有 generation、会话和收藏修订号守卫。
 
 这两处不需要重构网络层，更不应为了修复它们移除防旧响应机制。
 
@@ -65,7 +67,7 @@
 
 **证据等级：已核对实现，具体长标题案例待验证。**
 
-合并文件名会经过过滤和字节截断（[utils.rs](src-tauri/src/utils.rs:520)），而详情刷新时，`update_chapter_infos_fields` 先用未截断、可能已改名的漫画名筛选整本包，再读取包内 ID 和章节列表（[comic_scanner.rs](src-tauri/src/comic_scanner.rs:427)）。长标题或云端改名后，书库能凭包内元数据识别已下载，详情页却可能漏掉同一个包，进而把章节标成未下载。
+合并文件名会经过过滤和字节截断（[utils.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/utils.rs#L520)），而详情刷新时，`update_chapter_infos_fields` 先用未截断、可能已改名的漫画名筛选整本包，再读取包内 ID 和章节列表（[comic_scanner.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/comic_scanner.rs#L427)）。长标题或云端改名后，书库能凭包内元数据识别已下载，详情页却可能漏掉同一个包，进而把章节标成未下载。
 
 **建议：**让整本包的候选发现和归档生成使用同一套命名/身份判定逻辑，以包内漫画 ID 和章节归属为准，文件名只作为存储名称。先统一这条路径，不急于新建全量书库数据库。
 
@@ -73,7 +75,7 @@
 
 **证据等级：已核对守卫差异，竞争后果为静态推断。**
 
-新建下载有归档运行检查（[download_manager/mod.rs](src-tauri/src/download_manager/mod.rs:219)），恢复暂停任务则只检查网络许可并改变状态（同文件 `:290`）。两者不能视为同一保护。最现实的交叉条件是章节 CBZ 已写好而任务仍为 `Paused`；普通“未下完就暂停”的章节通常不在归档来源中，不能夸大成普遍丢章。主要风险是重复下载、额外汇合及文件读写竞争。
+新建下载有归档运行检查（[download_manager/mod.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/download_manager/mod.rs#L219)），恢复暂停任务则只检查网络许可并改变状态（同文件 `:290`）。两者不能视为同一保护。最现实的交叉条件是章节 CBZ 已写好而任务仍为 `Paused`；普通“未下完就暂停”的章节通常不在归档来源中，不能夸大成普遍丢章。主要风险是重复下载、额外汇合及文件读写竞争。
 
 **建议：**先补齐恢复路径的廉价守卫，并在归档清理来源文件前复核文件状态或重跑标记。现有归档单飞、重跑集合和完成后的补跑应保留；目前没有必要为此引入分布式锁或复杂租约系统。
 
@@ -81,7 +83,7 @@
 
 **证据等级：限制差异已核对；实际大页出现频率和内存影响待样本验证。**
 
-阅读端限制单页 32 MiB、1600 万像素（[image_data.rs](src-tauri/src/image_data.rs:5)）。新下载的 GIF 或不需要反混淆的页面可以原样落盘，反混淆页面也没有按同一阅读上限复审。因此某些页面可能下载成功、列表可见，阅读时却被拒绝；阅读器又把显示失败统一描述为“文件可能已损坏”（[ReaderDialog.vue](src/dialogs/ReaderDialog.vue:360)），掩盖了真实原因。
+阅读端限制单页 32 MiB、1600 万像素（[image_data.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/image_data.rs#L5)）。新下载的 GIF 或不需要反混淆的页面可以原样落盘，反混淆页面也没有按同一阅读上限复审。因此某些页面可能下载成功、列表可见，阅读时却被拒绝；阅读器又把显示失败统一描述为“文件可能已损坏”（[ReaderDialog.vue](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/dialogs/ReaderDialog.vue#L360)），掩盖了真实原因。
 
 **建议：**先区分完整性校验与可渲染性校验，让阅读器显示真实的“文件过大、像素超限、无法解码”等原因。若要直接拒绝下载，需同时设计页级“不支持/跳过”语义，否则会把当前“其余页面仍可读”变成整章失败。没有大页样本和 OOM 实测前，不建议新增复杂的字节预算调度器。
 
@@ -91,7 +93,7 @@
 
 **证据等级：触发路径已核对；具体次数依赖启动和页面状态。**
 
-`DownloadedPane` 在挂载、KeepAlive 激活和 immediate watch 中分别刷新（[DownloadedPane.vue](src/panes/DownloadedPane/DownloadedPane.vue:195)）。`refreshLibrary` 还会接着诊断（同文件 `:156`），而 `get_downloaded_comics` 本身每次都会遍历目录和解析条目（[library_commands.rs](src-tauri/src/commands/library_commands.rs:27)、`:93`）。现有缓存会保存结果，但列表命令不是简单读取缓存，因此不能把开销仅归因于“缓存失效”。
+`DownloadedPane` 在挂载、KeepAlive 激活和 immediate watch 中分别刷新（[DownloadedPane.vue](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/panes/DownloadedPane/DownloadedPane.vue#L195)）。`refreshLibrary` 还会接着诊断（同文件 `:156`），而 `get_downloaded_comics` 本身每次都会遍历目录和解析条目（[library_commands.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/commands/library_commands.rs#L27)、`:93`）。现有缓存会保存结果，但列表命令不是简单读取缓存，因此不能把开销仅归因于“缓存失效”。
 
 **建议：**
 
@@ -106,7 +108,7 @@
 
 **证据等级：数据结构已核对；规模为静态复杂度分析，尚无真实书库基准。**
 
-每个 `DownloadTaskSnapshot` 都持有完整 `Comic`（[download_queue.rs](src-tauri/src/download_queue.rs:18)），其中包含完整章节列表。每次保存又克隆所有可恢复任务、pretty JSON 序列化并原子写盘（同文件 `:311`）。逐章 `insert` 每次都落盘（同文件 `:219`），批量入队和启动恢复会放大重复工作。
+每个 `DownloadTaskSnapshot` 都持有完整 `Comic`（[download_queue.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/download_queue.rs#L18)），其中包含完整章节列表。每次保存又克隆所有可恢复任务、pretty JSON 序列化并原子写盘（同文件 `:311`）。逐章 `insert` 每次都落盘（同文件 `:219`），批量入队和启动恢复会放大重复工作。
 
 设一本漫画有 C 章：仅按重复章节字段估算，最终队列文件可为 Θ(C²)；若逐章插入且每章列表逐步增长，累计写入最坏可达 Θ(C³)。这不是对实际耗时的测量，也不意味着每张图片进度都会写盘——`update_locked` 只在状态、阶段、失败等持久字段改变时标脏（同文件 `:238`）。
 
@@ -115,13 +117,13 @@
 - 第一层不改变格式：批量入队、恢复和计费网络批量暂停一次落盘；避免为只读展示反复构造完整快照。批量写必须保留 `task_id`/`revision` 语义，状态写回和事件发送需要明确锁边界。
 - 第二层确有体积或耗时证据时：按 `comicId` 去重完整 `Comic`，任务只保存章节 ID 和可变状态。CBZ 内嵌的完整“元数据.json”仍应保留，不能为了缩队列而损害离线阅读信息。
 
-`insert_many` 只能减少重复入队写入，不能独自消除后续状态变化时整队列重写的成本。若引入队列 v2，未知版本当前会返回错误（同文件 `:150`），并可能使 Tauri setup 在主窗口创建前失败（[lib.rs](src-tauri/src/lib.rs:181)）。即使允许丢弃旧任务，也应备份后明确提示并空队列启动；不能将“不兼容”实现成“应用打不开”。
+`insert_many` 只能减少重复入队写入，不能独自消除后续状态变化时整队列重写的成本。若引入队列 v2，未知版本当前会返回错误（同文件 `:150`），并可能使 Tauri setup 在主窗口创建前失败（[lib.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/lib.rs#L181)）。即使允许丢弃旧任务，也应备份后明确提示并空队列启动；不能将“不兼容”实现成“应用打不开”。
 
 #### 3. 计费网络自动暂停逐任务落盘
 
 **证据等级：已核对实现；锁内 I/O 的实际延迟未测。**
 
-`pause_active_tasks_for_metered_network` 逐任务调用暂停（[download_manager/mod.rs](src-tauri/src/download_manager/mod.rs:281)），每个任务的状态变化都可能触发整队列保存。已有批量 `update_many` 思路，但目前仅测试可用（[download_queue.rs](src-tauri/src/download_queue.rs:288)）。
+`pause_active_tasks_for_metered_network` 逐任务调用暂停（[download_manager/mod.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/download_manager/mod.rs#L281)），每个任务的状态变化都可能触发整队列保存。已有批量 `update_many` 思路，但目前仅测试可用（[download_queue.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/download_queue.rs#L288)）。
 
 这里的主要代价不是“下载按钮必然延迟启动”：仅 Wi-Fi 开启时，新建和恢复最终本来就会被网络许可拒绝。真正需要关注的是后排任务等待逐条暂停时仍可能消耗移动数据，以及策略锁内的磁盘工作。
 
@@ -131,7 +133,7 @@
 
 #### 1. 下载创建：先统一章节收集和失败语义
 
-`download_comic` 遇首错返回（[download_commands.rs](src-tauri/src/commands/download_commands.rs:175)），`dispatch_uncompleted_chapters` 则继续处理并聚合错误（同文件 `:218`）；部分入口还把已下载中或已暂停章节当成失败。`download_all_favorites` 已复用批量分发函数，并不是第三套独立建任务循环。
+`download_comic` 遇首错返回（[download_commands.rs](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src-tauri/src/commands/download_commands.rs#L175)），`dispatch_uncompleted_chapters` 则继续处理并聚合错误（同文件 `:218`）；部分入口还把已下载中或已暂停章节当成失败。`download_all_favorites` 已复用批量分发函数，并不是第三套独立建任务循环。
 
 **建议：**先共用“未下载章节收集”和结果分类，明确“已存在、已暂停、创建失败、落盘失败”分别是跳过还是错误，再统一前端展示。不要直接新增一个只收漫画 ID、章节 ID 的命令并重新联网获取 `Comic`，因为章节页已经持有完整对象，弱网下会增加不必要失败点。
 
@@ -143,7 +145,7 @@
 
 #### 3. 全局 store：按数据责任整理，不按行数重写
 
-`src/store.ts` 同时承载配置、会话、收藏、下载事件镜像、归档、阅读、导航、日志和更新状态，但“大 store”不是自动拆分理由。应优先处理已确定的重复书库扫描、日志通知和阅读恢复提示，并保持下载水合的事件缓冲与共享在途请求（[store.ts](src/store.ts:541)）。
+`src/store.ts` 同时承载配置、会话、收藏、下载事件镜像、归档、阅读、导航、日志和更新状态，但“大 store”不是自动拆分理由。应优先处理已确定的重复书库扫描、日志通知和阅读恢复提示，并保持下载水合的事件缓冲与共享在途请求（[store.ts](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/store.ts#L541)）。
 
 阅读记录当前在前端内存和 `localStorage`，后端备份只是透传。已确认的恢复窗口是配置/队列成功而 `localStorage` 写失败，导致部分恢复；旧阅读记录不会因此被清除。优先保留现有热路径，增加恢复暂存和明确失败提示。把每次翻页改为 Rust 全量 JSON 落盘会增加 IPC 和持久化复杂度，除非另行决定统一跨端存储，否则不成比例。
 
@@ -166,7 +168,7 @@
 
 **证据等级：事件桥已核对；真实设备通知表现未测。**
 
-`initLogListener` 将日志记录在前端保存，并把 ERROR 日志接入通知（[store.ts](src/store.ts:640)）。问题不是“通知必然空白或无法关闭”，而是同一次错误可能同时经命令返回值和日志重复提示，取消/重试可能被误报，标题泛化，描述暴露内部错误链，通知又长期停留。
+`initLogListener` 将日志记录在前端保存，并把 ERROR 日志接入通知（[store.ts](https://github.com/Beyondoooars/JoyManga/blob/59bd64721af76b2eff32aa2ee5f3a6b4f2af632e/src/store.ts#L640)）。问题不是“通知必然空白或无法关闭”，而是同一次错误可能同时经命令返回值和日志重复提示，取消/重试可能被误报，标题泛化，描述暴露内部错误链，通知又长期停留。
 
 **建议：**
 

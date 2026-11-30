@@ -1,169 +1,436 @@
-use std::path::Path;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use anyhow::Context;
+use anyhow::{ensure, Context};
 use indexmap::IndexMap;
 use tauri::{AppHandle, Manager};
 
-use crate::extensions::{AnyhowErrorToStringChain, AppHandleExt, PathIsCbz};
-use crate::library_catalog::DownloadedLibraryCache;
+use crate::comic_scanner::is_library_storage_error;
+use crate::errors::{CommandError, CommandErrorKind, CommandResult};
+use crate::extensions::{AnyhowErrorToStringChain, PathIsCbz};
+use crate::library_catalog::{
+    CommittedBookLocation, DownloadedLibraryCache, LibraryScanTicket, LIBRARY_SCAN_ATTEMPTS,
+};
 use crate::types::Comic;
 
 /// 书库扫描结果：漫画列表 + 扫描过程中被跳过的项。
 ///
 /// 单独返回原因而不是只打日志：书库页拿到空列表时，用户看到的永远是「暂无漫画」，
 /// 而真正的原因（某个 CBZ 损坏、目录不可读）只留在日志里，等于无法排查。
+#[derive(Debug, Default)]
 pub(crate) struct LibraryScan {
     pub comics: Vec<Comic>,
     pub skipped: Vec<String>,
+    pub(crate) io_gap: Option<String>,
+    file_order: HashMap<i64, ScanFileOrder>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ScanFileOrder {
+    modified: Reverse<SystemTime>,
+    path: PathBuf,
+}
+
+impl ScanFileOrder {
+    fn new(path: PathBuf) -> Self {
+        let modified = path
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        Self {
+            modified: Reverse(modified),
+            path,
+        }
+    }
+}
+
+impl LibraryScan {
+    pub(crate) fn require_archive_completeness(&self) -> anyhow::Result<()> {
+        if let Some(reason) = self.io_gap.as_ref().or_else(|| self.skipped.first()) {
+            anyhow::bail!("书库扫描未能核验全部来源，请恢复存储或归档后重试：{reason}");
+        }
+        Ok(())
+    }
+
+    fn record_skip(&mut self, message: String, affects_path_index: bool) {
+        if affects_path_index {
+            self.io_gap.get_or_insert_with(|| message.clone());
+        }
+        tracing::warn!(message, "书库扫描跳过一项");
+        self.skipped.push(message);
+    }
+
+    fn record_file_error(&mut self, path: &Path, error: &anyhow::Error) {
+        self.record_skip(
+            format!("{}：{}", path.display(), error.to_string_chain()),
+            is_library_storage_error(error),
+        );
+    }
+
+    fn into_downloaded_snapshot(
+        self,
+        root: PathBuf,
+        revision: u64,
+    ) -> CommandResult<DownloadedLibrarySnapshot> {
+        let complete = self.io_gap.is_none();
+        if let Some(error) = self.io_gap.filter(|_| self.comics.is_empty()) {
+            return Err(CommandError::with_kind(
+                "读取本地书库失败",
+                anyhow::anyhow!(error)
+                    .context("扫描未完整，尚未确认任何可见漫画。请检查存储后重试"),
+                CommandErrorKind::Storage,
+            ));
+        }
+        Ok(DownloadedLibrarySnapshot {
+            comics: self.comics,
+            complete,
+            root,
+            revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct DownloadedLibrarySnapshot {
+    pub comics: Vec<Comic>,
+    /// 只有完整扫描才能确认未列出的漫画未下载。
+    pub complete: bool,
+    pub root: PathBuf,
+    /// 目录枚举开始时的缓存代际，用于确认导入事件是否已经反映在列表中。
+    pub revision: u64,
 }
 
 #[allow(clippy::too_many_lines)]
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn get_downloaded_comics(app: AppHandle) -> Vec<Comic> {
-    tauri::async_runtime::spawn_blocking(move || downloaded_library(&app, false).comics)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(error = %error, "读取本地书库任务失败");
-            Vec::new()
+pub async fn get_downloaded_comics(app: AppHandle) -> CommandResult<DownloadedLibrarySnapshot> {
+    current_library_response(app, "读取本地书库失败", |app, ticket| {
+        scan_and_publish(app, ticket, false)
+            .map_err(|error| library_storage_error(&ticket.root, error))?
+            .map(|scan| scan.into_downloaded_snapshot(ticket.root.clone(), ticket.generation))
+            .transpose()
+    })
+    .await
+}
+
+fn library_storage_error(root: &Path, error: std::io::Error) -> CommandError {
+    CommandError::with_kind(
+        "读取本地书库失败",
+        anyhow::Error::new(error).context(format!("无法读取书库目录 `{}`", root.display())),
+        CommandErrorKind::Storage,
+    )
+}
+
+/// 只应答当前代际的结果和错误。耗尽后让调用方保留旧快照并允许重试。
+async fn current_library_response<T: Send + 'static>(
+    app: AppHandle,
+    title: &str,
+    operation: impl Fn(&AppHandle, &LibraryScanTicket) -> CommandResult<Option<T>>
+        + Copy
+        + Send
+        + 'static,
+) -> CommandResult<T> {
+    for _ in 0..LIBRARY_SCAN_ATTEMPTS {
+        let worker = app.clone();
+        let (ticket, response) = tauri::async_runtime::spawn_blocking(move || {
+            let ticket = worker.state::<DownloadedLibraryCache>().begin(&worker);
+            let response = operation(&worker, &ticket);
+            (ticket, response)
         })
-}
-
-/// 从缓存或书库扫描中定位本地漫画。`include_removed` 供删除流程使用，
-/// 允许命中"文件仍在、记录已被移除"的历史漫画。
-pub(crate) fn find_local_comic(
-    app: &AppHandle,
-    comic_id: i64,
-    include_removed: bool,
-) -> anyhow::Result<Comic> {
-    let root = app.get_config().read().download_dir.clone();
-    if let Some(comic) = app
-        .try_state::<DownloadedLibraryCache>()
-        .and_then(|cache| cache.comic(&root, comic_id))
-    {
-        return Ok(comic);
-    }
-    downloaded_library(app, include_removed)
-        .comics
-        .into_iter()
-        .find(|comic| comic.id == comic_id)
-        .with_context(|| format!("本地书库没有漫画ID `{comic_id}`"))
-}
-
-/// 读取本地书库（扫描结果 + 书库记录里的导入项）。
-///
-/// `include_removed` 供删除流程使用：即使漫画已被“移除记录”隐藏，也要能解析到它，
-/// 这样只扫描一次即可，不必在 `local_comic` 失败后再全量扫描一遍。
-pub(crate) fn downloaded_library(app: &AppHandle, include_removed: bool) -> LibraryScan {
-    let download_dir = app.get_config().read().download_dir.clone();
-    let catalog = {
-        let _guard = crate::library_catalog::CATALOG_LOCK.lock();
-        crate::library_catalog::LibraryCatalog::load(&crate::library_catalog::catalog_path(app))
-    };
-    let catalog = match catalog {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            // 记录损坏时导入项与"已移除"记录会一起丢失，但磁盘上的漫画仍应显示：
-            // 继续用空记录扫描，而不是把整个书库当作空列表返回。
-            tracing::error!(error = ?error, "读取书库记录失败，本次按空记录继续扫描");
-            crate::library_catalog::LibraryCatalog::default()
-        }
-    };
-    let removed = catalog.removed_ids(&download_dir);
-    let mut scan = scan_downloaded_comics(&download_dir);
-    for record in catalog.visible_imports(&download_dir) {
-        match crate::library_catalog::registered_cbz_comic(&record) {
-            Ok(comic) => scan.comics.push(comic),
-            Err(error) => {
-                tracing::warn!(path = %record.path.display(), error = %error, "跳过无法读取的导入漫画");
-                scan.skipped.push(format!(
-                    "{}：{error}",
-                    record
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                ));
+        .await
+        .map_err(|error| CommandError::from(title, error))?;
+        if app.state::<DownloadedLibraryCache>().is_current(&ticket) {
+            if let Some(response) = response? {
+                return Ok(response);
             }
         }
     }
+    Err(CommandError::from(
+        title,
+        anyhow::anyhow!("扫描期间书库有更新，请重试"),
+    ))
+}
+
+pub(crate) fn find_local_comic(app: &AppHandle, comic_id: i64) -> anyhow::Result<Comic> {
+    lookup_local_comic(app, None, comic_id, LocalComicLookup::Visible).map(|(comic, _)| comic)
+}
+
+pub(crate) fn find_local_comic_at(
+    app: &AppHandle,
+    root: &Path,
+    comic_id: i64,
+    include_removed: bool,
+) -> anyhow::Result<(Comic, LibraryScanTicket)> {
+    let lookup = if include_removed {
+        LocalComicLookup::IncludeRemoved
+    } else {
+        LocalComicLookup::Visible
+    };
+    lookup_local_comic(app, Some(root), comic_id, lookup)
+}
+
+pub(crate) fn find_archive_comic_at(
+    app: &AppHandle,
+    root: &Path,
+    comic_id: i64,
+) -> anyhow::Result<(Comic, LibraryScanTicket)> {
+    lookup_local_comic(app, Some(root), comic_id, LocalComicLookup::Archive)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalComicLookup {
+    Visible,
+    IncludeRemoved,
+    Archive,
+}
+
+/// 删除流程允许定位已隐藏的漫画。正常路径命中缓存或只扫描一次，失效最多补扫一次。
+fn lookup_local_comic(
+    app: &AppHandle,
+    expected_root: Option<&Path>,
+    comic_id: i64,
+    lookup: LocalComicLookup,
+) -> anyhow::Result<(Comic, LibraryScanTicket)> {
+    let cache = app.state::<DownloadedLibraryCache>();
+    for _ in 0..LIBRARY_SCAN_ATTEMPTS {
+        let ticket = cache.begin(app);
+        ensure!(
+            expected_root.is_none_or(|root| root == ticket.root),
+            "书库目录已切换，请重新选择漫画"
+        );
+        // 归档会写入整本包并清理来源，须由本次完整扫描提供来源。
+        if lookup != LocalComicLookup::Archive {
+            if let Some(comic) = cache.comic(&ticket.root, comic_id) {
+                if cache.is_current(&ticket) {
+                    return Ok((comic, ticket));
+                }
+                continue;
+            }
+        }
+        let scan = scan_and_publish(app, &ticket, lookup == LocalComicLookup::IncludeRemoved);
+        if cache.is_current(&ticket) {
+            if let Some(scan) =
+                scan.with_context(|| format!("无法读取书库目录 `{}`", ticket.root.display()))?
+            {
+                if lookup == LocalComicLookup::Archive {
+                    scan.require_archive_completeness()?;
+                }
+                return scan
+                    .comics
+                    .into_iter()
+                    .find(|comic| comic.id == comic_id)
+                    .map(|comic| (comic, ticket))
+                    .with_context(|| format!("本地书库没有漫画ID `{comic_id}`"));
+            }
+        }
+    }
+    anyhow::bail!("书库正在更新，请稍后重试")
+}
+
+fn scan_and_publish(
+    app: &AppHandle,
+    ticket: &LibraryScanTicket,
+    include_removed: bool,
+) -> std::io::Result<Option<LibraryScan>> {
+    let download_dir = &ticket.root;
+    let mut scan = scan_downloaded_comics(download_dir)?;
+    let catalog = {
+        let _guard = crate::library_catalog::CATALOG_LOCK.lock();
+        crate::library_catalog::LibraryCatalog::load_for_scan(
+            &crate::library_catalog::catalog_path(app),
+        )
+    };
+    let (catalog, catalog_readable) = match catalog {
+        Ok(catalog) => (catalog, true),
+        Err(error) => {
+            scan.record_skip(format!("无法读取书库记录：{error:#}"), true);
+            (crate::library_catalog::LibraryCatalog::default(), false)
+        }
+    };
+    let removed = catalog.removed_ids(download_dir);
+    let confirmed = if catalog_readable {
+        reconcile_committed_imports(&mut scan, download_dir, &removed, &ticket.pending_imports)
+    } else {
+        Vec::new()
+    };
+    for record in catalog.visible_imports(download_dir) {
+        match crate::library_catalog::registered_cbz_comic(&record) {
+            Ok(comic) => scan.comics.push(comic),
+            Err(error) => scan.record_file_error(&record.path, &error),
+        }
+    }
+    let cache = app.state::<DownloadedLibraryCache>();
     // 缓存只保存可见漫画：已移除的记录不能借缓存重新进入阅读器或删除逻辑。
-    let visible: Vec<Comic> = scan
+    let visible: Vec<_> = scan
         .comics
         .iter()
         .filter(|comic| !removed.contains(&comic.id))
-        .cloned()
         .collect();
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        let mut map = std::collections::HashMap::new();
-        for comic in &visible {
-            if let Some(dir) = &comic.comic_download_dir {
-                map.insert(comic.id, dir.clone());
-            }
-        }
-        cache.set(&download_dir, map);
-        let visible_count = visible.len();
-        cache.set_comics(&download_dir, visible);
-        cache.set_scan(&download_dir, visible_count, scan.skipped.clone());
+    if !cache.publish_scan(
+        ticket,
+        &visible,
+        scan.skipped.clone(),
+        scan.io_gap.clone(),
+        &confirmed,
+    ) {
+        return Ok(None);
     }
     if !include_removed {
         scan.comics.retain(|comic| !removed.contains(&comic.id));
     }
-    scan
+    Ok(Some(scan))
 }
 
-pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> LibraryScan {
-    // 1. 扫描下载根目录下的平铺 .cbz 文件
-    let mut flat_cbz_items = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(download_dir) {
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.is_file() && path.is_cbz() {
-                let modify_time = path
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                flat_cbz_items.push((path, modify_time, true));
+pub(super) fn reconcile_committed_imports(
+    scan: &mut LibraryScan,
+    root: &Path,
+    removed: &HashSet<i64>,
+    pending: &[CommittedBookLocation],
+) -> Vec<i64> {
+    fn same_path(left: &Path, right: &Path) -> bool {
+        left == right
+            || left
+                .canonicalize()
+                .is_ok_and(|left| right.canonicalize().is_ok_and(|right| left == right))
+    }
+
+    let mut confirmed = Vec::new();
+    let mut added = Vec::new();
+    let mut canonical_root = None;
+    for book in pending {
+        if removed.contains(&book.comic_id) {
+            confirmed.push(book.comic_id);
+            continue;
+        }
+        let existing = scan
+            .comics
+            .iter_mut()
+            .find(|comic| comic.id == book.comic_id);
+        if let Some(comic) = existing.as_deref() {
+            if !comic
+                .comic_download_dir
+                .as_ref()
+                .is_some_and(|path| same_path(path, &book.book_path))
+            {
+                continue;
             }
+            if comic.chapter_infos.iter().any(|chapter| {
+                chapter.is_downloaded == Some(true)
+                    && chapter.chapter_download_dir.as_ref().is_some_and(|path| {
+                        book.archive_path
+                            .as_ref()
+                            .is_none_or(|archive| same_path(path, archive))
+                    })
+            }) {
+                confirmed.push(book.comic_id);
+                continue;
+            }
+        }
+        match super::library_features::read_committed_book(root, book) {
+            Ok((mut comic, _)) => {
+                if let Some(existing) = existing {
+                    if comic.local_cover_data.is_none() {
+                        comic.local_cover_data = existing.local_cover_data.take();
+                    }
+                    *existing = comic;
+                } else {
+                    let mut source_file = if book.book_path.is_dir() {
+                        book.book_path.join("元数据.json")
+                    } else {
+                        book.book_path.clone()
+                    };
+                    // 提交路径通常已经规范化。时间相同时仍按扫描使用的路径表示比较。
+                    if !source_file.starts_with(root) {
+                        if let Some(canonical) =
+                            canonical_root.get_or_insert_with(|| root.canonicalize().ok())
+                        {
+                            if let Ok(relative) = source_file.strip_prefix(canonical) {
+                                source_file = root.join(relative);
+                            }
+                        }
+                    }
+                    scan.file_order
+                        .insert(comic.id, ScanFileOrder::new(source_file));
+                    added.push(comic);
+                }
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                confirmed.push(book.comic_id);
+            }
+            Err(error) => scan.record_file_error(&book.book_path, &error),
+        }
+    }
+    if !added.is_empty() {
+        scan.comics.extend(added);
+        scan.comics
+            .sort_by_key(|comic| scan.file_order.get(&comic.id));
+    }
+    confirmed
+}
+
+pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> std::io::Result<LibraryScan> {
+    let mut scan = LibraryScan::default();
+    // 1. 根目录无法遍历时中断，错误不能被发布为有效的空书库。
+    let mut flat_cbz_items = Vec::new();
+    for entry in std::fs::read_dir(download_dir)? {
+        let path = entry?.path();
+        if !path.is_cbz() {
+            continue;
+        }
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                flat_cbz_items.push((
+                    ScanFileOrder {
+                        modified: Reverse(modified),
+                        path,
+                    },
+                    true,
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => scan.record_file_error(&path, &error.into()),
         }
     }
 
     // 2. 遍历历史子目录中的 元数据.json
     let mut metadata_items = Vec::new();
     for entry in crate::comic_scanner::walk_comic_metadata_files(download_dir) {
-        let path = entry.path();
-        let modify_time = path
-            .metadata()
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        metadata_items.push((path.to_path_buf(), modify_time, false));
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                scan.record_skip(format!("无法遍历漫画目录：{error:#}"), true);
+                continue;
+            }
+        };
+        metadata_items.push((ScanFileOrder::new(entry.into_path()), false));
     }
 
     let mut all_items = flat_cbz_items;
     all_items.extend(metadata_items);
     // 按照文件修改时间排序，最新的排在最前面
-    all_items.sort_by(|(_, a, _), (_, b, _)| b.cmp(a));
+    all_items.sort_by(|(a, _), (b, _)| a.cmp(b));
 
     let mut downloaded_comics = Vec::new();
-    let mut skipped = Vec::new();
-    for (path, _, is_cbz) in all_items {
+    for (order, is_cbz) in all_items {
+        let path = &order.path;
         let res = if is_cbz {
-            Comic::from_cbz(&path).context(format!("从CBZ`{}`转为Comic失败", path.display()))
+            Comic::from_cbz(path).context(format!("从CBZ`{}`转为Comic失败", path.display()))
         } else {
-            Comic::from_metadata(&path)
-                .context(format!("从元数据`{}`转为Comic失败", path.display()))
+            Comic::from_metadata(path).context(format!("从元数据`{}`转为Comic失败", path.display()))
         };
         match res {
-            Ok(comic) => downloaded_comics.push(comic),
-            Err(err) => {
-                let err_title = "获取已下载漫画的过程中遇到错误，已跳过";
-                let string_chain = err.to_string_chain();
-                tracing::error!(err_title, message = string_chain);
-                skipped.push(format!(
-                    "{}：{string_chain}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
+            Ok(comic) => {
+                scan.file_order.entry(comic.id).or_insert(order);
+                downloaded_comics.push(comic);
             }
+            Err(error) => scan.record_file_error(path, &error),
         }
     }
 
@@ -205,10 +472,8 @@ pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> LibraryScan {
         unique_comics.push(base_comic);
     }
 
-    LibraryScan {
-        comics: unique_comics,
-        skipped,
-    }
+    scan.comics = unique_comics;
+    Ok(scan)
 }
 
 /// 书库诊断：没有报错时返回 `None`，有需要用户处理的异常时返回可展示的中文说明。
@@ -230,31 +495,70 @@ pub struct LibraryDiagnosis {
 /// 这两种情况此前都只呈现为「暂无漫画」，用户无从判断。
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn diagnose_library(app: AppHandle) -> Option<LibraryDiagnosis> {
-    tauri::async_runtime::spawn_blocking(move || diagnose_library_blocking(&app))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(error = %error, "诊断书库任务失败");
-            None
-        })
+pub async fn diagnose_library(app: AppHandle) -> CommandResult<Option<LibraryDiagnosis>> {
+    current_library_response(app, "诊断书库失败", |app, ticket| {
+        let summary = app
+            .state::<DownloadedLibraryCache>()
+            .scan_summary(&ticket.root);
+        let (comic_count, skipped, incomplete) = match summary {
+            Some(summary) => {
+                // 有缓存时仍探测根目录读取权限，成功后继续使用摘要。
+                if let Err(error) = std::fs::read_dir(&ticket.root)
+                    .and_then(|mut entries| entries.next().transpose())
+                {
+                    return Ok(Some(Some(root_read_diagnosis(&ticket.root, &error))));
+                }
+                summary
+            }
+            None => match scan_and_publish(app, ticket, false) {
+                Ok(Some(scan)) => (scan.comics.len(), scan.skipped, scan.io_gap.is_some()),
+                Ok(None) => return Ok(None),
+                Err(error) => return Ok(Some(Some(root_read_diagnosis(&ticket.root, &error)))),
+            },
+        };
+        Ok(Some(diagnosis_for_scan(
+            &ticket.root,
+            comic_count,
+            skipped,
+            incomplete,
+        )))
+    })
+    .await
 }
 
-fn diagnose_library_blocking(app: &AppHandle) -> Option<LibraryDiagnosis> {
-    let download_dir = app.get_config().read().download_dir.clone();
-    // 刚刷新过书库时直接复用那次扫描的摘要：诊断紧跟在刷新之后调用，
-    // 再扫一遍整库会让空书库页也要等一次全量 walkdir。
-    let (comic_count, all_skipped) = match app
-        .try_state::<DownloadedLibraryCache>()
-        .and_then(|cache| cache.scan_summary(&download_dir))
-    {
-        Some(summary) => summary,
-        None => {
-            let scan = downloaded_library(app, false);
-            (scan.comics.len(), scan.skipped)
+fn root_read_diagnosis(root: &Path, error: &std::io::Error) -> LibraryDiagnosis {
+    LibraryDiagnosis {
+        kind: if error.kind() == std::io::ErrorKind::NotFound {
+            "Missing"
+        } else {
+            "Unreadable"
         }
-    };
+        .into(),
+        message: format!(
+            "无法读取书库目录 `{}`：{error}。请检查存储权限，或在设置中重新选择书库位置。",
+            root.display()
+        ),
+        skipped: Vec::new(),
+    }
+}
+
+fn diagnosis_for_scan(
+    download_dir: &Path,
+    comic_count: usize,
+    all_skipped: Vec<String>,
+    incomplete: bool,
+) -> Option<LibraryDiagnosis> {
     let skipped_count = all_skipped.len();
     let skipped: Vec<String> = all_skipped.into_iter().take(5).collect();
+    if incomplete {
+        return Some(LibraryDiagnosis {
+            kind: "Partial".into(),
+            message: format!(
+                "书库扫描未完整。已识别 {comic_count} 本漫画，有 {skipped_count} 项需要检查。"
+            ),
+            skipped,
+        });
+    }
     if comic_count > 0 {
         // 有内容时只有"部分文件被跳过"值得提示
         if skipped.is_empty() {
@@ -268,33 +572,22 @@ fn diagnose_library_blocking(app: &AppHandle) -> Option<LibraryDiagnosis> {
             skipped,
         });
     }
-    match std::fs::read_dir(&download_dir) {
-        Ok(_) => Some(LibraryDiagnosis {
-            kind: "Empty".into(),
-            message: format!(
-                "书库目录 `{}` 中没有可识别的漫画。若文件管理器里能在别处看到 .cbz，说明应用的书库位置与实际保存位置不一致，可在设置中更改书库位置。",
-                download_dir.display()
-            ),
-            skipped,
-        }),
-        Err(error) => Some(LibraryDiagnosis {
-            kind: if download_dir.exists() {
-                "Unreadable".into()
-            } else {
-                "Missing".into()
-            },
-            message: format!(
-                "无法读取书库目录 `{}`：{error}。请检查存储权限，或在设置中重新选择书库位置。",
-                download_dir.display()
-            ),
-            skipped,
-        }),
-    }
+    Some(LibraryDiagnosis {
+        kind: "Empty".into(),
+        message: format!(
+            "书库目录 `{}` 中没有可识别的漫画。若文件管理器里能在别处看到 .cbz，可以在设置中更改书库位置。",
+            download_dir.display()
+        ),
+        skipped,
+    })
 }
 
 #[cfg(test)]
 mod end_to_end_scan_tests {
-    use super::scan_downloaded_comics;
+    use super::{
+        diagnosis_for_scan, library_storage_error, root_read_diagnosis, scan_downloaded_comics,
+        LibraryScan,
+    };
     use crate::types::{ChapterInfo, Comic};
     use std::io::Write;
     use std::path::Path;
@@ -362,7 +655,7 @@ mod end_to_end_scan_tests {
         write_downloaded_chapter(&path, &comic, &chapter);
         assert!(path.is_file(), "打包产物应当存在于书库根目录");
 
-        let scanned = scan_downloaded_comics(&root).comics;
+        let scanned = scan_downloaded_comics(&root).unwrap().comics;
         assert_eq!(scanned.len(), 1, "刚下载的本子必须出现在书库扫描结果里");
         assert_eq!(scanned[0].id, 123);
         assert_eq!(scanned[0].is_downloaded, Some(true));
@@ -375,17 +668,100 @@ mod end_to_end_scan_tests {
     }
 
     #[test]
+    fn inaccessible_roots_are_errors_and_preserve_a_distinct_diagnosis() {
+        let root = std::env::temp_dir().join(format!("jm-scan-root-{}", uuid::Uuid::new_v4()));
+        let error = scan_downloaded_comics(&root).unwrap_err();
+        assert_eq!(root_read_diagnosis(&root, &error).kind, "Missing");
+
+        std::fs::write(&root, b"a file cannot be scanned as a directory").unwrap();
+        let error = scan_downloaded_comics(&root).unwrap_err();
+        assert_eq!(root_read_diagnosis(&root, &error).kind, "Unreadable");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(root_read_diagnosis(&root, &denied).kind, "Unreadable");
+        assert_eq!(
+            library_storage_error(&root, denied).kind,
+            crate::errors::CommandErrorKind::Storage
+        );
+
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let empty = scan_downloaded_comics(&root).unwrap();
+        assert_eq!(
+            serde_json::to_value(&empty.comics).unwrap(),
+            serde_json::json!([])
+        );
+        assert_eq!(
+            diagnosis_for_scan(&root, empty.comics.len(), empty.skipped, false)
+                .unwrap()
+                .kind,
+            "Empty"
+        );
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
     fn unreadable_archives_are_reported_instead_of_silently_hidden() {
         // 书库里只有一个坏文件时，旧实现只打一行日志，界面永远是「暂无漫画」。
         let root = std::env::temp_dir().join(format!("jm-scan-bad-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("损坏的本子.cbz"), b"not a zip").unwrap();
 
-        let scan = scan_downloaded_comics(&root);
+        let scan = scan_downloaded_comics(&root).unwrap();
         assert!(scan.comics.is_empty());
         assert_eq!(scan.skipped.len(), 1, "扫描失败的文件必须带原因返回");
         assert!(scan.skipped[0].contains("损坏的本子.cbz"));
+        assert!(scan.io_gap.is_none(), "CBZ 格式错误没有遮住未读存储");
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_scan_without_readable_comics_is_not_diagnosed_as_empty() {
+        let diagnosis = diagnosis_for_scan(
+            Path::new("library"),
+            0,
+            vec!["unreadable child".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(diagnosis.kind, "Partial");
+        assert_eq!(diagnosis.skipped, ["unreadable child"]);
+    }
+
+    #[test]
+    fn list_returns_an_error_for_an_unverified_empty_scan_and_exposes_verified_partial_items() {
+        let missing = || LibraryScan {
+            comics: Vec::new(),
+            skipped: vec!["unreadable child".into()],
+            io_gap: Some("unreadable child".into()),
+            ..LibraryScan::default()
+        };
+        let error = missing()
+            .into_downloaded_snapshot("library".into(), 0)
+            .unwrap_err();
+        assert_eq!(error.kind, crate::errors::CommandErrorKind::Storage);
+        assert!(error.err_message.contains("重试"));
+
+        let mut partial = missing();
+        partial.comics.push(Comic {
+            id: 7,
+            ..Comic::default()
+        });
+        assert!(partial.require_archive_completeness().is_err());
+        let partial = partial
+            .into_downloaded_snapshot("library".into(), 0)
+            .unwrap();
+        assert_eq!(partial.comics[0].id, 7);
+        assert!(!partial.complete);
+        assert_eq!(partial.root, Path::new("library"));
+
+        let empty = LibraryScan {
+            io_gap: None,
+            ..missing()
+        }
+        .into_downloaded_snapshot("library".into(), 0)
+        .unwrap();
+        assert!(empty.comics.is_empty());
+        assert!(empty.complete);
     }
 }

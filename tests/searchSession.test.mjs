@@ -7,6 +7,7 @@ function comic(id, options = {}) {
     updateAt = id,
     name = '山间旅行',
     isFavorite = false,
+    category = { id: null, title: null },
     categorySub = { id: null, title: null },
   } = options
   return {
@@ -14,7 +15,7 @@ function comic(id, options = {}) {
     author: '小林',
     name,
     image: '',
-    category: { id: null, title: null },
+    category,
     categorySub,
     liked: false,
     isFavorite,
@@ -42,7 +43,7 @@ function singleVariantFetcher(pages, calls) {
   return async (request) => {
     calls.push(request)
     return {
-      original: pages[request.originalPage - 1] ?? resultPage([], false),
+      original: (await pages[request.originalPage - 1]) ?? resultPage([], false),
       converted: null,
       convertedKeyword: null,
       warnings: [],
@@ -261,6 +262,61 @@ test('filter change reuses already loaded results without refetching', async () 
 
   assert.equal(calls.length, callsBefore)
   assert.equal(session.visibleCount, 80)
+})
+
+test('tag options include buffered samples and intersect the language filter across variants', async () => {
+  const calls = []
+  const [fullColor, adventure] = [
+    comic(1, { name: '【汉化】【全彩】山间旅行', category: { title: '冒险' } }),
+    comic(2, { name: '【日文】夏の思い出', category: { title: '冒险' }, categorySub: { title: '奇幻' } }),
+  ]
+  const session = new SearchSession({
+    keyword: '漫画',
+    sort: 'View',
+    fetcher: async (request) => {
+      calls.push(request)
+      return {
+        original: resultPage([fullColor], false),
+        converted: resultPage([{ ...fullColor, category: { title: '重复副本' } }, adventure], false),
+        convertedKeyword: '漫畫',
+        warnings: [],
+      }
+    },
+  })
+  await session.ensureVisible(1)
+  assert.deepEqual(session.contentTags.map(({ label }) => label), ['全彩', '冒险', '奇幻'])
+  session.setFilter('ja', 'category:冒险')
+  await session.ensureVisible(80)
+  assert.deepEqual(ids(session.pageItems(1)), [2])
+  session.setFilter('ja', 'fullColor')
+  assert.equal(session.visibleCount, 0)
+  session.setFilter('all', 'fullColor')
+  assert.deepEqual(ids(session.pageItems(1)), [1])
+  session.setFilter('all')
+  assert.deepEqual(ids(session.pageItems(1)), [1, 2])
+  assert.equal(calls.length, 1)
+})
+
+test('clearing filters while a page is in flight reuses cache and leaves the variant cursor intact', async () => {
+  const secondPage = Promise.withResolvers()
+  const calls = []
+  const pages = [resultPage(range(1, 80), true, 81), secondPage.promise]
+  const session = new SearchSession({ keyword: '漫画', sort: 'View', fetcher: singleVariantFetcher(pages, calls) })
+  await session.ensureVisible(80)
+  session.setFilter('ja', 'fullColor')
+  let current = true
+  const filtering = session.ensureVisible(80, () => current)
+  current = false
+  session.setFilter('all')
+  await session.ensureVisible(80)
+  assert.equal(session.visibleCount, 80)
+  const nextPage = session.ensureVisible(160)
+  assert.deepEqual(calls.map(({ originalPage }) => originalPage), [1, 2])
+  secondPage.resolve(resultPage([comic(81, { name: '[全彩][日文] 夏の思い出' })], false, 81))
+  await Promise.all([filtering, nextPage])
+  assert.deepEqual(ids(session.pageItems(2)), [81])
+  assert.equal(session.exactTotal, 81)
+  assert.deepEqual(calls.map(({ originalPage }) => originalPage), [1, 2])
 })
 
 test('filter stops at the scan budget without pretending the search ended', async () => {

@@ -19,7 +19,7 @@ const message = useMessage()
 
 const state = ref<DailyCheckInState>()
 const loading = ref(false)
-const signing = ref(false)
+const signingKey = ref('')
 const errorMessage = ref('')
 
 const uid = computed(() => store.userProfile?.uid)
@@ -28,6 +28,7 @@ const uid = computed(() => store.userProfile?.uid)
  * （新对象、同 uid），若监听整个 profile 就会白白重拉一次、把刚拿到的日历清空。
  */
 const sessionKey = computed(() => (uid.value === undefined ? '' : `${uid.value}\u0000${store.sessionEpoch}`))
+const signing = computed(() => sessionKey.value !== '' && signingKey.value === sessionKey.value)
 const signedToday = computed(() => isSignedToday(state.value))
 const progressText = computed(() => monthlyCheckInText(state.value))
 /** 接口的「周」分组不一定整周，铺进网格前按真实星期重新对齐 */
@@ -50,6 +51,7 @@ watch(
     requestGeneration += 1
     state.value = undefined
     errorMessage.value = ''
+    loading.value = false
     if (key === '') return
     await load()
   },
@@ -67,12 +69,14 @@ onActivated(() => {
 })
 
 async function load() {
-  if (uid.value === undefined) return
+  const key = sessionKey.value
+  if (key === '') return
   const generation = ++requestGeneration
+  const isCurrent = () => generation === requestGeneration && key === sessionKey.value
   loading.value = true
   try {
     const result = await commands.getDailyCheckIn()
-    if (generation !== requestGeneration) return
+    if (!isCurrent()) return
     if (result.status === 'error') {
       console.error(result.error)
       errorMessage.value = formatCommandError(result.error)
@@ -81,21 +85,20 @@ async function load() {
     state.value = result.data
     errorMessage.value = ''
   } catch (error) {
-    if (generation !== requestGeneration) return
+    if (!isCurrent()) return
     console.error(error)
     errorMessage.value = `获取签到状态失败：${getErrorMessage(error)}`
   } finally {
-    if (generation === requestGeneration) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
 async function signIn() {
-  if (signing.value || signedToday.value) return
-  requestGeneration += 1
-  loading.value = false
-  const epoch = store.sessionEpoch
   const key = sessionKey.value
-  signing.value = true
+  if (key === '' || loading.value || !state.value || signing.value || signedToday.value) return
+  requestGeneration += 1
+  const epoch = store.sessionEpoch
+  signingKey.value = key
   try {
     const result = await commands.dailyCheckIn(epoch)
     // 签到期间换了账号：结果属于上一个账号，连同面板一起丢弃
@@ -104,7 +107,8 @@ async function signIn() {
       console.error(result.error)
       message.error(formatCommandError(result.error))
       // 签到可能已提交但回查失败，刷新一次让界面与服务端对齐
-      void load()
+      state.value = undefined
+      await load()
       return
     }
     // 后端已按「已签天数是否增加」判定结果，服务端文案只是提示
@@ -112,10 +116,13 @@ async function signIn() {
     if (result.data.justSigned) message.success(result.data.message || '签到成功')
     else message.info(result.data.message || '今日已签到')
   } catch (error) {
+    if (key !== sessionKey.value) return
     console.error(error)
-    message.error(`签到失败：${getErrorMessage(error)}`)
+    message.error(`签到结果待确认：${getErrorMessage(error)}`)
+    state.value = undefined
+    await load()
   } finally {
-    signing.value = false
+    if (signingKey.value === key) signingKey.value = ''
   }
 }
 
@@ -202,7 +209,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         size="small"
         class="check-in-btn"
         :loading="signing"
-        :disabled="signing || signedToday"
+        :disabled="loading || signing || signedToday"
         @click="signIn">
         {{ signedToday ? '今日已签到' : '立即签到' }}
       </n-button>

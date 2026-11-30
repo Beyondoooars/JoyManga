@@ -35,7 +35,7 @@
     "@tauri-apps/plugin-opener": "^2.7.2",
     "naive-ui": "^2.45.3",
     "pinia": "^4.1.0",
-    "vue": "^3.5.44"
+    "vue": "3.5.46"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -54,7 +54,11 @@
     "vue-tsc": "^3.3.14"
   },
   "packageManager": "pnpm@11.16.0",
-  "engines": {
-    "node": ">=26.13.0"
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "26.13.1",
+      "onFail": "error"
+    }
   }
 }

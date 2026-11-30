@@ -42,7 +42,12 @@ val propVersionCode = tauriProperties.getProperty("tauri.android.versionCode")?.
 val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull()
     ?: maxOf(propVersionCode, defaultVersionCode)
 
+val androidToolchain = Properties().apply {
+    rootProject.file("../../../scripts/android-toolchain.properties").inputStream().use { load(it) }
+}
+
 android {
+    ndkVersion = androidToolchain.getProperty("NDK_VERSION")
     // Tauri 2.12 依赖的 androidx.core 1.16 要求 compileSdk 35。
     compileSdk = 35
     namespace = "com.joymanga.app"
@@ -51,7 +56,7 @@ android {
         // 便于本地调试抓包。用 manifestPlaceholders 让 manifest 里的取值随构建类型变化。
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.joymanga.app"
-        minSdk = 24
+        minSdk = androidToolchain.getProperty("MIN_SDK").toInt()
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName

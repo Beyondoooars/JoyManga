@@ -39,12 +39,10 @@ use specta::Type;
 
 pub(super) fn resolve_download_status(
     id: i64,
-    id_to_dir_map: &std::collections::HashMap<i64, std::path::PathBuf>,
-) -> (bool, std::path::PathBuf) {
-    match id_to_dir_map.get(&id) {
-        Some(dir) => (true, dir.clone()),
-        None => (false, std::path::PathBuf::new()),
-    }
+    id_to_dir_map: Option<&std::collections::HashMap<i64, std::path::PathBuf>>,
+) -> (Option<bool>, Option<std::path::PathBuf>) {
+    let dir = id_to_dir_map.and_then(|map| map.get(&id));
+    (id_to_dir_map.map(|_| dir.is_some()), dir.cloned())
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

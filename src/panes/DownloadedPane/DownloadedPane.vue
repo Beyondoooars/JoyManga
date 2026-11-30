@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type Comic, type LibraryDiagnosis, commands } from '../../bindings.ts'
+import type { Comic } from '../../bindings.ts'
 import { computed, h, onActivated, onDeactivated, onMounted, onScopeDispose, ref, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
@@ -7,6 +7,7 @@ import { NCheckbox, useDialog, useMessage } from 'naive-ui'
 import {
   PhArchive,
   PhArrowClockwise,
+  PhFolderOpen,
   PhFunnel,
   PhImage,
   PhPlus,
@@ -136,10 +137,15 @@ watch(
 
 async function importComics(directory = false) {
   if (importing.value) return
+  const expectedRoot = store.authoritativeConfig?.downloadDir
+  if (!expectedRoot) {
+    message.error('书库目录尚未就绪')
+    return
+  }
   importing.value = true
   // Android 通过 SAF 选择文件/目录；应用只面向 Android，不再有桌面分支。
   try {
-    await withAndroidSelection(directory ? 'directory' : 'cbz', executeImport)
+    await withAndroidSelection(directory ? 'directory' : 'cbz', (paths) => executeImport(paths, expectedRoot))
   } catch (error) {
     message.error(`选择文件失败：${getErrorMessage(error)}`)
   } finally {
@@ -147,13 +153,11 @@ async function importComics(directory = false) {
   }
 }
 
-async function executeImport(paths: string[]) {
+async function executeImport(paths: string[], expectedRoot: string) {
   if (!paths || paths.length === 0) return
   importing.value = true
   try {
-    const report = await libraryApi.importComics(paths)
-    store.invalidateDownloadedLibrary()
-    requestLibraryRefresh({ force: true })
+    const report = await libraryApi.importComics(paths, expectedRoot)
     if (report.imported > 0) message.success(`导入 ${report.imported} 本，跳过 ${report.skipped} 项`)
     else if (report.errors.length === 0) message.info(report.skipped > 0 ? '所选漫画已在书库中' : '没有可导入的漫画')
     if (report.errors.length) {
@@ -172,8 +176,13 @@ async function executeImport(paths: string[]) {
 
 // 书库为空或被跳过了文件时，后端能给出具体原因（目录不存在/不可读/文件损坏）。
 // 只显示「暂无漫画」时用户无从判断是没下载好、位置不对还是权限丢了。
-const diagnosis = ref<LibraryDiagnosis | null>(null)
+const diagnosis = computed(() => store.libraryDiagnosis)
 const dismissedDiagnosis = ref('')
+const libraryProblem = computed(() => {
+  const value = diagnosis.value
+  if (store.libraryRefreshError && (value?.kind === 'Missing' || value?.kind === 'Unreadable')) return value.message
+  return store.libraryRefreshError || store.libraryDiagnosisError
+})
 
 function libraryVisible() {
   return libraryActive && store.currentTabName === 'downloaded' && store.downloadedSubTab === 'library'
@@ -184,15 +193,6 @@ const partialWarning = computed(() => {
   if (value?.kind !== 'Partial' || value.message === dismissedDiagnosis.value) return null
   return value
 })
-
-async function updateDiagnosis() {
-  try {
-    diagnosis.value = await commands.diagnoseLibrary()
-  } catch (error) {
-    console.error('书库诊断失败', error)
-    diagnosis.value = null
-  }
-}
 
 let libraryActive = false
 let refreshInFlight = false
@@ -210,11 +210,14 @@ async function performLibraryRefresh(manual = false) {
   let succeeded = false
   try {
     const refreshed = await store.refreshDownloadedComics()
-    if (refreshed) await updateDiagnosis()
+    if (refreshed) await store.refreshLibraryDiagnosis()
     succeeded = refreshed
   } catch (error) {
     if (manual) message.error(`刷新书库失败：${getErrorMessage(error)}`)
     else console.error('自动刷新书库失败', error)
+    if (typeof error === 'object' && error !== null && 'kind' in error && error.kind === 'Storage') {
+      await store.refreshLibraryDiagnosis()
+    }
   } finally {
     refreshInFlight = false
     loading.value = false
@@ -228,6 +231,11 @@ async function performLibraryRefresh(manual = false) {
 
 function refreshLibrary() {
   requestLibraryRefresh({ force: true })
+}
+
+function retryLibraryProblem() {
+  if (store.libraryRefreshError) refreshLibrary()
+  else void store.refreshLibraryDiagnosis()
 }
 
 /** 页面所有扫描入口共用同一个可见性、防抖与在途补扫边界。 */
@@ -245,6 +253,7 @@ function requestLibraryRefresh({ force = false }: { force?: boolean } = {}) {
     if (!libraryVisible()) return
     const manual = forceQueued
     forceQueued = false
+    if (!manual && store.downloadedComicsLoaded && !store.downloadedComicsStale) return
     void performLibraryRefresh(manual)
   }, manualDelay(force))
 }
@@ -280,7 +289,6 @@ watch(
   () => [
     store.currentTabName,
     store.downloadedSubTab,
-    store.downloadedComicsStale,
     store.downloadedLibraryEpoch,
   ] as const,
   () => requestLibraryRefresh(),
@@ -316,6 +324,14 @@ function deleteDownloadedComics() {
 
 // 单本（卡片菜单）与批量删除共用同一个确认框；删除文件默认关闭，勾选后才连本地文件一起删。
 function confirmDeleteComics(selected: Comic[]) {
+  const expectedRoot = store.authoritativeConfig?.downloadDir
+  if (!expectedRoot) {
+    message.warning('书库目录尚未就绪，请稍后重试')
+    return
+  }
+  const expectedEpoch = store.downloadedLibraryResetEpoch
+  const isSameLibrary = () => store.authoritativeConfig?.downloadDir === expectedRoot
+    && store.downloadedLibraryResetEpoch === expectedEpoch
   // 正在整理 CBZ 的漫画后端会拒绝删除：先提示并跳过，只处理其余项。
   const archiving = selected.filter((comic) => store.isArchiving(comic.id))
   const comics = selected.filter((comic) => !store.isArchiving(comic.id))
@@ -353,10 +369,13 @@ function confirmDeleteComics(selected: Comic[]) {
       const failures: string[] = []
       for (const comic of comics) {
         try {
-          await libraryApi.removeComic(comic.id, deleteFiles.value)
-          store.markComicRemoved(comic.id, { deletedFiles: deleteFiles.value })
-          if (store.activeReaderTarget?.comicId === comic.id) store.closeReader()
-          store.forgetComicReadingState(comic.id)
+          if (!isSameLibrary()) throw new Error('书库目录已切换，请重新选择要删除的漫画')
+          await libraryApi.removeComic(comic.id, deleteFiles.value, expectedRoot)
+          if (isSameLibrary()) {
+            store.markComicRemoved(comic.id, { deletedFiles: deleteFiles.value })
+            if (store.activeReaderTarget?.comicId === comic.id) store.closeReader()
+            store.forgetComicReadingState(comic.id)
+          }
         } catch (error) {
           // 失败原因写入控制台日志，便于真机排查具体卡在哪一步
           console.error('删除漫画失败', comic.id, error)
@@ -364,9 +383,11 @@ function confirmDeleteComics(selected: Comic[]) {
           failedCount += 1
         }
       }
-      checkedIds.value.clear()
-      store.invalidateDownloadedLibrary()
-      requestLibraryRefresh({ force: true })
+      if (isSameLibrary()) {
+        checkedIds.value.clear()
+        store.invalidateDownloadedLibrary()
+        requestLibraryRefresh({ force: true })
+      }
       if (failedCount > 0) {
         message.warning(`${failedCount} 本未能删除：${failures.slice(0, 2).join('；')}${failures.length > 2 ? '…' : ''}`)
       } else {
@@ -444,6 +465,12 @@ const pendingCount = computed(() => {
         <span class="live-more">查看 ›</span>
       </button>
 
+      <div v-if="libraryProblem && currentPageComics.length > 0" class="inline-warning" role="status">
+        <PhWarningCircle :size="17" weight="fill" aria-hidden="true" />
+        <div>{{ libraryProblem }}</div>
+        <button type="button" class="jm-btn" :disabled="loading" @click="retryLibraryProblem">重试</button>
+      </div>
+
       <div v-if="partialWarning" class="inline-warning" role="status">
         <PhWarningCircle :size="17" weight="fill" aria-hidden="true" />
         <div>
@@ -482,6 +509,15 @@ const pendingCount = computed(() => {
         </button>
         <button type="button" class="jm-icon-btn add-btn" aria-label="导入漫画" title="导入漫画" :disabled="importing" @click="importComics(false)">
           <PhPlus :size="19" weight="bold" />
+        </button>
+        <button
+          type="button"
+          class="jm-icon-btn add-btn"
+          aria-label="导入文件夹"
+          title="导入文件夹"
+          :disabled="importing"
+          @click="importComics(true)">
+          <PhFolderOpen :size="19" weight="bold" aria-hidden="true" />
         </button>
       </div>
 
@@ -548,10 +584,12 @@ const pendingCount = computed(() => {
           <div class="jm-empty-icon is-muted">
             <PhArchive :size="28" weight="duotone" />
           </div>
-          <strong v-if="searchQuery.trim()">没有匹配「{{ searchQuery.trim() }}」的漫画</strong>
+          <strong v-if="store.libraryRefreshError && !store.downloadedComicsLoaded">暂时无法读取书库</strong>
+          <strong v-else-if="searchQuery.trim()">没有匹配「{{ searchQuery.trim() }}」的漫画</strong>
           <strong v-else-if="libraryFilter !== 'all'">这个筛选下还没有漫画</strong>
           <strong v-else>书库还是空的</strong>
-          <p v-if="searchQuery.trim()">试试更短的关键词，或清空搜索框。</p>
+          <p v-if="libraryProblem">{{ libraryProblem }}</p>
+          <p v-else-if="searchQuery.trim()">试试更短的关键词，或清空搜索框。</p>
           <template v-else-if="diagnosis">
             <p>{{ diagnosis.message }}</p>
             <ul v-if="diagnosis.skipped.length" class="diagnosis-list">
@@ -560,7 +598,14 @@ const pendingCount = computed(() => {
           </template>
           <p v-else>从「发现」下载漫画，或导入本地的 CBZ 文件。</p>
           <div class="jm-empty-actions">
-            <template v-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
+            <template v-if="libraryProblem">
+              <button v-if="store.libraryRefreshError && isAndroid && !hasAllFilesAccess()" type="button" class="jm-btn is-primary" @click="grantStorageAndRetry">
+                授予存储权限
+              </button>
+              <button type="button" class="jm-btn" :disabled="loading" @click="retryLibraryProblem">重试</button>
+              <button v-if="store.libraryRefreshError" type="button" class="jm-btn" @click="openStorageSettings">更改位置</button>
+            </template>
+            <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
               <button v-if="isAndroid && !hasAllFilesAccess()" type="button" class="jm-btn is-primary" @click="grantStorageAndRetry">
                 授予存储权限
               </button>
@@ -583,6 +628,7 @@ const pendingCount = computed(() => {
             v-for="comic in currentPageComics"
             :key="comic.id"
             :comic="comic"
+            :library-root="store.downloadedLibraryRoot"
             :checked="checkedIds.has(comic.id)"
             :selection-mode="selectionMode"
             @toggle-check="toggleCheck"

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,12 +66,25 @@ pub enum DownloadTaskState {
     Failed,
 }
 
-fn cleanup_temp_download_dir(chapter: &ChapterInfo) {
-    let Ok(temp_dir) = chapter.get_temp_download_dir() else {
+fn cleanup_temp_download_dir(chapter: &ChapterInfo, root: &Path) {
+    let Ok(path) = chapter.get_temp_download_dir() else {
         return;
     };
-    if temp_dir.is_dir() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
+    let Ok(root) = root.canonicalize() else {
+        return;
+    };
+    let Ok(metadata) = path.symlink_metadata() else {
+        return;
+    };
+    if !metadata.is_dir()
+        || !path
+            .canonicalize()
+            .is_ok_and(|path| path != root && path.starts_with(&root))
+    {
+        return;
+    }
+    if let Err(error) = std::fs::remove_dir_all(&path) {
+        tracing::warn!(path = %path.display(), error = %error, "清理已取消下载的临时目录失败");
     }
 }
 
@@ -131,11 +145,12 @@ impl DownloadManager {
         })
     }
 
-    pub fn has_incomplete_tasks_for_comic(&self, comic_id: i64) -> bool {
-        self.snapshots().into_iter().any(|snapshot| {
-            snapshot.comic.id == comic_id
+    pub(crate) fn has_incomplete_tasks_for_comic(&self, comic_id: i64, root: &Path) -> bool {
+        self.queue.entries().into_iter().any(|entry| {
+            entry.snapshot.comic.id == comic_id
+                && entry.settings.ensure_current_root(root).is_ok()
                 && matches!(
-                    snapshot.state,
+                    entry.snapshot.state,
                     DownloadTaskState::Pending
                         | DownloadTaskState::Downloading
                         | DownloadTaskState::Paused
@@ -171,61 +186,59 @@ impl DownloadManager {
     }
 
     pub(crate) fn restore_pending_for_comic(&self, comic_id: i64) -> anyhow::Result<()> {
-        let entries: Vec<_> = self
-            .queue
-            .entries()
-            .into_iter()
-            .filter(|entry| {
-                entry.snapshot.comic.id == comic_id && entry.snapshot.stage != TaskStage::Done
-            })
-            .collect();
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let only_wifi = self.app.get_config().read().download_only_wifi;
         crate::network_state::with_download_state(|| {
-            self.restore_pending_locked(entries, only_wifi, false)
+            self.restore_pending_locked(Some(comic_id), false)
         })
     }
 
     fn restore_pending_with_recovery(&self, allow_recovery: bool) -> anyhow::Result<()> {
-        let entries = self.queue.entries();
-        let only_wifi = self.app.get_config().read().download_only_wifi;
         crate::network_state::with_download_state(|| {
-            self.restore_pending_locked(entries, only_wifi, allow_recovery)
+            self.restore_pending_locked(None, allow_recovery)
         })
     }
 
     fn restore_pending_locked(
         &self,
-        entries: Vec<StoredDownload>,
-        only_wifi: bool,
+        only_comic: Option<i64>,
         allow_recovery: bool,
     ) -> anyhow::Result<()> {
         use std::collections::HashSet;
+        // 队列快照必须在任务锁内读取，避免恢复已经取消或被状态事务替换的任务。
         let mut tasks = self.download_tasks.write();
+        let entries = self.queue.entries();
         let (settings, pause_for_metered) = {
             let state = self.app.get_config();
             let config = state.read();
             (
                 DownloadSettings::from(&*config),
-                crate::network_state::should_pause_restored_download(only_wifi),
+                crate::network_state::should_pause_restored_download(config.download_only_wifi),
             )
+        };
+        let recoverable_archives = if only_comic.is_none() {
+            self.app
+                .state::<crate::archive_intents::ArchiveIntentStore>()
+                .recoverable_ids(
+                    &settings.download_dir,
+                    entries.iter().filter_map(|entry| {
+                        (entry.snapshot.stage == TaskStage::Done
+                            && entry.snapshot.state == DownloadTaskState::Completed
+                            && entry
+                                .settings
+                                .ensure_current_root(&settings.download_dir)
+                                .is_ok())
+                        .then_some(entry.snapshot.comic.id)
+                    }),
+                )
+        } else {
+            indexmap::IndexSet::new()
         };
         let mut pending = Vec::new();
         let mut failed = Vec::new();
-        let mut completed_comics = HashSet::new();
         let mut deferred_comics = HashSet::new();
         for entry in entries {
-            if entry.snapshot.stage == TaskStage::Done {
-                if self
-                    .app
-                    .state::<crate::archive_intents::ArchiveIntentStore>()
-                    .get(entry.snapshot.comic.id)
-                    .is_some()
-                {
-                    completed_comics.insert(entry.snapshot.comic.id);
-                }
+            if entry.snapshot.stage == TaskStage::Done
+                || only_comic.is_some_and(|id| id != entry.snapshot.comic.id)
+            {
                 continue;
             }
             if matches!(
@@ -334,12 +347,14 @@ impl DownloadManager {
         for task in &pending {
             tasks.insert(task.chapter_info.chapter_id, task.clone());
         }
-        for comic_id in completed_comics {
+        for comic_id in recoverable_archives {
             let state = self
                 .app
                 .state::<crate::archive_finalize::ArchiveFinalizeState>();
-            if state.begin_with_downloads_locked(&tasks, comic_id) {
-                crate::archive_finalize::spawn_registered_finalize(self.app.clone(), comic_id);
+            if let Some(run) =
+                state.begin_with_downloads_locked(&tasks, comic_id, &settings.download_dir)
+            {
+                crate::archive_finalize::spawn_registered_finalize(self.app.clone(), run);
             }
         }
         drop(tasks);
@@ -349,26 +364,21 @@ impl DownloadManager {
         Ok(())
     }
 
-    pub fn create_download_task_with_intent(
+    pub(crate) fn create_download_task_with_intent(
         &self,
         comic: Comic,
         chapter_id: i64,
-        cbz_mode: Option<crate::types::CbzMode>,
+        _cbz_mode: Option<crate::types::CbzMode>,
     ) -> anyhow::Result<()> {
         crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
-            self.create_download_task_permitted(comic, chapter_id, cbz_mode)
+            self.create_download_task_permitted(comic, chapter_id)
         })
     }
 
-    fn create_download_task_permitted(
-        &self,
-        comic: Comic,
-        chapter_id: i64,
-        cbz_mode: Option<crate::types::CbzMode>,
-    ) -> anyhow::Result<()> {
-        let result = self.create_download_tasks_locked(comic, &[chapter_id], cbz_mode, false)?;
+    fn create_download_task_permitted(&self, comic: Comic, chapter_id: i64) -> anyhow::Result<()> {
+        let result = self.create_download_tasks_locked(comic, &[chapter_id], None)?;
         if let Some((_, error)) = result.failed.first() {
             Err(anyhow!(error.clone()))
         } else if result.created == 0 {
@@ -382,18 +392,14 @@ impl DownloadManager {
         &self,
         comic: Comic,
         chapter_ids: &[i64],
-        cbz_mode: Option<crate::types::CbzMode>,
-        preserve_existing_intent: bool,
+        _cbz_mode: Option<crate::types::CbzMode>,
+        _preserve_existing_intent: bool,
+        session: Option<&crate::jm_client::SessionIdentity>,
     ) -> anyhow::Result<CreateDownloadTasksResult> {
         crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
-            self.create_download_tasks_locked(
-                comic,
-                chapter_ids,
-                cbz_mode,
-                preserve_existing_intent,
-            )
+            self.create_download_tasks_locked(comic, chapter_ids, session)
         })
     }
 
@@ -401,8 +407,7 @@ impl DownloadManager {
         &self,
         comic: Comic,
         chapter_ids: &[i64],
-        cbz_mode: Option<crate::types::CbzMode>,
-        preserve_existing_intent: bool,
+        session: Option<&crate::jm_client::SessionIdentity>,
     ) -> anyhow::Result<CreateDownloadTasksResult> {
         use DownloadTaskState::{Downloading, Paused, Pending};
         let mut result = CreateDownloadTasksResult::default();
@@ -438,6 +443,12 @@ impl DownloadManager {
                 settings: task.settings.clone(),
             })
             .collect();
+        // 下载任务锁先于会话锁。只在持久化提交期间阻止会话换代。
+        let session_client = session.map(|identity| (self.app.get_jm_client(), identity));
+        let session_guard = session_client
+            .as_ref()
+            .map(|(client, identity)| client.guard_current_session(identity, "下载收藏夹"))
+            .transpose()?;
         if let Err(error) = self.queue.insert_many(entries.clone(), true) {
             result.failed.extend(
                 pending
@@ -446,43 +457,31 @@ impl DownloadManager {
             );
             return Ok(result);
         }
-        let resolved_cbz_mode =
-            cbz_mode.unwrap_or_else(|| self.app.get_config().read().default_cbz_mode);
-        let intents = self
+        // 所有模式都已统一为整本合并，已有同根意图无需重复写盘。
+        if let Err(error) = self
             .app
-            .state::<crate::archive_intents::ArchiveIntentStore>();
-        let intent_result = if preserve_existing_intent || cbz_mode.is_none() {
-            intents.set_if_absent(comic.id, resolved_cbz_mode)
-        } else {
-            intents.set(comic.id, resolved_cbz_mode).map(|()| true)
-        };
-        let added_intent = match intent_result {
-            Ok(added) => added,
-            Err(error) => {
-                self.queue.remove_many(&entries).with_context(|| {
-                    format!("保存归档设置失败：{error:#}；撤销本批下载任务也失败")
-                })?;
-                result.failed.extend(pending.iter().map(|task| {
-                    (
-                        task.chapter_info.chapter_id,
-                        format!("保存归档设置失败：{error:#}"),
-                    )
-                }));
-                return Ok(result);
-            }
-        };
+            .state::<crate::archive_intents::ArchiveIntentStore>()
+            .set_auto(comic.id, &pending[0].settings.download_dir)
+        {
+            self.queue
+                .remove_many(&entries)
+                .with_context(|| format!("保存归档设置失败：{error:#}；撤销本批下载任务也失败"))?;
+            result.failed.extend(pending.iter().map(|task| {
+                (
+                    task.chapter_info.chapter_id,
+                    format!("保存归档设置失败：{error:#}"),
+                )
+            }));
+            return Ok(result);
+        }
         for task in &pending {
             result.created += 1;
             tasks.insert(task.chapter_info.chapter_id, task.clone());
         }
+        drop(session_guard);
         drop(tasks);
         for task in pending {
             tauri::async_runtime::spawn(task.process());
-        }
-        if added_intent && result.created == 0 {
-            self.app
-                .state::<crate::archive_intents::ArchiveIntentStore>()
-                .remove(comic.id);
         }
         Ok(result)
     }
@@ -496,13 +495,34 @@ impl DownloadManager {
             .set_limit(buffer_limit(config.img_concurrency));
     }
 
-    pub(crate) fn remove_finished_task(&self, chapter_id: i64, task_id: uuid::Uuid) {
+    pub(crate) fn finish_task(&self, task: &DownloadTask) {
         let mut tasks = self.download_tasks.write();
-        let should_remove = tasks
+        let chapter_id = task.chapter_info.chapter_id;
+        if !tasks
             .get(&chapter_id)
-            .is_some_and(|task| task.task_id == task_id);
-        if should_remove {
-            tasks.remove(&chapter_id);
+            .is_some_and(|current| current.task_id == task.task_id)
+        {
+            return;
+        }
+        let completed = *task.state_sender.borrow() == DownloadTaskState::Completed;
+        tasks.remove(&chapter_id);
+        let comic_id = task.comic.id;
+        let root = self.app.get_config().read().download_dir.clone();
+        let same_root = task.settings.ensure_current_root(&root).is_ok();
+        if same_root
+            && (completed
+                || self
+                    .app
+                    .state::<crate::archive_intents::ArchiveIntentStore>()
+                    .has_independent_work(comic_id, &root))
+        {
+            if let Some(run) = self
+                .app
+                .state::<crate::archive_finalize::ArchiveFinalizeState>()
+                .begin_with_downloads_locked(&tasks, comic_id, &root)
+            {
+                crate::archive_finalize::spawn_registered_finalize(self.app.clone(), run);
+            }
         }
     }
 
@@ -543,6 +563,8 @@ impl DownloadManager {
             let Some(task) = tasks.get(&chapter_id) else {
                 return Err(anyhow!("未找到章节ID为`{chapter_id}`的下载任务"));
             };
+            task.settings
+                .ensure_current_root(&self.app.get_config().read().download_dir)?;
             if let Some(state) = self
                 .app
                 .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
@@ -555,45 +577,73 @@ impl DownloadManager {
     }
 
     pub fn cancel_download_task(&self, chapter_id: i64) -> anyhow::Result<()> {
-        let task = self.download_tasks.read().get(&chapter_id).cloned();
-        if let Some(task) = task {
-            task.change_state(
-                DownloadTaskState::Cancelled,
-                &[
-                    DownloadTaskState::Pending,
-                    DownloadTaskState::Downloading,
-                    DownloadTaskState::Paused,
-                    DownloadTaskState::Failed,
-                ],
-            );
-            if *task.state_sender.borrow() == DownloadTaskState::Cancelled {
-                cleanup_temp_download_dir(&task.chapter_info);
-            }
-        } else {
-            let Some(mut snapshot) = self
-                .snapshots()
-                .into_iter()
-                .find(|snapshot| snapshot.chapter_info.chapter_id == chapter_id)
-            else {
-                // 任务可能在快照与取消之间完成并被清理；取消一个已结束的任务是幂等的。
-                return Ok(());
-            };
-            // 已完成/已取消的任务保持原状态：不能被“移除”改写成取消并从历史中消失。
-            if matches!(
-                snapshot.state,
-                DownloadTaskState::Completed | DownloadTaskState::Cancelled
-            ) {
-                return Ok(());
-            }
-            snapshot.state = DownloadTaskState::Cancelled;
-            if let Some(snapshot) = self.queue.update(snapshot) {
-                let _ = DownloadTaskEvent::Create(snapshot.clone()).emit(&self.app);
-                if !self.download_tasks.read().contains_key(&chapter_id) {
-                    cleanup_temp_download_dir(&snapshot.chapter_info);
-                }
-            }
+        // 占有任务映射直到取消栅栏和清理完成，避免新任务复用同一章节临时目录。
+        let tasks = self.download_tasks.write();
+        let current_root = self.app.get_config().read().download_dir.clone();
+        if let Some(task) = tasks.get(&chapter_id) {
+            Self::cancel_live_task(task, &current_root);
+        } else if let Some(entry) = self
+            .queue
+            .entries()
+            .into_iter()
+            .find(|entry| entry.snapshot.chapter_info.chapter_id == chapter_id)
+        {
+            self.cancel_stored_task(entry, &current_root);
         }
         Ok(())
+    }
+
+    pub(crate) fn cancel_downloads_for_removal(
+        &self,
+        removal: &crate::archive_finalize::RemovalFinalizeGuard<'_>,
+    ) {
+        let tasks = self.download_tasks.write();
+        for task in tasks
+            .values()
+            .filter(|task| removal.matches_download(task.comic.id, &task.settings))
+        {
+            Self::cancel_live_task(task, removal.root());
+        }
+        for entry in self.queue.entries().into_iter().filter(|entry| {
+            removal.matches_download(entry.snapshot.comic.id, &entry.settings)
+                && !tasks.contains_key(&entry.snapshot.chapter_info.chapter_id)
+        }) {
+            self.cancel_stored_task(entry, removal.root());
+        }
+    }
+
+    fn cancel_live_task(task: &DownloadTask, current_root: &Path) {
+        task.change_state(
+            DownloadTaskState::Cancelled,
+            &[
+                DownloadTaskState::Pending,
+                DownloadTaskState::Downloading,
+                DownloadTaskState::Paused,
+                DownloadTaskState::Failed,
+            ],
+        );
+        if *task.state_sender.borrow() == DownloadTaskState::Cancelled
+            && task.settings.ensure_current_root(current_root).is_ok()
+        {
+            cleanup_temp_download_dir(&task.chapter_info, current_root);
+        }
+    }
+
+    fn cancel_stored_task(&self, entry: StoredDownload, current_root: &Path) {
+        let mut snapshot = entry.snapshot;
+        if matches!(
+            snapshot.state,
+            DownloadTaskState::Completed | DownloadTaskState::Cancelled
+        ) {
+            return;
+        }
+        snapshot.state = DownloadTaskState::Cancelled;
+        if let Some(snapshot) = self.queue.update(snapshot) {
+            if entry.settings.ensure_current_root(current_root).is_ok() {
+                cleanup_temp_download_dir(&snapshot.chapter_info, current_root);
+            }
+            let _ = DownloadTaskEvent::Create(snapshot).emit(&self.app);
+        }
     }
 
     #[allow(clippy::cast_precision_loss)]

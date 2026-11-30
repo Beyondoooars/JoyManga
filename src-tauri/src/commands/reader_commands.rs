@@ -89,29 +89,24 @@ pub async fn get_chapter_reader_data(
     app: AppHandle,
     comic_id: i64,
     chapter_id: i64,
+    reader_token: Option<String>,
 ) -> CommandResult<ChapterReaderData> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let comic = local_comic(&app, comic_id)?;
-        chapter_reader_data_from_comic(comic, chapter_id)
+    tauri::async_runtime::spawn_blocking(move || match reader_token {
+        Some(token) => super::library_features::read_external_comic(
+            &app,
+            &token,
+            comic_id,
+            chapter_id,
+            chapter_reader_data_from_comic,
+        ),
+        None => chapter_reader_data_from_comic(local_comic(&app, comic_id)?, chapter_id),
     })
     .await
     .map_err(|err| CommandError::from("读取章节失败", err))?
 }
 
 pub(crate) fn local_comic(app: &AppHandle, comic_id: i64) -> CommandResult<Comic> {
-    super::library_commands::find_local_comic(app, comic_id, false)
-        .map_err(|err| CommandError::from("读取本地漫画失败", err))
-}
-
-/// 删除流程专用：解析漫画时包含已被“移除记录”隐藏的条目。
-///
-/// 之前的实现先调用 `local_comic`（没有命中时会全量扫描并过滤 removed），
-/// 失败后再全量扫描一次；现在只需一次扫描即可找到“文件还在、记录已移除”的漫画。
-pub(crate) fn local_comic_including_removed(
-    app: &AppHandle,
-    comic_id: i64,
-) -> CommandResult<Comic> {
-    super::library_commands::find_local_comic(app, comic_id, true)
+    super::library_commands::find_local_comic(app, comic_id)
         .map_err(|err| CommandError::from("读取本地漫画失败", err))
 }
 
@@ -591,6 +586,7 @@ mod tests {
             paths.push(path);
         }
         let merged = super::super::library_commands::scan_downloaded_comics(&root)
+            .unwrap()
             .comics
             .remove(0);
         let first = chapter_reader_data_from_comic(merged.clone(), 101).unwrap();

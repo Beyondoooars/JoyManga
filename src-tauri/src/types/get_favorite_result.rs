@@ -1,16 +1,11 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
 
-use crate::{
-    library_catalog::create_id_to_dir_map,
-    responses::{
-        CategoryRespData, CategorySubRespData, ComicInFavoriteRespData, FavoriteFolderRespData,
-        GetFavoriteRespData,
-    },
+use crate::responses::{
+    CategoryRespData, CategorySubRespData, ComicInFavoriteRespData, FavoriteFolderRespData,
+    GetFavoriteRespData,
 };
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -24,27 +19,19 @@ pub struct GetFavoriteResult {
 
 impl GetFavoriteResult {
     pub fn from_resp_data(
-        app: &AppHandle,
         resp_data: GetFavoriteRespData,
-    ) -> anyhow::Result<GetFavoriteResult> {
-        let id_to_dir_map = create_id_to_dir_map(app).context("创建漫画ID到下载目录映射失败")?;
-
-        let list = resp_data
-            .list
-            .into_iter()
-            .map(|comic| ComicInFavorite::from_resp_data(comic, &id_to_dir_map))
-            .collect::<anyhow::Result<_>>()?;
-
-        let total = resp_data.total;
-
-        let get_favorite_result = GetFavoriteResult {
-            list,
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
+    ) -> Self {
+        Self {
+            list: resp_data
+                .list
+                .into_iter()
+                .map(|comic| ComicInFavorite::from_resp_data(comic, id_to_dir_map))
+                .collect(),
             folder_list: resp_data.folder_list,
-            total,
+            total: resp_data.total,
             count: resp_data.count,
-        };
-
-        Ok(get_favorite_result)
+        }
     }
 }
 
@@ -60,18 +47,18 @@ pub struct ComicInFavorite {
     pub image: String,
     pub category: CategoryRespData,
     pub category_sub: CategorySubRespData,
-    pub is_downloaded: bool,
-    pub comic_download_dir: PathBuf,
+    pub is_downloaded: Option<bool>,
+    pub comic_download_dir: Option<PathBuf>,
 }
 
 impl ComicInFavorite {
-    pub fn from_resp_data(
+    fn from_resp_data(
         resp_data: ComicInFavoriteRespData,
-        id_to_dir_map: &HashMap<i64, PathBuf>,
-    ) -> anyhow::Result<ComicInFavorite> {
+        id_to_dir_map: Option<&HashMap<i64, PathBuf>>,
+    ) -> Self {
         let id = resp_data.id;
-
-        let mut comic = ComicInFavorite {
+        let (is_downloaded, comic_download_dir) = super::resolve_download_status(id, id_to_dir_map);
+        Self {
             id,
             author: resp_data.author,
             description: resp_data.description,
@@ -81,17 +68,8 @@ impl ComicInFavorite {
             image: resp_data.image,
             category: resp_data.category,
             category_sub: resp_data.category_sub,
-            is_downloaded: false,
-            comic_download_dir: PathBuf::new(),
-        };
-
-        comic.update_fields(id_to_dir_map);
-
-        Ok(comic)
-    }
-
-    pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
-        (self.is_downloaded, self.comic_download_dir) =
-            super::resolve_download_status(self.id, id_to_dir_map);
+            is_downloaded,
+            comic_download_dir,
+        }
     }
 }

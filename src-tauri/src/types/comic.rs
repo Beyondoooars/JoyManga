@@ -3,15 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::responses::{GetComicRespData, RelatedListRespData};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
-
-use crate::{
-    library_catalog::create_id_to_dir_map,
-    responses::{GetComicRespData, RelatedListRespData},
-};
 
 use super::ChapterInfo;
 
@@ -69,7 +64,7 @@ impl Comic {
         self.liked = false;
     }
 
-    pub fn from_comic_resp_data(app: &AppHandle, comic: GetComicRespData) -> anyhow::Result<Comic> {
+    pub fn from_comic_resp_data(comic: GetComicRespData) -> anyhow::Result<Comic> {
         let mut chapter_infos: Vec<ChapterInfo> = comic
             .series
             .into_iter()
@@ -107,7 +102,7 @@ impl Comic {
             });
         }
 
-        let mut comic = Comic {
+        Ok(Comic {
             id: comic.id,
             name: comic.name,
             addtime: comic.addtime,
@@ -128,15 +123,7 @@ impl Comic {
             is_downloaded: None,
             comic_download_dir: None,
             local_cover_data: None,
-        };
-
-        let id_to_dir_map = create_id_to_dir_map(app).context("创建漫画ID到下载目录映射失败")?;
-
-        comic
-            .update_fields(&id_to_dir_map)
-            .context(format!("`{}`更新Comic的字段失败", comic.name))?;
-
-        Ok(comic)
+        })
     }
 
     pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) -> anyhow::Result<()> {
@@ -154,6 +141,9 @@ impl Comic {
 
             self.update_chapter_infos_fields()
                 .context("更新章节信息字段失败")?;
+            for chapter in &mut self.chapter_infos {
+                chapter.is_downloaded.get_or_insert(false);
+            }
             self.is_downloaded = Some(
                 self.chapter_infos
                     .iter()
@@ -180,8 +170,8 @@ impl Comic {
     }
 
     #[inline]
-    pub fn save_comic_metadata(&self) -> anyhow::Result<()> {
-        crate::comic_scanner::save_comic_metadata(self)
+    pub fn save_comic_metadata(&self, new_staging: Option<&Path>) -> anyhow::Result<()> {
+        crate::comic_scanner::save_comic_metadata(self, new_staging)
     }
 
     #[inline]
@@ -251,6 +241,37 @@ mod tests {
         }
         assert!(json["chapterInfos"][0].get("isDownloaded").is_none());
         assert!(json["chapterInfos"][0].get("chapterDownloadDir").is_none());
+    }
+
+    #[test]
+    fn staged_metadata_uses_public_format_and_cannot_replace_an_existing_file() {
+        let test = TestDir::new();
+        let staging = test.0.join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        let public = test.0.join("public");
+        let mut comic = comic_with_local_state();
+        comic.comic_download_dir = Some(public.clone());
+
+        comic.save_comic_metadata(Some(&staging)).unwrap();
+        comic.save_comic_metadata(None).unwrap();
+        let staged_path = staging.join("元数据.json");
+        let public_path = public.join("元数据.json");
+        let original = std::fs::read(&staged_path).unwrap();
+        assert_eq!(std::fs::read(&public_path).unwrap(), original);
+
+        comic.name = "更新作品名".into();
+        let error = comic.save_comic_metadata(Some(&staging)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&staged_path).unwrap(), original);
+        comic.save_comic_metadata(None).unwrap();
+        let updated = std::fs::read(&public_path).unwrap();
+        assert_ne!(updated, original);
+        comic.id += 1;
+        assert!(comic.save_comic_metadata(None).is_err());
+        assert_eq!(std::fs::read(&public_path).unwrap(), updated);
     }
 
     #[test]

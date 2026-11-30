@@ -22,13 +22,14 @@ const props = defineProps<{
   comicCategorySub: CategorySubRespData
   comicFavorite?: boolean
   favoriteEpoch?: number
-  comicDownloaded: boolean
+  comicDownloaded: boolean | null
   downloadedEpoch?: number
 }>()
 
-const isDownloaded = computed(() =>
-  store.isComicDownloaded(props.comicId, props.comicDownloaded, props.downloadedEpoch),
-)
+const downloadStatus = computed(() => props.comicDownloaded === null
+  ? null
+  : store.isComicDownloaded(props.comicId, props.comicDownloaded, props.downloadedEpoch))
+const isDownloaded = computed(() => downloadStatus.value === true)
 
 async function pickComic() {
   if (opening.value) return
@@ -48,7 +49,7 @@ async function pickComic() {
 }
 
 async function downloadComic() {
-  if (downloading.value) return
+  if (downloading.value || downloadStatus.value !== false) return
   downloading.value = true
   try {
     const result = await commands.downloadComic(props.comicId, null)
@@ -90,6 +91,7 @@ watch(coverSrc, () => {
       <span v-if="isDownloaded" class="downloaded-mark" title="已入库">
         <PhCheckCircle :size="13" weight="fill" />
       </span>
+      <span v-else-if="downloadStatus === null" class="downloaded-mark is-unknown" title="本地下载状态未知">本地状态未知</span>
 
       <FavoriteButton
         class="cover-favorite"
@@ -118,9 +120,9 @@ watch(coverSrc, () => {
         <button
           type="button"
           class="quick-download"
-          :disabled="downloading || isDownloaded"
-          :title="isDownloaded ? '已入库' : '下载全部章节'"
-          :aria-label="isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`"
+          :disabled="downloading || downloadStatus !== false"
+          :title="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : '下载全部章节'"
+          :aria-label="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`"
           @click.stop="downloadComic">
           <PhDownloadSimple :size="17" weight="bold" />
         </button>
@@ -196,6 +198,13 @@ watch(coverSrc, () => {
   background: var(--jm-accent);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
   pointer-events: none;
+}
+
+.downloaded-mark.is-unknown {
+  width: auto;
+  padding-inline: 6px;
+  font-size: 11px;
+  background: #41414a;
 }
 
 .cover-favorite {

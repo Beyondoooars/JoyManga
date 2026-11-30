@@ -28,11 +28,13 @@ import {
   type SearchVariantPage,
 } from '../utils/searchSession.ts'
 import { LANGUAGE_FILTER_LABELS, type SearchFilter } from '../utils/searchLanguage.ts'
+import type { SearchContentTag } from '../utils/searchTags.ts'
 
 const store = useStore()
 const message = useMessage()
 
 type DiscoverView = 'weekly' | 'search'
+type LanguageFilter = Exclude<SearchFilter, 'fullColor'>
 // 发现页默认展示每周必看；搜索时临时切到结果，清空搜索后回到榜单
 const view = ref<DiscoverView>('weekly')
 
@@ -49,20 +51,20 @@ const sortSelected = ref<SearchSort>('Latest')
 const searchPage = ref<number>(1)
 const committedKeyword = ref(store.searchResult?.searchQuery ?? '')
 const committedSort = ref<SearchSort>('Latest')
-const languageFilter = ref<SearchFilter>('all')
+const languageFilter = ref<LanguageFilter>('all')
+const contentTag = ref<SearchContentTag | null>(null)
 // SearchSession 是普通对象（不依赖 Vue 响应式），每次取页/筛选后递增版本号触发重算
 const sessionRevision = ref(0)
 const sessionLibraryResetEpoch = ref(store.downloadedLibraryResetEpoch)
 let activeSession: SearchSession | null = null
 let searchGeneration = 0
 
-const languageFilters: Array<{ label: string; value: SearchFilter }> = [
+const languageFilters: Array<{ label: string; value: LanguageFilter }> = [
   { label: '全部', value: 'all' },
   { label: '中文', value: 'zh' },
   { label: '日文', value: 'ja' },
   { label: '英文', value: 'en' },
   { label: '韩文', value: 'ko' },
-  { label: '全彩', value: 'fullColor' },
 ]
 
 // SearchSession 是普通对象：computed 通过读取版本号来建立依赖，会话更新后由 bump 触发重算
@@ -107,10 +109,20 @@ const exactTotal = computed(() => {
   return activeSession?.exactTotal ?? null
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(visibleCount.value / SEARCH_PAGE_SIZE)))
-const filterLabel = computed(() => LANGUAGE_FILTER_LABELS[languageFilter.value])
+const isFiltering = computed(() => languageFilter.value !== 'all' || contentTag.value !== null)
+const filterLabel = computed(() => [
+  languageFilter.value === 'all' ? null : LANGUAGE_FILTER_LABELS[languageFilter.value],
+  contentTag.value?.label,
+].filter(Boolean).join(' · '))
+const contentTagOptions = computed(() => {
+  sessionVersion()
+  const options = activeSession?.contentTags ?? []
+  const selected = contentTag.value
+  return selected && !options.some(({ id }) => id === selected.id) ? [selected, ...options] : options
+})
 const resultSummary = computed(() => {
   if (activeSession === null) return ''
-  if (languageFilter.value !== 'all') return `已筛选 ${visibleCount.value} 部`
+  if (isFiltering.value) return `已筛选 ${visibleCount.value} 部`
   if (exactTotal.value !== null) return `${exactTotal.value} 部`
   return isExhausted.value ? `共 ${visibleCount.value} 部` : `至少 ${visibleCount.value} 部`
 })
@@ -296,6 +308,7 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
     sortSelected: sortSelected.value,
     searchPage: searchPage.value,
     languageFilter: languageFilter.value,
+    contentTag: contentTag.value,
     activeSession,
     sessionLibraryResetEpoch: sessionLibraryResetEpoch.value,
     searchResult: store.searchResult,
@@ -308,7 +321,10 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
   const epoch = store.sessionEpoch
   const observedRevision = store.favoriteRevision
   const keywordChanged = keyword !== committedKeyword.value
-  if (keywordChanged) languageFilter.value = 'all'
+  if (keywordChanged) {
+    languageFilter.value = 'all'
+    contentTag.value = null
+  }
 
   committedKeyword.value = keyword
   committedSort.value = sort
@@ -317,8 +333,9 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
   activeSession = new SearchSession({
     keyword,
     sort,
-    // 关键词没变时（例如切换排序）沿用界面上的语言筛选，避免筛选按钮与会话状态脱节。
+    // 排序和账号刷新沿用同一关键词的筛选。
     filter: languageFilter.value,
+    contentTag: contentTag.value?.id,
     fetcher: (request) => fetchDual(keyword, sort, request),
   })
   sessionLibraryResetEpoch.value = store.downloadedLibraryResetEpoch
@@ -335,6 +352,7 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
       sortSelected.value = previousSnapshot.sortSelected
       searchPage.value = previousSnapshot.searchPage
       languageFilter.value = previousSnapshot.languageFilter
+      contentTag.value = previousSnapshot.contentTag
       activeSession = previousSnapshot.activeSession
       sessionLibraryResetEpoch.value = previousSnapshot.sessionLibraryResetEpoch
       store.searchResult = previousSnapshot.searchResult
@@ -352,20 +370,17 @@ async function loadPage(
   const session = activeSession
   if (session === null) return
 
-  const generation = context?.generation ?? searchGeneration
+  const generation = context?.generation ?? ++searchGeneration
   const epoch = context?.epoch ?? store.sessionEpoch
   const observedRevision = context?.observedRevision ?? store.favoriteRevision
+  const isCurrent = () => generation === searchGeneration && epoch === store.sessionEpoch && session === activeSession
 
   searching.value = true
   try {
-    await session.ensureVisible(page * SEARCH_PAGE_SIZE)
-    if (
-      generation !== searchGeneration ||
-      epoch !== store.sessionEpoch ||
-      session !== activeSession
-    ) {
-      return
-    }
+    await session.ensureVisible(page * SEARCH_PAGE_SIZE, isCurrent)
+    if (!isCurrent()) return
+    // 扫描预算内可能只补齐了当前页；继续展示已有匹配，直到真的存在下一页。
+    page = Math.min(page, Math.max(1, Math.ceil(session.visibleCount / SEARCH_PAGE_SIZE)))
     searchPage.value = page
 
     if (session.redirect !== null) {
@@ -386,17 +401,15 @@ async function loadPage(
     for (const comic of items) {
       store.recordFavorite(comic.id, comic.isFavorite, epoch, observedRevision)
     }
-    sessionRevision.value++
     if (session.fatalError !== null) message.error(session.fatalError)
   } catch (error) {
-    if (generation === searchGeneration) {
+    if (isCurrent()) {
       console.error(error)
       message.error(`搜索失败：${getErrorMessage(error)}`)
     }
   } finally {
-    if (generation === searchGeneration) {
-      searching.value = false
-    }
+    if (session === activeSession && epoch === store.sessionEpoch) sessionRevision.value++
+    if (generation === searchGeneration) searching.value = false
   }
 }
 
@@ -409,6 +422,7 @@ function clearSearch() {
   activeSession = null
   sessionLibraryResetEpoch.value = store.downloadedLibraryResetEpoch
   languageFilter.value = 'all'
+  contentTag.value = null
   sessionRevision.value++
   view.value = 'weekly'
 }
@@ -418,17 +432,23 @@ function changeSort(sort: SearchSort) {
   if (committedKeyword.value !== '') void startSearch(committedKeyword.value, sort)
 }
 
-function changeFilter(filter: SearchFilter) {
-  if (filter === languageFilter.value || searching.value) return
-  languageFilter.value = filter
-  activeSession?.setFilter(filter)
+function changeFilters(language: LanguageFilter, tag: SearchContentTag | null) {
+  if (language === languageFilter.value && tag?.id === contentTag.value?.id) return
+  languageFilter.value = language
+  contentTag.value = tag
+  activeSession?.setFilter(language, tag?.id)
   searchPage.value = 1
   sessionRevision.value++
   void loadPage(1)
 }
 
+function changeContentTag(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  changeFilters(languageFilter.value, contentTagOptions.value.find((tag) => tag.id === id) ?? null)
+}
+
 function clearFilter() {
-  changeFilter('all')
+  changeFilters('all', null)
 }
 
 function goToPage(page: number) {
@@ -497,11 +517,11 @@ function goToPage(page: number) {
 
         <template v-else>
           <div
-            v-if="visibleCount > 0 || languageFilter !== 'all' || resultWarnings.length > 0"
+            v-if="visibleCount > 0 || isFiltering || resultWarnings.length > 0"
             class="result-head">
             <div class="result-copy">
               <strong>「{{ committedKeyword }}」</strong>
-              <span>{{ resultSummary }}</span>
+              <span role="status">{{ resultSummary }}</span>
             </div>
             <div class="sort-row">
               <button
@@ -514,19 +534,28 @@ function goToPage(page: number) {
                 {{ option.label }}
               </button>
             </div>
-            <div class="filter-row" role="group" aria-label="语言筛选（本地按标题判断）">
+            <div class="filter-row" role="group" aria-label="语言筛选（本地判断）">
               <button
                 v-for="option in languageFilters"
                 :key="option.value"
                 type="button"
                 class="sort-chip"
                 :class="{ 'is-active': languageFilter === option.value }"
-                :disabled="searching"
                 :aria-pressed="languageFilter === option.value"
-                @click="changeFilter(option.value)">
+                @click="changeFilters(option.value, contentTag)">
                 {{ option.label }}
               </button>
               <span class="filter-hint">本地判断</span>
+            </div>
+            <div v-if="contentTagOptions.length > 0 || isFiltering" class="filter-row">
+              <label v-if="contentTagOptions.length > 0" class="tag-filter">
+                内容标签
+                <select :value="contentTag?.id ?? ''" title="来自已加载结果的分类与标题标记" @change="changeContentTag">
+                  <option value="">所有标签</option>
+                  <option v-for="tag in contentTagOptions" :key="tag.id" :value="tag.id">{{ tag.label }}</option>
+                </select>
+              </label>
+              <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">清除筛选</button>
             </div>
             <p v-if="currentSession.streamCount > 1" class="result-warning">
               已合并「{{ committedKeyword }}」与「{{ currentSession.convertedKeywordValue }}」两种写法
@@ -572,21 +601,19 @@ function goToPage(page: number) {
                 :downloaded-epoch="sessionLibraryResetEpoch" />
             </div>
 
-            <div v-else-if="languageFilter !== 'all'" class="jm-empty">
+            <div v-else-if="isFiltering" class="jm-empty">
               <strong v-if="isExhausted">没有符合「{{ filterLabel }}」的作品</strong>
               <strong v-else>本页暂无符合「{{ filterLabel }}」的作品</strong>
               <p v-if="isExhausted">「{{ committedKeyword }}」的搜索结果已到末尾，可以清除筛选查看全部。</p>
               <p v-else>筛选只作用于已加载的结果，可以继续加载下一页。</p>
               <p v-if="hiddenUnknownCount > 0">另有 {{ hiddenUnknownCount }} 部语言未识别，已隐藏。</p>
-              <div class="empty-actions">
+              <div v-if="!isExhausted" class="empty-actions">
                 <button
-                  v-if="!isExhausted"
                   type="button"
                   class="jm-link"
                   @click="goToPage(searchPage + 1)">
-                  查看下一页
+                  继续加载
                 </button>
-                <button type="button" class="jm-link" @click="clearFilter">清除筛选</button>
               </div>
             </div>
 
@@ -595,8 +622,8 @@ function goToPage(page: number) {
               <p>「{{ committedKeyword }}」没有找到漫画，试试更短的关键词或换个说法。</p>
             </div>
 
-            <p v-if="pageIsPartial && languageFilter !== 'all'" class="page-hint">
-              筛选结果较少，可继续加载下一页
+            <p v-if="pageIsPartial && isFiltering" class="page-hint">
+              可继续加载更多匹配的作品
             </p>
 
             <nav v-if="hasNextPage || searchPage > 1" class="pager" aria-label="搜索结果分页">
@@ -850,6 +877,33 @@ function goToPage(page: number) {
   margin-left: 2px;
   color: var(--jm-text-4);
   font-size: 10.5px;
+}
+
+.tag-filter {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--jm-text-2);
+  font-size: var(--jm-fs-sm);
+}
+
+.tag-filter select {
+  min-width: 0;
+  max-width: min(52vw, 15rem);
+  min-height: 30px;
+  padding: 0 8px;
+  color: inherit;
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-surface);
+  font: inherit;
+}
+
+.sort-chip:focus-visible,
+.tag-filter select:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: 2px;
 }
 
 .result-warning {

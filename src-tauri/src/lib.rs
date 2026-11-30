@@ -111,6 +111,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             DownloadAllFavoritesEvent,
             BackgroundFailureEvent,
             crate::events::ConfigChangedEvent,
+            crate::events::LibraryImportsCommittedEvent,
             crate::events::SessionChangedEvent,
             crate::events::FavoriteChangedEvent,
             crate::events::ComicArchiveEvent,
@@ -199,6 +200,14 @@ pub fn run() {
                 .config_path()
                 .parent()
                 .map(std::path::Path::to_path_buf);
+            // 在后台下载和 WebView 首扫之前处理有归属证明的中断导入。
+            let catalog_path = config_storage.config_path().with_file_name(".library.json");
+            if let Err(error) = crate::commands::library_features::recover_interrupted_imports(
+                &download_dir,
+                &catalog_path,
+            ) {
+                tracing::warn!(%error, "检查未完成的导入失败");
+            }
             let _ = std::fs::create_dir_all(&download_dir);
             tauri::async_runtime::spawn_blocking(move || {
                 let _guard = crate::library_catalog::CATALOG_LOCK.lock();

@@ -11,13 +11,14 @@ import {
   canWritePublicDownloads,
   downloadsPath,
   hasAllFilesAccess,
+  onPermissionResult,
   requestAllFilesAccessAndWait,
   requiresAllFilesAccess,
   supportsPublicStorage,
   watchNetworkMetered,
   watchNetworkVpn,
 } from '../utils/androidStorage.ts'
-import { onOpenExternalComic } from '../libraryApi.ts'
+import { libraryApi, onOpenExternalComic } from '../libraryApi.ts'
 
 export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName) => void }) {
   const store = useStore()
@@ -31,6 +32,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   // 配置加载与监听注册全部完成前不渲染主界面：否则“拿到配置但监听注册失败”时
   // 错误页永远不出现，用户只看到一闪而过的提示、下载事件却无人接收。
   const appReady = ref(false)
+  const downloadSnapshotReady = ref(false)
 
   let unmounted = false
   let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
@@ -39,20 +41,23 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   let networkStateQueue = Promise.resolve()
   let stopCancelListener: (() => void) | undefined
   let stopOpenFileListener: (() => void) | undefined
+  let stopStoragePermissionListener: (() => void) | undefined
   let stopBackgroundFailureListener: (() => void) | undefined
   let stopConfigFlushListener: (() => void) | undefined
 
   watch(
-    () => [store.activeDownloadCount, store.downloadSpeed, store.activeDownloadPages] as const,
-    ([active, speed, pages], oldValue) => {
+    () => downloadSnapshotReady.value
+      ? [store.activeDownloadCount, store.downloadSpeed, store.activeDownloadPages] as const
+      : undefined,
+    (snapshot, oldValue) => {
+      if (!snapshot || unmounted || !isAndroid) return
+      const [active, speed, pages] = snapshot
       const prevActive = oldValue?.[0] ?? 0
       const notifyCompleted = prevActive > 0 && active === 0 && store.lastDownloadBatchOutcome === 'completed'
-      if (isAndroid) {
-        if (window.JmAndroid?.downloadStatusWithCompletion) {
-          window.JmAndroid.downloadStatusWithCompletion(active, speed, pages.current, pages.total, notifyCompleted)
-        } else {
-          window.JmAndroid?.downloadStatus(active, speed, pages.current, pages.total)
-        }
+      if (window.JmAndroid?.downloadStatusWithCompletion) {
+        window.JmAndroid.downloadStatusWithCompletion(active, speed, pages.current, pages.total, notifyCompleted)
+      } else {
+        window.JmAndroid?.downloadStatus(active, speed, pages.current, pages.total)
       }
     },
     { immediate: true },
@@ -64,6 +69,70 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     if (target?.closest('input, textarea, [contenteditable="true"]')) return
     event.preventDefault()
   }
+
+  async function openExternalComic(
+    path: string,
+    { downloadDir, libraryResetEpoch }: { downloadDir: string | undefined; libraryResetEpoch: number },
+  ) {
+    if (unmounted) return
+    if (!downloadDir) throw new Error('书库目录尚未就绪')
+    const assertSameLibrary = (currentDir = store.authoritativeConfig?.downloadDir) => {
+      if (libraryResetEpoch !== store.downloadedLibraryResetEpoch || downloadDir !== currentDir) {
+        throw new Error('书库位置已变化，请重新打开文件')
+      }
+    }
+    assertSameLibrary()
+    const report = await libraryApi.importComics([path], downloadDir, true)
+    if (unmounted) return
+    assertSameLibrary()
+    if (report.imported > 0) {
+      message.success(`已导入 ${report.imported} 本`)
+    } else if (report.errors.length === 0) {
+      message.info(report.skipped > 0 ? `漫画已在书库中（${report.skipped} 本）` : '没有可导入的漫画')
+    }
+    if (report.errors.length > 0) message.error(`导入失败：${report.errors[0]}`)
+    const target = report.readerTarget
+    if (!target) {
+      if (report.comicIds.length > 0) throw new Error('导入结果未提供可阅读的章节')
+      return
+    }
+    // IPC 结果可能早于配置变更事件到达；打开前同时核对后端当前根目录。
+    const currentConfig = await commands.getConfig()
+    if (unmounted) return
+    assertSameLibrary(currentConfig.downloadDir)
+    if (store.isArchiving(target.comicId)) throw new Error('漫画正在整合，请稍后打开')
+
+    store.downloadedSubTab = 'library'
+    options.onNavigateToTab('downloaded')
+    store.continueReading({
+      id: target.comicId,
+      name: target.comicTitle,
+      chapterInfos: target.chapterIds.map((chapterId) => ({ chapterId, isDownloaded: true })),
+    }, target.token)
+  }
+
+  function startExternalComicListener() {
+    if (unmounted || stopOpenFileListener || !appReady.value || storageOnboardingShowing.value) return
+    const config = store.authoritativeConfig
+    if (!config?.downloadDir.trim()) return
+    // 主界面可以先进入，但注册监听会通知 Android 释放暂存的外部打开请求。
+    if (isAndroid && (!window.JmAndroid || !config.androidStorageInitialized
+      || (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))) return
+    stopOpenFileListener = onOpenExternalComic({
+      capture: () => ({
+        downloadDir: store.authoritativeConfig?.downloadDir,
+        libraryResetEpoch: store.downloadedLibraryResetEpoch,
+      }),
+      onOpen: openExternalComic,
+      onError: (text) => { if (!unmounted) message.error(`打开文件失败：${text}`) },
+    })
+  }
+
+  watch(
+    () => [appReady.value, storageOnboardingShowing.value, store.authoritativeConfig] as const,
+    startExternalComicListener,
+    { flush: 'post' },
+  )
 
   async function initializeApp() {
     if (initializing.value) return
@@ -115,6 +184,8 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         }
       }
       await store.initDownloadListener()
+      if (unmounted) return
+      downloadSnapshotReady.value = true
       for (const notice of await commands.getStartupNotices()) message.warning(notice, { duration: 10_000 })
       await nextTick()
       if (unmounted) return
@@ -122,27 +193,6 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         message.error(`保存配置失败：${getErrorMessage(error)}`)
       })
       appReady.value = true
-      if (!stopOpenFileListener) {
-        // 文件管理器/其他应用「用 JoyManga 打开」CBZ：等配置与存储目录初始化完再接单，
-        // 避免冷启动 pending URI 抢在 downloadDir 就绪前导入到旧目录。
-        stopOpenFileListener = onOpenExternalComic({
-          onImported: (report) => {
-            store.invalidateDownloadedLibrary()
-            // 导入是逐文件进行的：损坏/非法 CBZ 会进入 errors，成功数可能为 0。不能一律提示成功。
-            if (report.imported > 0) {
-              message.success(`已导入 ${report.imported} 本`)
-              store.downloadedSubTab = 'library'
-              options.onNavigateToTab('downloaded')
-            } else if (report.errors.length === 0) {
-              message.info(report.skipped > 0 ? `漫画已在书库中（${report.skipped} 本）` : '没有可导入的漫画')
-            }
-            if (report.errors.length > 0) {
-              message.error(`导入失败：${report.errors[0]}`)
-            }
-          },
-          onError: (text) => message.error(`打开文件失败：${text}`),
-        })
-      }
     } catch (error) {
       if (unmounted) return
       console.error(error)
@@ -194,12 +244,22 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     unmounted = false
     document.addEventListener('contextmenu', preventContextMenu)
     const flushOnBackground = () => store.flushPendingConfigSave()
+    let storagePermissionCheck: ReturnType<typeof setTimeout> | undefined
     const onVisibilityChange = () => {
+      clearTimeout(storagePermissionCheck)
       if (document.visibilityState === 'hidden') flushOnBackground()
+      else if (isAndroid && document.visibilityState === 'visible' && !stopOpenFileListener) {
+        // 从系统设置返回时，权限状态可能迟于可见性更新。
+        storagePermissionCheck = setTimeout(startExternalComicListener, 300)
+      }
     }
+    stopStoragePermissionListener = onPermissionResult((granted) => {
+      if (granted) startExternalComicListener()
+    })
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('pagehide', flushOnBackground)
     stopConfigFlushListener = () => {
+      clearTimeout(storagePermissionCheck)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pagehide', flushOnBackground)
     }
@@ -218,9 +278,11 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       enqueueNetworkStateUpdate(() => commands.setNetworkVpn(active, networkKey))
     })
     // 通知栏"取消当前"：由原生转发事件，这里执行取消并给出反馈
-    const onCancelCurrent = async () => {
+    const onCancelCurrent = async (event: Event) => {
+      if (unmounted || !appReady.value) return
       try {
-        const cancelled = await store.cancelCurrentDownload()
+        // Android 在事件派发返回时判断是否接单，不能等 IPC 结束再确认。
+        const cancelled = await store.cancelCurrentDownload(() => event.preventDefault())
         if (cancelled) message.info(`已取消：${cancelled}`)
       } catch (error) {
         console.error('取消当前下载失败', error)
@@ -255,6 +317,8 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     stopCancelListener = undefined
     stopOpenFileListener?.()
     stopOpenFileListener = undefined
+    stopStoragePermissionListener?.()
+    stopStoragePermissionListener = undefined
     stopBackgroundFailureListener?.()
     stopBackgroundFailureListener = undefined
     if (updateCheckTimer !== undefined) {
