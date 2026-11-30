@@ -344,6 +344,36 @@ function mockAndroid(t) {
   return bridge
 }
 
+test('a populated library toolbar opens the CBZ and folder pickers directly', async (t) => {
+  const bridge = mockAndroid(t)
+  const pathsByMode = { cbz: '/staging/book.cbz', directory: '/staging/image-folder' }
+  bridge.pickDocuments.mock.mockImplementation((requestId, mode) => {
+    windowEvents.dispatchEvent(new CustomEvent('jm-mobile-result', {
+      detail: { requestId, paths: [pathsByMode[mode]] },
+    }))
+  })
+  const importComics = t.mock.method(commands, 'importLocalComics', async () =>
+    ok({ imported: 1, skipped: 0, errors: [], comicIds: [-20] }),
+  )
+  const { root } = mount(t, DownloadedPane, { prepare(store) {
+    store.applyConfig(config, true)
+    store.currentTabName = 'downloaded'
+    store.downloadedComics = [{ id: -10, name: '已入库漫画', isDownloaded: true, chapterInfos: [] }]
+    store.downloadedComicsLoaded = true
+  } })
+  assert.match(textOf(root), /已入库漫画/)
+  const toolbar = find(root, (el) => el.props.class === 'library-tools')
+  for (const label of ['导入漫画', '导入文件夹']) {
+    click(find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === label))
+    await settle()
+  }
+  assert.deepEqual(bridge.pickDocuments.mock.calls.map((call) => call.arguments[1]), ['cbz', 'directory'])
+  assert.deepEqual(importComics.mock.calls.map((call) => call.arguments), [
+    [[pathsByMode.cbz], config.downloadDir, false],
+    [[pathsByMode.directory], config.downloadDir, false],
+  ])
+})
+
 test('external open starts the reader from the commit even while the first refreshed scan is stale', async (t) => {
   const bridge = mockAndroid(t)
   bridge.libraryPath = () => '/private/library'

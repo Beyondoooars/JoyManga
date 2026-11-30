@@ -7,6 +7,7 @@ import { NCheckbox, useDialog, useMessage } from 'naive-ui'
 import {
   PhArchive,
   PhArrowClockwise,
+  PhFolderOpen,
   PhFunnel,
   PhImage,
   PhPlus,
@@ -508,6 +509,16 @@ const pendingCount = computed(() => {
         </button>
         <button type="button" class="jm-icon-btn add-btn" aria-label="导入漫画" title="导入漫画" :disabled="importing" @click="importComics(false)">
           <PhPlus :size="19" weight="bold" />
+        </button>
+        <button
+          v-if="store.downloadedComics.length > 0"
+          type="button"
+          class="jm-icon-btn add-btn"
+          aria-label="导入文件夹"
+          title="导入文件夹"
+          :disabled="importing"
+          @click="importComics(true)">
+          <PhFolderOpen :size="19" weight="bold" aria-hidden="true" />
         </button>
       </div>
 
