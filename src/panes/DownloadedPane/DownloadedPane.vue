@@ -511,7 +511,6 @@ const pendingCount = computed(() => {
           <PhPlus :size="19" weight="bold" />
         </button>
         <button
-          v-if="store.downloadedComics.length > 0"
           type="button"
           class="jm-icon-btn add-btn"
           aria-label="导入文件夹"

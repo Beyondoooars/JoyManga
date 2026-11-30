@@ -374,6 +374,54 @@ test('a populated library toolbar opens the CBZ and folder pickers directly', as
   ])
 })
 
+test('a completed empty library scan keeps folder import available in the toolbar', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const bridge = mockAndroid(t)
+  bridge.hasAllFilesAccess = () => true
+  const folderPath = '/staging/first-image-folder'
+  bridge.pickDocuments.mock.mockImplementationOnce((requestId) => {
+    windowEvents.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, paths: [folderPath] } }))
+  })
+  t.mock.method(commands, 'getDownloadedComics', async () =>
+    ok({ root: config.downloadDir, complete: true, revision: 0, comics: [] }),
+  )
+  t.mock.method(commands, 'diagnoseLibrary', async () =>
+    ok({ kind: 'Empty', message: '目录中还没有漫画', skipped: [] }),
+  )
+  const imported = Promise.withResolvers()
+  const importComics = t.mock.method(commands, 'importLocalComics', () => imported.promise)
+  const { root, store } = mount(t, DownloadedPane, { prepare(store) {
+    store.applyConfig(config, true)
+    store.currentTabName = 'downloaded'
+  } })
+
+  assert.equal(store.downloadedComicsLoaded, false)
+  t.mock.timers.tick(120)
+  await settle()
+  assert.equal(store.downloadedComicsLoaded, true)
+  assert.equal(store.libraryDiagnosis.kind, 'Empty')
+  const emptyActions = find(root, (el) => el.props.class === 'jm-empty-actions')
+  assert.match(textOf(emptyActions), /重新扫描.*更改位置/s)
+  assert.doesNotMatch(textOf(emptyActions), /导入文件夹/)
+
+  const toolbar = find(root, (el) => el.props.class === 'library-tools')
+  const findToolbarButton = (label) => find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === label)
+  const folder = findToolbarButton('导入文件夹')
+  const cbz = findToolbarButton('导入漫画')
+  assert.equal(folder?.props.disabled, false)
+  assert.equal(cbz?.props.disabled, false)
+  click(folder)
+  await settle()
+  assert.equal(bridge.pickDocuments.mock.calls[0].arguments[1], 'directory')
+  assert.deepEqual(importComics.mock.calls[0].arguments, [[folderPath], config.downloadDir, false])
+  assert.equal(folder.props.disabled, true)
+  assert.equal(cbz.props.disabled, true)
+  imported.resolve(ok({ imported: 1, skipped: 0, errors: [], comicIds: [-20] }))
+  await settle()
+  assert.equal(folder.props.disabled, false)
+  assert.equal(cbz.props.disabled, false)
+})
+
 test('external open starts the reader from the commit even while the first refreshed scan is stale', async (t) => {
   const bridge = mockAndroid(t)
   bridge.libraryPath = () => '/private/library'
