@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url'
 import 'naive-ui'
 import { createPinia } from 'pinia'
 import ts from 'typescript'
-import { createRenderer, defineComponent, h, nextTick, ref } from 'vue'
+import { createRenderer, defineComponent, h, markRaw, nextTick, ref } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { dialogApiInjectionKey } from 'naive-ui/lib/dialog/src/context.js'
 import { messageApiInjectionKey } from 'naive-ui/lib/message/src/context.js'
 
 const windowEvents = new EventTarget()
-const documentEvents = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+const documentEvents = Object.assign(new EventTarget(), { visibilityState: 'visible', body: node('body') })
+documentEvents.activeElement = documentEvents.body
 Object.defineProperties(globalThis, {
   window: { value: windowEvents, configurable: true },
   document: { value: documentEvents, configurable: true },
@@ -61,11 +62,30 @@ const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPa
 vueLoader.deregister()
 
 function node(type, text = '') {
-  return { type, text, children: [], props: {}, style: {}, parent: null }
+  return markRaw({
+    type, text, children: [], props: {}, style: {}, parent: null,
+    get isConnected() {
+      return this.type === 'body' || this.type === 'root' || !!this.parent?.isConnected
+    },
+    contains(other) {
+      return this === other || this.children.some((child) => child.contains(other))
+    },
+    closest(selectors) {
+      const matches = selectors.split(', ').some((selector) =>
+        selector === this.type || selector === `[role="${this.props.role}"]`
+        || (selector === '.n-slider' && (this.props.class ?? '').includes('n-slider')),
+      )
+      return matches ? this : this.parent?.closest(selectors) ?? null
+    },
+    focus() {
+      documentEvents.activeElement = this
+    },
+  })
 }
 
 function remove(child) {
   if (!child.parent) return
+  if (child.contains(documentEvents.activeElement)) documentEvents.activeElement = documentEvents.body
   child.parent.children.splice(child.parent.children.indexOf(child), 1)
   child.parent = null
 }
@@ -309,6 +329,7 @@ function mockAndroid(t) {
       windowEvents.dispatchEvent(new CustomEvent('jm-mobile-result', { detail }))
     }),
     discardImports: t.mock.fn(),
+    downloadStatus() {},
     setKeepScreenOn() {},
     setImmersiveMode() {},
     setVolumeKeyPaging() {},
@@ -317,6 +338,98 @@ function mockAndroid(t) {
   t.after(() => { delete windowEvents.JmAndroid })
   return bridge
 }
+
+test('external open starts the reader from the commit even while the first refreshed scan is stale', async (t) => {
+  const bridge = mockAndroid(t)
+  bridge.libraryPath = () => '/private/library'
+  bridge.notifyOpenFileReadyForPage = t.mock.fn()
+  const root = bridge.libraryPath()
+  t.mock.method(commands, 'getConfig', async () => ({ ...config, androidStorageInitialized: true, downloadDir: root }))
+  t.mock.method(commands, 'getStartupNotices', async () => [])
+  t.mock.method(commands, 'setNetworkVpn', async () => {})
+  t.mock.method(commands, 'setNetworkMetered', async () => {})
+  const old = { id: -3, name: '旧书', chapterInfos: [] }
+  const scan = t.mock.method(commands, 'getDownloadedComics', async () => ok({ comics: [old], complete: true, root }))
+  let committed = false
+  const importing = t.mock.method(commands, 'importLocalComics', async () => {
+    committed = true
+    return ok({
+      imported: 1, skipped: 0, errors: [], comicIds: [-10],
+      readerTarget: { token: 'committed-book', comicId: -10, comicTitle: '刚导入', chapterIds: [-11] },
+    })
+  })
+  const read = t.mock.method(commands, 'getChapterReaderData', async (id, chapter, token) => {
+    assert.ok(committed)
+    if (token !== 'committed-book') return failed('扫描尚未发现新书')
+    return ok({
+      comicId: id, chapterId: chapter, comicTitle: '刚导入', chapterTitle: '第一话',
+      totalImages: 2, imagePaths: ['p1', 'p2'], pageSizes: [null, null], prevChapter: null, nextChapter: null,
+    })
+  })
+  const Host = defineComponent({
+    setup() {
+      useAppBootstrap({ onNavigateToTab() {} })
+      const store = useStore()
+      return () => store.activeReaderTarget ? h(ReaderDialog) : h('main')
+    },
+  })
+  const view = mount(t, Host, { prepare(store) {
+    for (const name of ['initStateListeners', 'initDownloadListener', 'initSpeedListener']) {
+      t.mock.method(store, name, async () => {})
+    }
+    t.mock.method(store, 'initBackgroundFailureListener', () => () => {})
+  } })
+  await settle()
+  await view.store.refreshDownloadedComics()
+  const [pageId] = bridge.notifyOpenFileReadyForPage.mock.calls[0].arguments
+  const detail = { id: 'open-fresh', path: '/staging/fresh.cbz', pageId }
+  assert.equal(windowEvents.dispatchEvent(new CustomEvent('jm-open-file', { cancelable: true, detail })), false)
+  await settle()
+  await view.store.refreshDownloadedComics()
+  assert.equal(scan.mock.callCount(), 2)
+  assert.deepEqual(view.store.downloadedComics.map(({ id }) => id), [-3])
+  assert.deepEqual(importing.mock.calls[0].arguments, [['/staging/fresh.cbz'], root, true])
+  assert.deepEqual(read.mock.calls[0].arguments, [-10, -11, 'committed-book'])
+  assert.equal(view.store.activeReaderTarget.page, 1)
+  assert.match(textOf(view.root), /刚导入/)
+  assert.equal(view.message.error.mock.callCount(), 0)
+})
+
+test('external reader keeps the current token across chapters and ignores a late reply for the same book', async (t) => {
+  mockAndroid(t)
+  const obsolete = Promise.withResolvers()
+  const response = (chapterId, comicTitle) => ({
+    comicId: -10, chapterId, comicTitle, chapterTitle: '章节',
+    totalImages: 3, imagePaths: ['p1', 'p2', 'p3'], pageSizes: [null, null, null],
+    prevChapter: null, nextChapter: chapterId === -11 ? { chapterId: -12, chapterTitle: '第二话', order: 2 } : null,
+  })
+  const read = t.mock.method(commands, 'getChapterReaderData', async (_id, chapterId, token) => {
+    if (token === 'old-token') return obsolete.promise
+    return ok(response(chapterId, '最新打开'))
+  })
+  const { root, store } = mount(t, ReaderDialog, { prepare(state) {
+    state.applyConfig(config, true)
+    state.openReader(-10, -11, '旧请求', 1, 'old-token')
+  } })
+  await settle()
+  store.openReader(-10, -11, '最新打开', 2, 'new-token')
+  await settle()
+  obsolete.resolve(ok(response(-11, '迟到的旧回复')))
+  await settle()
+  assert.match(textOf(root), /最新打开/)
+  assert.doesNotMatch(textOf(root), /迟到的旧回复/)
+  windowEvents.dispatchEvent(new Event('pagehide'))
+  assert.equal(store.readingState.progress['-10'].page, 2)
+  const next = () => click(find(root, (el) => (el.props.class ?? '').includes('click-next')))
+  next()
+  await nextTick()
+  assert.equal(read.mock.callCount(), 2)
+  next()
+  await settle()
+  assert.deepEqual(read.mock.calls.map(({ arguments: args }) => args), [
+    [-10, -11, 'old-token'], [-10, -11, 'new-token'], [-10, -12, 'new-token'],
+  ])
+})
 
 function mountSettingsData(t) {
   t.mock.method(commands, 'saveConfig', async (snapshot) => ok(snapshot))
@@ -487,6 +600,109 @@ test('reader retries a failed chapter, flushes the latest page on hide, and remo
   app.unmount()
   assert.ok(docRemove.mock.calls.some(({ arguments: [name] }) => name === 'visibilitychange'))
   assert.ok(winRemove.mock.calls.some(({ arguments: [name] }) => name === 'pagehide'))
+})
+
+function pressReaderKey(key) {
+  const event = new Event('keydown', { cancelable: true })
+  Object.defineProperties(event, {
+    key: { value: key },
+    target: { value: documentEvents.activeElement },
+  })
+  windowEvents.dispatchEvent(event)
+  return event
+}
+
+function mountKeyboardReader(t, page = 1) {
+  const bridge = mockAndroid(t)
+  bridge.requestReaderFocus = t.mock.fn()
+  t.mock.method(commands, 'getChapterReaderData', async (comicId, chapterId) => ok({
+    ...progress, comicId, chapterId, totalImages: 4, imagePaths: ['p1', 'p2', 'p3', 'p4'],
+    prevChapter: null, nextChapter: null,
+  }))
+  const view = mount(t, ReaderDialog, {
+    prepare(store) {
+      store.applyConfig(config, true)
+      store.openReader(70, 71, '漫画', page)
+    },
+  })
+  return { ...view, requestReaderFocus: bridge.requestReaderFocus }
+}
+
+test('cold reader assigns focus before the first Space and recovers focus after a chapter switch', async (t) => {
+  documentEvents.visibilityState = 'hidden'
+  documentEvents.activeElement = documentEvents.body
+  const { root, store, requestReaderFocus } = mountKeyboardReader(t)
+  await settle()
+  assert.equal(documentEvents.activeElement, documentEvents.body)
+  assert.equal(requestReaderFocus.mock.callCount(), 0)
+
+  documentEvents.visibilityState = 'visible'
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  const reader = find(root, (el) => el.props.class === 'reader-window maximized')
+  const page = () => textOf(find(root, (el) => el.props.class === 'page-indicator')).trim()
+  assert.equal(reader.props.tabindex, '-1')
+  assert.equal(documentEvents.activeElement, reader)
+  assert.equal(requestReaderFocus.mock.callCount(), 1)
+  assert.equal(pressReaderKey(' ').defaultPrevented, true)
+  await nextTick()
+  assert.match(page(), /^2\s*\/\s*4$/)
+
+  const slider = find(root, (el) => el.type === 'input' && el.props.class === 'page-slider')
+  slider.focus()
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(documentEvents.activeElement, slider)
+  assert.equal(pressReaderKey(' ').defaultPrevented, false)
+  await nextTick()
+  assert.match(page(), /^2\s*\/\s*4$/)
+
+  store.openReader(70, 72, '漫画')
+  await settle()
+  assert.equal(documentEvents.activeElement, reader)
+  assert.equal(pressReaderKey(' ').defaultPrevented, true)
+  await nextTick()
+  assert.match(page(), /^2\s*\/\s*4$/)
+})
+
+test('reader honors editing keys and gives focus back after the bookmark drawer and reader close', async (t) => {
+  documentEvents.visibilityState = 'visible'
+  const launcher = node('button')
+  launcher.parent = documentEvents.body
+  launcher.focus()
+  const { root, app, store, requestReaderFocus } = mountKeyboardReader(t, 2)
+  assert.equal(requestReaderFocus.mock.callCount(), 1)
+  const reader = find(root, (el) => el.props.class === 'reader-window maximized')
+  const page = () => textOf(find(root, (el) => el.props.class === 'page-indicator')).trim()
+  assert.equal(documentEvents.activeElement, reader)
+  await settle()
+  pressReaderKey('a')
+  await nextTick()
+  assert.match(page(), /^1\s*\/\s*4$/)
+
+  const input = node('input')
+  input.focus()
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(documentEvents.activeElement, input)
+  assert.equal(pressReaderKey(' ').defaultPrevented, false)
+  await nextTick()
+  assert.match(page(), /^1\s*\/\s*4$/)
+
+  reader.focus()
+  click(find(root, (el) => el.props.title === '查看本书书签'))
+  await nextTick()
+  assert.ok(find(root, (el) => el.props.class === 'reader-bookmarks'))
+  windowEvents.dispatchEvent(new Event('jm-android-back'))
+  await nextTick()
+  assert.equal(find(root, (el) => el.props.class === 'reader-bookmarks'), undefined)
+  assert.ok(store.activeReaderTarget)
+  assert.equal(pressReaderKey('Escape').defaultPrevented, true)
+  assert.equal(store.activeReaderTarget, null)
+  const nativeRequestsBeforeClose = requestReaderFocus.mock.callCount()
+  app.unmount()
+  documentEvents.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(requestReaderFocus.mock.callCount(), nativeRequestsBeforeClose)
+  assert.equal(documentEvents.activeElement, launcher)
+  assert.equal(pressReaderKey(' ').defaultPrevented, false)
+  documentEvents.activeElement = documentEvents.body
 })
 
 const weeklyInfo = {

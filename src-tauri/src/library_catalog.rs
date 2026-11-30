@@ -46,6 +46,25 @@ struct LibraryCacheState {
     generation: u64,
     next_order: u64,
     published: Option<PublishedLibrary>,
+    external_reader: Option<ExternalReaderLocation>,
+    pending_imports: Option<(PathBuf, HashMap<i64, CommittedBookLocation>)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CommittedBookLocation {
+    pub comic_id: i64,
+    pub book_path: PathBuf,
+    pub archive_path: Option<PathBuf>,
+}
+
+/// 最近一次外部打开的已验证定位，与整库扫描快照分开保存。
+#[derive(Clone)]
+pub(crate) struct ExternalReaderLocation {
+    pub token: String,
+    pub root: PathBuf,
+    pub root_generation: u64,
+    pub book: CommittedBookLocation,
+    pub chapter_paths: HashMap<i64, PathBuf>,
 }
 
 #[derive(Default)]
@@ -54,6 +73,86 @@ pub struct DownloadedLibraryCache(RwLock<LibraryCacheState>);
 impl DownloadedLibraryCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_external_reader(&self, location: ExternalReaderLocation) {
+        self.0.write().external_reader = Some(location);
+    }
+
+    pub(crate) fn external_reader(&self, token: &str) -> Option<ExternalReaderLocation> {
+        self.0
+            .read()
+            .external_reader
+            .as_ref()
+            .filter(|location| location.token == token)
+            .cloned()
+    }
+
+    /// 只保存等待正常目录扫描确认的路径，和扫描快照共用同一代际。
+    pub(crate) fn record_committed_imports(&self, root: &Path, books: Vec<CommittedBookLocation>) {
+        let mut state = self.0.write();
+        state.generation += 1;
+        state.published = None;
+        if !books.is_empty() {
+            let (pending_root, pending) = state
+                .pending_imports
+                .get_or_insert_with(|| (root.to_path_buf(), HashMap::new()));
+            if *pending_root != root {
+                *pending_root = root.to_path_buf();
+                pending.clear();
+            }
+            pending.extend(books.into_iter().map(|book| (book.comic_id, book)));
+        }
+    }
+
+    pub(crate) fn pending_imports(&self, root: &Path) -> Vec<CommittedBookLocation> {
+        self.0
+            .read()
+            .pending_imports
+            .as_ref()
+            .filter(|(pending_root, _)| pending_root == root)
+            .map_or_else(Vec::new, |(_, books)| books.values().cloned().collect())
+    }
+
+    pub(crate) fn acknowledge_imports(&self, ticket: &LibraryScanTicket, ids: &[i64]) {
+        let mut state = self.0.write();
+        if Self::accepts(&state, ticket) {
+            if let Some((_, pending)) = state
+                .pending_imports
+                .as_mut()
+                .filter(|(root, _)| *root == ticket.root)
+            {
+                for id in ids {
+                    pending.remove(id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn forget_import(&self, root: &Path, comic_id: i64) {
+        let mut state = self.0.write();
+        if state
+            .external_reader
+            .as_ref()
+            .is_some_and(|location| location.root == root && location.book.comic_id == comic_id)
+        {
+            state.external_reader = None;
+        }
+        if let Some((_, books)) = state
+            .pending_imports
+            .as_mut()
+            .filter(|(pending_root, _)| pending_root == root)
+        {
+            books.remove(&comic_id);
+        }
+    }
+
+    pub(crate) fn invalidate_root(&self) {
+        let mut state = self.0.write();
+        state.generation += 1;
+        state.published = None;
+        state.external_reader = None;
+        state.pending_imports = None;
     }
 
     /// 固定配置根目录和缓存代际。切换根目录时持有同一配置锁并推进代际。

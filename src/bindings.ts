@@ -95,8 +95,10 @@ export const commands = {
     typedError<DirectoryEntry[], CommandError>(__TAURI_INVOKE('list_directory_entries', { path })),
   validateDownloadDir: (path: string) =>
     typedError<ValidatedDownloadDir, CommandError>(__TAURI_INVOKE('validate_download_dir', { path })),
-  getChapterReaderData: (comicId: number, chapterId: number) =>
-    typedError<ChapterReaderData, CommandError>(__TAURI_INVOKE('get_chapter_reader_data', { comicId, chapterId })),
+  getChapterReaderData: (comicId: number, chapterId: number, readerToken: string | null) =>
+    typedError<ChapterReaderData, CommandError>(
+      __TAURI_INVOKE('get_chapter_reader_data', { comicId, chapterId, readerToken }),
+    ),
   /**
    *  查询最近一次 `jmimg://` 读取失败的可读原因，供阅读器在 `<img>` `@error` 时区分
    *  「图片尺寸或体积超限」与「文件损坏」。纯内存查询，不重新读取磁盘。
@@ -118,8 +120,8 @@ export const commands = {
    */
   setNetworkVpn: (active: boolean, networkKey: string | null) =>
     typedError<null, CommandError>(__TAURI_INVOKE('set_network_vpn', { active, networkKey })),
-  importLocalComics: (paths: string[], expectedRoot: string | null) =>
-    typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths, expectedRoot })),
+  importLocalComics: (paths: string[], expectedRoot: string | null, forReading: boolean | null) =>
+    typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths, expectedRoot, forReading })),
   removeLibraryComic: (comicId: number, deleteFiles: boolean, expectedRoot: string) =>
     typedError<null, CommandError>(__TAURI_INVOKE('remove_library_comic', { comicId, deleteFiles, expectedRoot })),
 }
@@ -648,6 +650,14 @@ export type ImportReport = {
   errors: string[]
   /**  按处理顺序去重的可读漫画 ID，包含已入库和恢复的漫画。 */
   comicIds: number[]
+  readerTarget?: ImportedReaderTarget | null
+}
+
+export type ImportedReaderTarget = {
+  token: string
+  comicId: number
+  comicTitle: string
+  chapterIds: number[]
 }
 
 /**  书库诊断：没有报错时返回 `None`，有需要用户处理的异常时返回可展示的中文说明。 */

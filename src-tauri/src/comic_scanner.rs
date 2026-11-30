@@ -199,6 +199,18 @@ fn render_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn from_metadata(metadata_path: &Path) -> anyhow::Result<Comic> {
+    read_comic_metadata(metadata_path, None)
+}
+
+/// 外部打开已知归档的精确路径，可直接解析对应章节。
+pub(crate) fn from_metadata_with_archive(
+    metadata_path: &Path,
+    archive: &Path,
+) -> anyhow::Result<Comic> {
+    read_comic_metadata(metadata_path, Some(archive))
+}
+
+fn read_comic_metadata(metadata_path: &Path, archive: Option<&Path>) -> anyhow::Result<Comic> {
     let comic_json = std::fs::read_to_string(metadata_path)
         .context(format!("读取`{}`失败", metadata_path.display()))?;
     let mut comic = serde_json::from_str::<Comic>(&comic_json).context(format!(
@@ -212,10 +224,12 @@ pub fn from_metadata(metadata_path: &Path) -> anyhow::Result<Comic> {
     let comic_download_dir = parent.to_path_buf();
 
     comic.comic_download_dir = Some(comic_download_dir.clone());
-    comic.local_cover_data = load_local_cover_data(&comic_download_dir);
+    if archive.is_none() {
+        comic.local_cover_data = load_local_cover_data(&comic_download_dir);
+    }
 
-    update_chapter_infos_fields(&mut comic).context("更新章节信息字段失败")?;
-    if comic.local_cover_data.is_none() {
+    update_chapter_locations(&mut comic, archive).context("更新章节信息字段失败")?;
+    if archive.is_none() && comic.local_cover_data.is_none() {
         comic.local_cover_data = comic
             .chapter_infos
             .iter()
@@ -430,6 +444,10 @@ pub fn save_comic_metadata(comic: &Comic) -> anyhow::Result<()> {
 }
 
 pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
+    update_chapter_locations(comic, None)
+}
+
+fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow::Result<()> {
     let Some(comic_download_dir) = &comic.comic_download_dir else {
         return Err(anyhow!("`comic_download_dir`字段为`None`"));
     };
@@ -438,20 +456,24 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
         .with_context(|| format!("无法检查漫画目录 `{}`", comic_download_dir.display()))?;
     let is_flat_mode = metadata.is_file();
     let mut cbz_files = Vec::new();
-    let search_dir = if is_flat_mode {
-        comic_download_dir.parent().unwrap_or(comic_download_dir)
+    if let Some(archive) = archive {
+        cbz_files.push(archive.to_path_buf());
     } else {
-        comic_download_dir.as_path()
-    };
-    append_chapter_archives(search_dir, &mut cbz_files)?;
+        let search_dir = if is_flat_mode {
+            comic_download_dir.parent().unwrap_or(comic_download_dir)
+        } else {
+            comic_download_dir.as_path()
+        };
+        append_chapter_archives(search_dir, &mut cbz_files)?;
 
-    if !is_flat_mode {
-        let dir = comic_download_dir.join("cbz");
-        if file_metadata_if_present(&dir)
-            .with_context(|| format!("无法检查漫画归档目录 `{}`", dir.display()))?
-            .is_some_and(|metadata| metadata.is_dir())
-        {
-            append_chapter_archives(&dir, &mut cbz_files)?;
+        if !is_flat_mode {
+            let dir = comic_download_dir.join("cbz");
+            if file_metadata_if_present(&dir)
+                .with_context(|| format!("无法检查漫画归档目录 `{}`", dir.display()))?
+                .is_some_and(|metadata| metadata.is_dir())
+            {
+                append_chapter_archives(&dir, &mut cbz_files)?;
+            }
         }
     }
 

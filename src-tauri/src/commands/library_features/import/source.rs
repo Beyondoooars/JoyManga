@@ -41,6 +41,7 @@ impl Drop for StagingDir {
 pub(super) struct StagedImport {
     staging: StagingDir,
     id: i64,
+    archive_name: Option<std::ffi::OsString>,
 }
 
 impl StagedImport {
@@ -52,9 +53,19 @@ impl StagedImport {
         &self.staging.0
     }
 
+    pub(super) fn book_path(&self) -> PathBuf {
+        self.staging.target(self.id)
+    }
+
+    pub(super) fn archive_path(&self) -> Option<PathBuf> {
+        self.archive_name
+            .as_ref()
+            .map(|name| self.book_path().join(name))
+    }
+
     /// 调用方持有配置提交锁和 catalog 锁。只改名本次创建的隐藏目录。
     pub(super) fn publish(&self) -> anyhow::Result<Option<PathBuf>> {
-        let target = self.staging.target(self.id);
+        let target = self.book_path();
         if target.try_exists()? {
             existing_import(&target, self.id)?;
             return Ok(None);
@@ -208,7 +219,11 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
         ..Comic::default()
     };
     comic.save_comic_metadata()?;
-    Ok(ImportOutcome::Staged(StagedImport { staging, id }))
+    Ok(ImportOutcome::Staged(StagedImport {
+        staging,
+        id,
+        archive_name: staged_cbz.file_name().map(ToOwned::to_owned),
+    }))
 }
 
 pub(super) fn stage_image_folder(
@@ -224,6 +239,7 @@ pub(super) fn stage_image_folder(
                 return Ok(ImportOutcome::Existing {
                     id,
                     path: metadata_path,
+                    book_path: source,
                 });
             }
         }
@@ -308,7 +324,11 @@ pub(super) fn stage_image_folder(
     }
     ensure!(!comic.chapter_infos.is_empty(), "未找到可导入的漫画页面");
     comic.save_comic_metadata()?;
-    Ok(ImportOutcome::Staged(StagedImport { staging, id }))
+    Ok(ImportOutcome::Staged(StagedImport {
+        staging,
+        id,
+        archive_name: None,
+    }))
 }
 
 fn existing_import(target: &Path, expected_id: i64) -> anyhow::Result<ImportOutcome> {
@@ -316,7 +336,11 @@ fn existing_import(target: &Path, expected_id: i64) -> anyhow::Result<ImportOutc
     let id = readable_comic_id(&path)
         .with_context(|| format!("无法读取已入库的漫画 {}", target.display()))?;
     ensure!(id == expected_id, "已入库漫画的编号与导入内容不匹配");
-    Ok(ImportOutcome::Existing { id, path })
+    Ok(ImportOutcome::Existing {
+        id,
+        path,
+        book_path: target.to_path_buf(),
+    })
 }
 
 fn readable_comic_id(metadata_path: &Path) -> anyhow::Result<i64> {

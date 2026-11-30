@@ -16,7 +16,8 @@ async function call<T>(command: CommandResult<T>): Promise<T> {
 export type { ImportReport } from './bindings.ts'
 
 export const libraryApi = {
-  importComics: (paths: string[], expectedRoot: string) => call(commands.importLocalComics(paths, expectedRoot)),
+  importComics: (paths: string[], expectedRoot: string, forReading = false) =>
+    call(commands.importLocalComics(paths, expectedRoot, forReading)),
   removeComic: (comicId: number, deleteFiles: boolean, expectedRoot: string) =>
     call<null>(commands.removeLibraryComic(comicId, deleteFiles, expectedRoot)),
 }

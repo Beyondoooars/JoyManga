@@ -82,7 +82,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       }
     }
     assertSameLibrary()
-    const report = await libraryApi.importComics([path], downloadDir)
+    const report = await libraryApi.importComics([path], downloadDir, true)
     if (unmounted) return
     assertSameLibrary()
     if (report.imported > 0) {
@@ -91,29 +91,25 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       message.info(report.skipped > 0 ? `漫画已在书库中（${report.skipped} 本）` : '没有可导入的漫画')
     }
     if (report.errors.length > 0) message.error(`导入失败：${report.errors[0]}`)
-    if (report.comicIds.length === 0) return
-
-    // 书库可见时共用扫描，期间有下载或删除事件则读取更新的快照。
-    store.invalidateDownloadedLibrary()
-    for (let attempt = 0; attempt < 2 && store.downloadedComicsStale; attempt++) {
-      await store.refreshDownloadedComics()
-      if (unmounted) return
-      assertSameLibrary()
+    if (report.comicIds.length > 0) store.invalidateDownloadedLibrary()
+    const target = report.readerTarget
+    if (!target) {
+      if (report.comicIds.length > 0) throw new Error('导入结果未提供可阅读的章节')
+      return
     }
-    if (store.downloadedComicsStale) throw new Error('书库正在更新，请重新打开文件')
     // IPC 结果可能早于配置变更事件到达；打开前同时核对后端当前根目录。
     const currentConfig = await commands.getConfig()
     if (unmounted) return
     assertSameLibrary(currentConfig.downloadDir)
-    const comicsById = new Map(store.downloadedComics.map((comic) => [comic.id, comic]))
-    const comic = report.comicIds.map((id) => comicsById.get(id)).find((item) =>
-      item && !store.isArchiving(item.id) && item.chapterInfos.some((chapter) => chapter.isDownloaded),
-    )
-    if (!comic) throw new Error('在当前书库中找不到可阅读的章节')
+    if (store.isArchiving(target.comicId)) throw new Error('漫画正在整合，请稍后打开')
 
     store.downloadedSubTab = 'library'
     options.onNavigateToTab('downloaded')
-    store.continueReading(comic)
+    store.continueReading({
+      id: target.comicId,
+      name: target.comicTitle,
+      chapterInfos: target.chapterIds.map((chapterId) => ({ chapterId, isDownloaded: true })),
+    }, target.token)
   }
 
   function startExternalComicListener() {

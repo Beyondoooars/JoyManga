@@ -13,6 +13,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnLayout
 
 internal val mainActivityState = ActivityLifecycleState<MainActivity>()
 
@@ -59,6 +60,22 @@ class MainActivity : TauriActivity() {
         storageHelper.onWebViewCreated(webView)
         webView.addJavascriptInterface(AndroidBridge(webView), "JmAndroid")
         if (mainActivityState.current === this) networkTracker.register()
+        webView.doOnLayout { focusWebViewIfNeeded(webView) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) appWebView?.let(::focusWebViewIfNeeded)
+    }
+
+    private fun focusWebViewIfNeeded(webView: WebView) {
+        // Android 9+ can leave the activity without an initially focused view.
+        if (mainActivityState.current !== this || appWebView !== webView ||
+            isDestroyed || isFinishing || currentFocus != null ||
+            !webView.isAttachedToWindow || !webView.hasWindowFocus() || !webView.isShown ||
+            webView.width == 0 || webView.height == 0
+        ) return
+        webView.requestFocus()
     }
 
     override fun onStart() {
@@ -180,6 +197,10 @@ class MainActivity : TauriActivity() {
                 if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+        }
+
+        @JavascriptInterface fun requestReaderFocus() {
+            runOnUiThread { focusWebViewIfNeeded(boundWebView) }
         }
 
         /** 阅读器沉浸式全屏：隐藏状态栏与导航栏，内容延伸到屏幕边缘。 */

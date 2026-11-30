@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
@@ -7,7 +8,9 @@ use tauri::{AppHandle, Manager};
 use crate::comic_scanner::is_library_storage_error;
 use crate::errors::{CommandError, CommandErrorKind, CommandResult};
 use crate::extensions::{AnyhowErrorToStringChain, PathIsCbz};
-use crate::library_catalog::{DownloadedLibraryCache, LibraryScanTicket, LIBRARY_SCAN_ATTEMPTS};
+use crate::library_catalog::{
+    CommittedBookLocation, DownloadedLibraryCache, LibraryScanTicket, LIBRARY_SCAN_ATTEMPTS,
+};
 use crate::types::Comic;
 
 /// 书库扫描结果：漫画列表 + 扫描过程中被跳过的项。
@@ -210,11 +213,11 @@ fn scan_and_publish(
             &crate::library_catalog::catalog_path(app),
         )
     };
-    let catalog = match catalog {
-        Ok(catalog) => catalog,
+    let (catalog, catalog_readable) = match catalog {
+        Ok(catalog) => (catalog, true),
         Err(error) => {
             scan.record_skip(format!("无法读取书库记录：{error:#}"), true);
-            crate::library_catalog::LibraryCatalog::default()
+            (crate::library_catalog::LibraryCatalog::default(), false)
         }
     };
     let removed = catalog.removed_ids(download_dir);
@@ -224,24 +227,100 @@ fn scan_and_publish(
             Err(error) => scan.record_file_error(&record.path, &error),
         }
     }
+    let cache = app.state::<DownloadedLibraryCache>();
+    let confirmed = if catalog_readable {
+        reconcile_committed_imports(
+            &mut scan,
+            download_dir,
+            &removed,
+            cache.pending_imports(download_dir),
+        )
+    } else {
+        Vec::new()
+    };
     // 缓存只保存可见漫画：已移除的记录不能借缓存重新进入阅读器或删除逻辑。
     let visible: Vec<_> = scan
         .comics
         .iter()
         .filter(|comic| !removed.contains(&comic.id))
         .collect();
-    if !app.state::<DownloadedLibraryCache>().publish_scan(
-        ticket,
-        &visible,
-        scan.skipped.clone(),
-        scan.io_gap.clone(),
-    ) {
+    if !cache.publish_scan(ticket, &visible, scan.skipped.clone(), scan.io_gap.clone()) {
         return Ok(None);
     }
+    cache.acknowledge_imports(ticket, &confirmed);
     if !include_removed {
         scan.comics.retain(|comic| !removed.contains(&comic.id));
     }
     Ok(Some(scan))
+}
+
+pub(super) fn reconcile_committed_imports(
+    scan: &mut LibraryScan,
+    root: &Path,
+    removed: &HashSet<i64>,
+    pending: Vec<CommittedBookLocation>,
+) -> Vec<i64> {
+    fn same_path(left: &Path, right: &Path) -> bool {
+        left == right
+            || left
+                .canonicalize()
+                .is_ok_and(|left| right.canonicalize().is_ok_and(|right| left == right))
+    }
+
+    let mut confirmed = Vec::new();
+    let mut added = Vec::new();
+    for book in pending {
+        if removed.contains(&book.comic_id) {
+            confirmed.push(book.comic_id);
+            continue;
+        }
+        let existing = scan
+            .comics
+            .iter_mut()
+            .find(|comic| comic.id == book.comic_id);
+        if let Some(comic) = existing.as_deref() {
+            if !comic
+                .comic_download_dir
+                .as_ref()
+                .is_some_and(|path| same_path(path, &book.book_path))
+            {
+                continue;
+            }
+            if comic.chapter_infos.iter().any(|chapter| {
+                chapter.is_downloaded == Some(true)
+                    && chapter.chapter_download_dir.as_ref().is_some_and(|path| {
+                        book.archive_path
+                            .as_ref()
+                            .is_none_or(|archive| same_path(path, archive))
+                    })
+            }) {
+                confirmed.push(book.comic_id);
+                continue;
+            }
+        }
+        match super::library_features::read_committed_book(root, &book) {
+            Ok((mut comic, _)) => {
+                if let Some(existing) = existing {
+                    if comic.local_cover_data.is_none() {
+                        comic.local_cover_data = existing.local_cover_data.take();
+                    }
+                    *existing = comic;
+                } else {
+                    added.push(comic);
+                }
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                confirmed.push(book.comic_id);
+            }
+            Err(error) => scan.record_file_error(&book.book_path, &error),
+        }
+    }
+    scan.comics.splice(..0, added.into_iter().rev());
+    confirmed
 }
 
 pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> std::io::Result<LibraryScan> {

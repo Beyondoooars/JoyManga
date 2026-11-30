@@ -89,10 +89,17 @@ pub async fn get_chapter_reader_data(
     app: AppHandle,
     comic_id: i64,
     chapter_id: i64,
+    reader_token: Option<String>,
 ) -> CommandResult<ChapterReaderData> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let comic = local_comic(&app, comic_id)?;
-        chapter_reader_data_from_comic(comic, chapter_id)
+    tauri::async_runtime::spawn_blocking(move || match reader_token {
+        Some(token) => super::library_features::read_external_comic(
+            &app,
+            &token,
+            comic_id,
+            chapter_id,
+            chapter_reader_data_from_comic,
+        ),
+        None => chapter_reader_data_from_comic(local_comic(&app, comic_id)?, chapter_id),
     })
     .await
     .map_err(|err| CommandError::from("读取章节失败", err))?

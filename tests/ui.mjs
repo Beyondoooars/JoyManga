@@ -247,6 +247,10 @@ let allFilesAccess = !androidStorageMock || externalOpenMode === 'manual'
 const externalOpenTrace = []
 window.__uiFixtureExternalOpenTrace = externalOpenTrace
 const importsByRoot = new Map()
+const staleImportScan = query.has('stale-import-scan')
+let omitImportFromNextScan = false
+let latestReaderLocation
+let lastScannedIds = []
 let importRootGeneration = 0
 function trackImportRoot(previousRoot) {
   if (previousRoot !== config.downloadDir) importRootGeneration++
@@ -510,10 +514,16 @@ window.__uiFixtureInvoke = async (command, args) => {
       ],
     }
   if (command === 'get_downloaded_comics') {
-    externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir })
     const imported = importsByRoot.get(config.downloadDir)
-    const localComics = imported ? [imported, ...comics] : comics
-    return { comics: structuredClone(localComics.filter((comic) => !removedComics.has(comic.id))), complete: true, root: config.downloadDir }
+    const rawComics = !omitImportFromNextScan && imported ? [imported, ...comics] : comics
+    omitImportFromNextScan = false
+    // 模拟后端复核本批已提交路径后合并目录枚举漏掉的条目。
+    const localComics = imported && rawComics === comics ? [imported, ...comics] : rawComics
+    const visible = localComics.filter((comic) => !removedComics.has(comic.id))
+    lastScannedIds = visible.map((comic) => comic.id)
+    externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir,
+      rawIds: rawComics.map((comic) => comic.id), ids: lastScannedIds })
+    return { comics: structuredClone(visible), complete: true, root: config.downloadDir }
   }
   if (command === 'get_download_tasks') return structuredClone(tasks)
   if (command === 'save_config') {
@@ -658,6 +668,16 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'get_chapter_reader_data') {
     externalOpenTrace.push({ action: 'read', ...args })
     const imported = importsByRoot.get(config.downloadDir)
+    if (args.readerToken) {
+      const location = latestReaderLocation
+      if (location?.token !== args.readerToken || location.root !== config.downloadDir
+        || location.generation !== importRootGeneration || location.comicId !== args.comicId
+        || removedComics.has(args.comicId)) {
+        throw { err_title: '读取本地漫画失败', err_message: '外部阅读位置已失效', kind: 'Unknown' }
+      }
+    } else if (args.comicId === -100 && !lastScannedIds.includes(args.comicId)) {
+      throw { err_title: '读取本地漫画失败', err_message: '扫描尚未发现新导入的漫画', kind: 'Unknown' }
+    }
     return {
       comicId: args.comicId,
       chapterId: args.chapterId,
@@ -675,7 +695,7 @@ window.__uiFixtureInvoke = async (command, args) => {
     const root = config.downloadDir
     const expectedRoot = args.expectedRoot ?? root
     const generation = importRootGeneration
-    externalOpenTrace.push({ action: 'import', paths: args.paths, expectedRoot, libraryDir: root })
+    externalOpenTrace.push({ action: 'import', paths: args.paths, expectedRoot, libraryDir: root, forReading: args.forReading })
     const rejectRootChange = () => Promise.reject({ err_title: '导入失败', err_message: '书库位置已变化，请重新选择文件' })
     if (expectedRoot !== root) return rejectRootChange()
     await pausedImport
@@ -684,19 +704,30 @@ window.__uiFixtureInvoke = async (command, args) => {
       return { imported: 0, skipped: 0, errors: ['无效的 CBZ'], comicIds: [] }
     }
     removedComics.delete(-100)
-    if (importsByRoot.has(root)) {
-      return { imported: 0, skipped: 1, errors: [], comicIds: [-100] }
-    }
+    const existing = importsByRoot.get(root)
     const archivePath = `${root}/本地导入/local-100/book.cbz`
-    importsByRoot.set(root, {
+    const book = existing ?? {
       ...structuredClone(comics[0]),
       id: -100,
       name: '导入的旅行漫画',
       comicDownloadDir: archivePath,
       chapterInfos: [{ chapterId: -101, chapterTitle: '第一章', order: 1, isDownloaded: true, chapterDownloadDir: archivePath }],
-    })
-    externalOpenTrace.push({ action: 'commit', libraryDir: root })
-    return { imported: 1, skipped: 0, errors: [], comicIds: [-100] }
+    }
+    if (!existing) {
+      importsByRoot.set(root, book)
+      omitImportFromNextScan = staleImportScan
+      externalOpenTrace.push({ action: 'commit', libraryDir: root })
+    }
+    const report = { imported: existing ? 0 : 1, skipped: existing ? 1 : 0, errors: [], comicIds: [book.id] }
+    if (!args.forReading) return report
+    const readerTarget = {
+      token: `reader-${externalOpenTrace.length}`,
+      comicId: book.id,
+      comicTitle: book.name,
+      chapterIds: book.chapterInfos.map((chapter) => chapter.chapterId),
+    }
+    latestReaderLocation = { token: readerTarget.token, root, generation, comicId: book.id }
+    return { ...report, readerTarget }
   }
   if (command === 'promote_comic_archive') {
     if (args.expectedRoot !== config.downloadDir) {

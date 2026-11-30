@@ -15,6 +15,17 @@ use crate::types::Comic;
 use crate::utils;
 
 mod import;
+pub(super) use import::read_committed_book;
+pub(crate) use import::read_external_comic;
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedReaderTarget {
+    token: String,
+    comic_id: i64,
+    comic_title: String,
+    chapter_ids: Vec<i64>,
+}
 
 #[derive(Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +35,8 @@ pub struct ImportReport {
     errors: Vec<String>,
     /// 按处理顺序去重的可读漫画 ID，包含已入库和恢复的漫画。
     comic_ids: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reader_target: Option<ImportedReaderTarget>,
 }
 
 #[tauri::command(async)]
@@ -32,6 +45,7 @@ pub async fn import_local_comics(
     app: AppHandle,
     paths: Vec<String>,
     expected_root: Option<PathBuf>,
+    for_reading: Option<bool>,
 ) -> CommandResult<ImportReport> {
     import::validate_batch(&paths).map_err(|err| CommandError::from("导入失败", err))?;
     let root = import::ImportRoot::accept(&app.get_config(), expected_root.as_deref())
@@ -44,6 +58,7 @@ pub async fn import_local_comics(
             &app.get_config(),
             &records_path,
             &app.state::<DownloadedLibraryCache>(),
+            for_reading.unwrap_or(false),
         )
     })
     .await
@@ -126,6 +141,9 @@ fn commit_comic_removal(
             next.save(records_path).context("保存书库记录失败")
         };
         // 直接删除分支可能改变文件后才报错。提交与回滚期间启动的扫描也需要失效。
+        if result.is_ok() {
+            cache.forget_import(removal.root(), removal.comic_id());
+        }
         cache.invalidate();
         result?;
     }

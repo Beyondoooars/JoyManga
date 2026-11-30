@@ -15,6 +15,7 @@ declare global {
       exitApp(): void
       setKeepScreenOn(enabled: boolean): void
       setImmersiveMode(enabled: boolean): void
+      requestReaderFocus?(): void
       setVolumeKeyPaging(enabled: boolean): void
       downloadsPath(): string
       hasAllFilesAccess(): boolean

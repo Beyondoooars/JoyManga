@@ -80,7 +80,7 @@ pub fn commit(
         guard.0.set(guard.library_root_generation().wrapping_add(1));
         use tauri::Manager;
         if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
-            cache.invalidate();
+            cache.invalidate_root();
         }
     }
     *current = next.clone();

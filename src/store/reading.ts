@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { Comic } from '../bindings.ts'
+import type { ChapterInfo, Comic } from '../bindings.ts'
 import {
   emptyReadingState,
   parseReadingState,
@@ -17,10 +17,11 @@ export function createReading() {
     chapterId: number
     comicTitle?: string
     page?: number
+    readerToken?: string
   } | null>(null)
 
-  function openReader(comicId: number, chapterId: number, comicTitle?: string, page?: number) {
-    activeReaderTarget.value = { comicId, chapterId, comicTitle, page }
+  function openReader(comicId: number, chapterId: number, comicTitle?: string, page?: number, readerToken?: string) {
+    activeReaderTarget.value = { comicId, chapterId, comicTitle, page, ...(readerToken && { readerToken }) }
   }
 
   function closeReader() {
@@ -76,12 +77,15 @@ export function createReading() {
     persistReadingState({ ...readingState.value, bookmarks: readingState.value.bookmarks.filter((item) => item.id !== id) })
   }
 
-  function continueReading(comic: Comic) {
+  function continueReading(
+    comic: Pick<Comic, 'id' | 'name'> & { chapterInfos: Pick<ChapterInfo, 'chapterId' | 'isDownloaded'>[] },
+    readerToken?: string,
+  ) {
     const progress = readingState.value.progress[String(comic.id)]
     const chapter = comic.chapterInfos.find((item) => item.chapterId === progress?.chapterId && item.isDownloaded)
       ?? comic.chapterInfos.find((item) => item.isDownloaded)
     if (!chapter) return
-    openReader(comic.id, chapter.chapterId, comic.name, chapter.chapterId === progress?.chapterId ? progress.page : 1)
+    openReader(comic.id, chapter.chapterId, comic.name, chapter.chapterId === progress?.chapterId ? progress.page : 1, readerToken)
   }
 
   return {

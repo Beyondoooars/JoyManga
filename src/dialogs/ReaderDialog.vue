@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { commands, type ChapterReaderData, type ChapterNavInfo, type ReadingDirection, type ReadingMode } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { getErrorMessage } from '../utils/errors.ts'
@@ -71,7 +71,6 @@ let progressSaveTimer: ReturnType<typeof setTimeout> | undefined
 let pendingProgress: ReadingProgress | undefined
 const bookmarksShowing = ref(false)
 let chapterGeneration = 0
-let lastLoadAttempt: { comicId: number; chapterId: number; page: number } | undefined
 
 const currentPage = ref(1)
 
@@ -80,6 +79,8 @@ const readingMode = ref<ReadingMode>(store.config?.readingMode ?? 'Paginated')
 /// 阅读方向与翻页决策集中在 utils/readerNav.ts，这里只做状态绑定。
 const readingDirection = computed<ReadingDirection>(() => store.config?.readingDirection ?? 'RightToLeft')
 
+const readerWindow = useTemplateRef<HTMLElement>('readerWindow')
+let previousFocus: HTMLElement | null = null
 const scrollViewer = useTemplateRef<HTMLElement>('scrollViewer')
 const viewerBody = useTemplateRef<HTMLElement>('viewerBody')
 
@@ -203,6 +204,7 @@ function flushProgress() {
 
 function handleVisibilityChange() {
   if (document.visibilityState === 'hidden') flushProgress()
+  else if (document.visibilityState === 'visible') focusReader()
 }
 
 function toggleCurrentBookmark() {
@@ -265,10 +267,11 @@ function preloadCurrentRange() {
   }
 }
 
-async function loadChapter(comicId: number, chapterId: number, page = 1) {
+async function loadChapter(target: NonNullable<typeof store.activeReaderTarget>) {
+  const { comicId, chapterId, page = 1, readerToken } = target
   flushProgress()
-  lastLoadAttempt = { comicId, chapterId, page }
   const generation = ++chapterGeneration
+  const isCurrent = () => generation === chapterGeneration && store.activeReaderTarget === target
   loading.value = true
   error.value = null
   // 换章时上一章的纠偏目标、观察器与手势状态已失效，统一清理
@@ -282,8 +285,8 @@ async function loadChapter(comicId: number, chapterId: number, page = 1) {
   chapterData.value = null
 
   try {
-    const res = await commands.getChapterReaderData(comicId, chapterId)
-    if (generation !== chapterGeneration) return
+    const res = await commands.getChapterReaderData(comicId, chapterId, readerToken ?? null)
+    if (!isCurrent()) return
     if (res.status === 'ok') {
       chapterData.value = res.data
       currentPage.value = Math.max(1, Math.min(page, res.data.totalImages))
@@ -297,12 +300,12 @@ async function loadChapter(comicId: number, chapterId: number, page = 1) {
       error.value = `${res.error.err_title}：${res.error.err_message}`
     }
   } catch (err) {
-    if (generation === chapterGeneration) error.value = `加载章节数据失败：${getErrorMessage(err)}`
+    if (isCurrent()) error.value = `加载章节数据失败：${getErrorMessage(err)}`
   } finally {
-    if (generation === chapterGeneration) {
+    if (isCurrent()) {
       loading.value = false
       await nextTick()
-      if (generation === chapterGeneration) {
+      if (isCurrent()) {
         saveProgress()
         // 滚动模式需要等所有页节点渲染完再建立观察器与定位
         if (readingMode.value === 'Scroll') {
@@ -315,9 +318,8 @@ async function loadChapter(comicId: number, chapterId: number, page = 1) {
 }
 
 function retryChapter() {
-  if (lastLoadAttempt) {
-    void loadChapter(lastLoadAttempt.comicId, lastLoadAttempt.chapterId, lastLoadAttempt.page)
-  }
+  const target = store.activeReaderTarget
+  if (target) void loadChapter(target)
 }
 
 function goToPage(page: number) {
@@ -343,7 +345,9 @@ function jumpToBookmark(bookmark: ReadingBookmark) {
     goToPage(bookmark.page)
     return
   }
-  store.openReader(bookmark.comicId, bookmark.chapterId, bookmark.comicTitle, bookmark.page)
+  const target = store.activeReaderTarget
+  const token = target?.comicId === bookmark.comicId ? target.readerToken : undefined
+  store.openReader(bookmark.comicId, bookmark.chapterId, bookmark.comicTitle, bookmark.page, token)
 }
 
 function onSliderUpdate(page: number) {
@@ -369,7 +373,10 @@ function nextPage() {
 
 function goToChapter(nav: ChapterNavInfo) {
   if (!chapterData.value) return
-  store.openReader(chapterData.value.comicId, nav.chapterId, chapterData.value.comicTitle)
+  const target = store.activeReaderTarget
+  const token = target?.comicId === chapterData.value.comicId ? target.readerToken : undefined
+  store.openReader(chapterData.value.comicId, nav.chapterId, chapterData.value.comicTitle,
+    undefined, token)
 }
 
 let keepScreenOnWatch: (() => void) | undefined
@@ -394,9 +401,38 @@ function tapRight(): void {
   runPageAction(pageActionForTapZone('right'))
 }
 
+function usesOwnPageKeys(target: HTMLElement | null) {
+  return target?.isContentEditable || !!target?.closest?.(
+    'input, textarea, select, .n-slider, [role="slider"], [role="textbox"], [role="combobox"], [role="spinbutton"]',
+  )
+}
+
+function focusReader(entering = false) {
+  const reader = readerWindow.value
+  if (!reader || !store.activeReaderTarget || document.visibilityState !== 'visible') return
+  // 元素焦点和 Android 的 WebView 焦点分别补齐，原生端会保留已有焦点。
+  try {
+    window.JmAndroid?.requestReaderFocus?.()
+  } catch (error) {
+    console.error('请求阅读器原生焦点失败', error)
+  }
+  const active = document.activeElement as HTMLElement | null
+  if (active && active !== document.body && active !== document.documentElement) {
+    // 打开后保留阅读控件或输入焦点。切章和回到前台时只补空缺焦点。
+    if (!entering || reader.contains(active) || usesOwnPageKeys(active)) return
+    previousFocus = active
+  }
+  reader.focus({ preventScroll: true })
+}
+
+watch(loading, (isLoading) => {
+  if (!isLoading) focusReader()
+}, { flush: 'post' })
+
 function handleKeyDown(e: KeyboardEvent) {
-  if (e.ctrlKey || e.metaKey || e.altKey) return
-  if ((e.target as HTMLElement | null)?.closest?.('.n-slider, [role="slider"]')) return
+  if (!store.activeReaderTarget || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+  const target = e.target as HTMLElement | null
+  if (usesOwnPageKeys(target) || (e.key === ' ' && target?.closest?.('button, [role="button"], summary'))) return
   const action = pageActionForKey(e.key)
   if (!action) return
   // 空格/PageDown/PageUp 会滚动页面，必须阻止默认行为
@@ -408,7 +444,7 @@ watch(
   () => store.activeReaderTarget,
   (target) => {
     if (target) {
-      loadChapter(target.comicId, target.chapterId, target.page ?? 1)
+      loadChapter(target)
     } else {
       flushProgress()
       chapterGeneration++
@@ -441,7 +477,14 @@ onMounted(() => {
   )
   // 阅读器一打开就进入沉浸式；退出时必须恢复系统栏，否则状态栏会一直消失
   applyFullscreen()
+  focusReader(true)
   unsubscribeVolumeKeys = onVolumeKeyPage((action) => runPageAction(action))
+})
+
+onBeforeUnmount(() => {
+  if (previousFocus?.isConnected && readerWindow.value?.contains(document.activeElement)) {
+    previousFocus.focus({ preventScroll: true })
+  }
 })
 
 onUnmounted(() => {
@@ -471,7 +514,9 @@ onUnmounted(() => {
 <template>
   <div class="reader-backdrop" @click="store.closeReader">
     <div
+      ref="readerWindow"
       class="reader-window maximized"
+      tabindex="-1"
       @click.stop>
       <!-- Window Header -->
       <header
