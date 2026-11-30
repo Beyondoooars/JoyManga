@@ -5,6 +5,7 @@ import { getErrorMessage } from '../utils/errors.ts'
 
 export function createLibrary(pickedComic: Ref<Comic | undefined>) {
   const downloadedComics = ref<Comic[]>([])
+  const downloadedLibraryRoot = ref<string>()
   const downloadedComicsLoaded = ref(false)
   const downloadedLibraryComplete = ref<boolean>()
   // 磁盘书库已变化（下载完成/删除/整合结束），列表需要重新扫描才能反映。
@@ -80,6 +81,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
           throw result.error
         }
         downloadedLibraryComplete.value = result.data.complete
+        downloadedLibraryRoot.value = result.data.root
         downloadedComics.value = result.data.comics
         downloadedComicsLoaded.value = true
         downloadedComicsStale.value = false
@@ -124,6 +126,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
       sessionDownloadedComicIds.value.clear()
       sessionRemovedComicIds.value.clear()
       downloadedComics.value = []
+      downloadedLibraryRoot.value = undefined
       downloadedComicsLoaded.value = false
       downloadedLibraryComplete.value = undefined
       libraryRefreshError.value = ''
@@ -228,6 +231,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>) {
 
   return {
     downloadedComics,
+    downloadedLibraryRoot,
     downloadedComicsLoaded,
     downloadedComicsStale,
     libraryRefreshError,

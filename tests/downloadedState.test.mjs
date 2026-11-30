@@ -5,7 +5,7 @@ import { commands, events } from '../src/bindings.ts'
 import { useStore } from '../src/store.ts'
 
 const ok = (data) => ({ status: 'ok', data })
-const snapshot = (comics, complete = true) => ({ comics, complete })
+const snapshot = (comics, complete = true, root = 'library') => ({ comics, complete, root })
 
 function deferred() {
   let resolve

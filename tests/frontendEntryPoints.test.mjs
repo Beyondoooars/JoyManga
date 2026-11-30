@@ -34,7 +34,16 @@ const vueLoader = registerHooks({
       inlineTemplate: true,
       templateOptions: { compilerOptions: { hoistStatic: false } },
     })
-    const source = ts.transpileModule(script.content, {
+    let content = script.content
+    if (filename.endsWith('DownloadedComicCard.vue')) {
+      content = content.replace('import { NDropdown, useMessage }', 'import { useMessage }')
+      content = `
+        import { h as menuNode } from 'vue'
+        const NDropdown = (_, { attrs }) => attrs.show && menuNode('div', attrs.options.map((option) =>
+          menuNode('button', { disabled: option.disabled, onClick: () => attrs.onSelect(option.key) }, option.label)))
+      ` + content
+    }
+    const source = ts.transpileModule(content, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
     }).outputText
     return { format: 'module', source, shortCircuit: true }
@@ -48,6 +57,7 @@ const { default: SettingsDataPanel } = await import('../src/panes/settings/Setti
 const { default: SettingsNetworkPanel } = await import('../src/panes/settings/SettingsNetworkPanel.vue')
 const { default: ReaderDialog } = await import('../src/dialogs/ReaderDialog.vue')
 const { default: WeeklyPane } = await import('../src/panes/WeeklyPane.vue')
+const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPane/components/DownloadedComicCard.vue')
 vueLoader.deregister()
 
 function node(type, text = '') {
@@ -153,6 +163,87 @@ const failed = (err_message) => ({ status: 'error', error: { err_title: '失败'
 const config = { revision: 1, downloadDir: 'library', readingDirection: 'LeftToRight', readingMode: 'Paginated' }
 const backupPath = '/test/backup.json'
 const progress = { comicId: 70, chapterId: 71, page: 2, totalPages: 4, comicTitle: '漫画', chapterTitle: '第一话', updatedAt: 1 }
+
+test('manual archive sends the card root when the config event is late and invalidates an open menu on change', async (t) => {
+  windowEvents.history = { pushState() {} }
+  windowEvents.location = { href: 'http://localhost/' }
+  t.after(() => {
+    delete windowEvents.history
+    delete windowEvents.location
+  })
+  const rootA = '/library-a'
+  const rootB = '/library-b'
+  const comicIn = (root) => ({
+    id: 70, name: '漫画', isDownloaded: true, comicDownloadDir: root,
+    chapterInfos: [1, 2].map((order) => ({
+      chapterId: 70 + order, order, chapterTitle: String(order),
+      isDownloaded: true, chapterDownloadDir: `${root}/chapter-${order}.cbz`,
+    })),
+  })
+  let backendRoot = rootA
+  const invoke = t.mock.fn(async (command, args) => {
+    if (command === 'get_downloaded_comics') {
+      return { root: backendRoot, complete: true, comics: [comicIn(backendRoot)] }
+    }
+    assert.equal(command, 'promote_comic_archive')
+    assert.equal(args.comicId, 70)
+    if (args.expectedRoot !== backendRoot) throw {
+      err_title: '整本整理失败', err_message: '书库目录已切换', kind: 'Unknown',
+    }
+    return null
+  })
+  const previousInternals = windowEvents.__TAURI_INTERNALS__
+  windowEvents.__TAURI_INTERNALS__ = { invoke }
+  t.after(() => {
+    if (previousInternals === undefined) delete windowEvents.__TAURI_INTERNALS__
+    else windowEvents.__TAURI_INTERNALS__ = previousInternals
+  })
+  const Host = defineComponent({
+    setup() {
+      const store = useStore()
+      return () => h(DownloadedComicCard, {
+        comic: store.downloadedComics[0] ?? comicIn(rootA),
+        libraryRoot: store.downloadedLibraryRoot,
+        checked: false, selectionMode: false,
+      })
+    },
+  })
+  const view = mount(t, Host, { prepare: (store) => store.applyConfig({ ...config, downloadDir: rootA }) })
+  const openMenu = async () => {
+    const button = find(view.root, (el) => el.props['aria-label'] === '更多操作')
+    button.getBoundingClientRect = () => ({ right: 0, bottom: 0 })
+    click(button)
+    await nextTick()
+  }
+  const archive = () => clickButton(view.root, '整理为整本 CBZ')
+  const archiveCalls = () => invoke.mock.calls.filter(({ arguments: args }) => args[0] === 'promote_comic_archive')
+
+  await view.store.refreshDownloadedComics()
+  await nextTick()
+  backendRoot = rootB
+  await openMenu()
+  archive()
+  await settle()
+  assert.equal(view.store.authoritativeConfig.downloadDir, rootA)
+  assert.equal(archiveCalls()[0].arguments[1].expectedRoot, rootA)
+  assert.match(view.message.error.mock.calls[0].arguments[0], /书库目录已切换/)
+  assert.equal(view.message.success.mock.callCount(), 0)
+
+  await openMenu()
+  view.store.applyConfig({ ...config, revision: 2, downloadDir: rootB })
+  await view.store.refreshDownloadedComics()
+  await nextTick()
+  archive()
+  await settle()
+  assert.equal(archiveCalls().length, 1)
+  assert.match(view.message.warning.mock.calls[0].arguments[0], /书库位置已变化/)
+
+  await openMenu()
+  archive()
+  await settle()
+  assert.equal(archiveCalls()[1].arguments[1].expectedRoot, rootB)
+  assert.equal(view.message.success.mock.callCount(), 1)
+})
 
 test('bootstrap reports download status only after its first successful task snapshot', async (t) => {
   const report = t.mock.fn()

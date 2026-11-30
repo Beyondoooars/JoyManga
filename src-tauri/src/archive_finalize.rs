@@ -143,6 +143,23 @@ impl ArchiveFinalizeState {
         Ok(())
     }
 
+    fn begin_manual(
+        &self,
+        tasks: &parking_lot::RwLock<HashMap<i64, crate::download_manager::DownloadTask>>,
+        config: &parking_lot::RwLock<crate::config::Config>,
+        comic_id: i64,
+        expected_root: &Path,
+    ) -> anyhow::Result<ArchiveRun> {
+        let tasks = tasks.write();
+        let root = config.read().download_dir.clone();
+        anyhow::ensure!(
+            root == expected_root,
+            "书库目录已切换，请重新选择要整理的漫画"
+        );
+        self.begin_with_downloads_locked(&tasks, comic_id, &root)
+            .context("该漫画仍有下载或整理任务正在进行，请稍后再试")
+    }
+
     /// 与配置切换共用任务锁。调用者提供同一临界区内取得的根目录。
     pub(crate) fn begin_with_downloads_locked(
         &self,
@@ -226,19 +243,21 @@ fn spawn_finalize(app: AppHandle, run: ArchiveRun, prepared: Option<(Comic, Libr
     });
 }
 
-pub(crate) fn request_manual_finalize(app: &AppHandle, comic_id: i64) -> anyhow::Result<()> {
-    let run = {
-        let manager = app.get_download_manager();
-        let tasks = manager.download_tasks.write();
-        let root = app.get_config().read().download_dir.clone();
-        app.state::<ArchiveFinalizeState>()
-            .begin_with_downloads_locked(&tasks, comic_id, &root)
-            .context("该漫画仍有下载或整理任务正在进行，请稍后再试")?
-    };
+pub(crate) fn request_manual_finalize(
+    app: &AppHandle,
+    comic_id: i64,
+    expected_root: &Path,
+) -> anyhow::Result<()> {
+    let manager = app.get_download_manager();
+    let run = app.state::<ArchiveFinalizeState>().begin_manual(
+        &manager.download_tasks,
+        &app.get_config(),
+        comic_id,
+        expected_root,
+    )?;
     let registered = (|| -> anyhow::Result<_> {
-        let prepared = crate::commands::library_commands::find_local_comic_at(
-            app, &run.root, comic_id, false,
-        )?;
+        let prepared =
+            crate::commands::library_commands::find_archive_comic_at(app, &run.root, comic_id)?;
         app.state::<ArchiveIntentStore>()
             .set_manual(comic_id, &run.root)?;
         Ok(prepared)
@@ -289,15 +308,11 @@ fn finalize_comic_archive(
     }
     let comic = match removed.and_then(|_| {
         if let Some((comic, ticket)) = prepared {
-            if ticket.root == *root
-                && app
-                    .state::<DownloadedLibraryCache>()
-                    .is_same_generation(&ticket)
-            {
+            if ticket.root == *root && app.state::<DownloadedLibraryCache>().is_current(&ticket) {
                 return Ok(comic);
             }
         }
-        crate::commands::library_commands::find_local_comic_at(app, root, comic_id, false)
+        crate::commands::library_commands::find_archive_comic_at(app, root, comic_id)
             .map(|(comic, _)| comic)
     }) {
         Ok(comic) => comic,
@@ -560,6 +575,28 @@ fn run_finalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_archive_rejects_the_old_card_root_before_registering_same_id() {
+        let state = ArchiveFinalizeState::default();
+        let tasks = parking_lot::RwLock::new(HashMap::new());
+        let first = Path::new("library-a");
+        let second = Path::new("library-b");
+        let mut config = crate::config::Config::default(Path::new("app"));
+        config.download_dir = second.to_path_buf();
+        let config = parking_lot::RwLock::new(config);
+
+        let error = state.begin_manual(&tasks, &config, 7, first).err().unwrap();
+        assert!(error.to_string().contains("书库目录已切换"));
+        assert!(!state.is_any_running());
+        assert!(!state.is_rerun_pending(7));
+
+        let current = state.begin_manual(&tasks, &config, 7, second).unwrap();
+        assert_eq!(current.root, second);
+        assert!(state.begin_manual(&tasks, &config, 7, first).is_err());
+        assert!(!state.is_rerun_pending(7));
+        assert!(!state.finish_or_rerun(&tasks.read(), &current));
+    }
 
     #[test]
     fn rerun_keeps_original_root_reserved_until_the_last_worker_finishes() {

@@ -29,12 +29,14 @@ use crate::types::{DailyCheckInOutcome, DailyCheckInState, FavoriteSort, SearchS
 pub(crate) mod crypto;
 mod daily_check_in;
 mod domains;
+mod favorite;
 mod session;
 
 pub(crate) use crypto::APP_TOKEN_SECRET;
 use crypto::{api_token, decrypt_data};
 use daily_check_in::reconcile_daily_check_in;
 use domains::{load_cached_api_domains, preset_mode_for_domain};
+use favorite::{can_failover_favorite_write, reconcile_favorite_write};
 pub(crate) use session::SessionIdentity;
 use session::{read_with_auth_refresh, refresh_already_completed, SessionState};
 
@@ -203,6 +205,7 @@ enum ApiPath {
     GetChapter,
     GetScrambleId,
     GetFavoriteFolder,
+    ToggleFavorite,
     GetWeeklyInfo,
     GetWeekly,
     Setting,
@@ -217,7 +220,7 @@ impl ApiPath {
             ApiPath::GetComic => "/album",
             ApiPath::GetChapter => "/chapter",
             ApiPath::GetScrambleId => "/chapter_view_template",
-            ApiPath::GetFavoriteFolder => "/favorite",
+            ApiPath::GetFavoriteFolder | ApiPath::ToggleFavorite => "/favorite",
             ApiPath::GetWeeklyInfo => "/week",
             ApiPath::GetWeekly => "/week/filter",
             ApiPath::Setting => "/setting",
@@ -235,10 +238,28 @@ impl ApiPath {
             ApiPath::GetChapter => "获取章节",
             ApiPath::GetScrambleId => "获取图片信息",
             ApiPath::GetFavoriteFolder => "获取收藏夹",
+            ApiPath::ToggleFavorite => "收藏/取消收藏",
             ApiPath::GetWeeklyInfo | ApiPath::GetWeekly => "获取每周必看信息",
             ApiPath::Setting => "获取设置",
             ApiPath::DailyCheckInStatus => "获取签到状态",
             ApiPath::DailyCheckIn => "签到",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CandidateFailover {
+    RouteError,
+    FavoriteWrite,
+    Disabled,
+}
+
+impl CandidateFailover {
+    fn allows(self, error: &anyhow::Error) -> bool {
+        match self {
+            Self::RouteError => true,
+            Self::FavoriteWrite => can_failover_favorite_write(error),
+            Self::Disabled => false,
         }
     }
 }
@@ -514,18 +535,15 @@ impl JmClient {
     ) -> anyhow::Result<(reqwest::Response, u64)> {
         let tokenparam = format!("{ts},{}", self.app_version());
         let token = api_token(ts, path == ApiPath::GetScrambleId);
-        let (login_revision, avs) = {
-            let session = self.session.read();
-            if let Some(identity) = identity {
-                identity.ensure_current(&session, path.action_name())?;
-            }
-            (session.login_revision, session.token.clone())
-        };
+        let (login_revision, avs) = self
+            .session
+            .read()
+            .request_credentials(identity, path.action_name())?;
         let path_str = path.as_str();
         let is_credential_login = path_str == "/login" && form.is_some();
         let url = format!("https://{api_domain}{path_str}");
-        let mut request = if path == ApiPath::DailyCheckIn {
-            // 不让重定向或传输层重试重放签到请求。
+        let mut request = if matches!(path, ApiPath::DailyCheckIn | ApiPath::ToggleFavorite) {
+            // 不让重定向或传输层重试重放非幂等写入。
             let client = api_reqwest_client_builder(&self.app)
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -585,13 +603,14 @@ impl JmClient {
         F: FnMut(String, u64) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<T>>,
     {
-        self.run_candidates(true, true, &mut attempt).await
+        self.run_candidates(true, CandidateFailover::RouteError, &mut attempt)
+            .await
     }
 
     async fn run_candidates<T, Fut, F>(
         &self,
         retry: bool,
-        allow_failover: bool,
+        failover: CandidateFailover,
         attempt: &mut F,
     ) -> anyhow::Result<T>
     where
@@ -621,7 +640,7 @@ impl JmClient {
                 }
                 Err(error) if is_route_unreachable(&error) => {
                     self.record_failure_if_current(network_epoch, &candidate);
-                    if !allow_failover {
+                    if !failover.allows(&error) {
                         return Err(error);
                     }
                     tracing::warn!(
@@ -690,18 +709,22 @@ impl JmClient {
         .await
     }
 
-    /// 禁用中间件重试。签到禁止换线重放，其他调用沿用各自的线路选择策略。
+    /// 禁用中间件重试。签到只发一次，收藏仅在可确认请求未执行时换线。
     async fn post_without_retry_parsed<T: serde::de::DeserializeOwned>(
         &self,
         path: ApiPath,
         query: Option<serde_json::Value>,
         payload: Option<serde_json::Value>,
         action: &str,
-        identity: Option<&SessionIdentity>,
+        identity: &SessionIdentity,
     ) -> anyhow::Result<T> {
         self.run_candidates(
             false,
-            path != ApiPath::DailyCheckIn,
+            match path {
+                ApiPath::DailyCheckIn => CandidateFailover::Disabled,
+                ApiPath::ToggleFavorite => CandidateFailover::FavoriteWrite,
+                _ => CandidateFailover::RouteError,
+            },
             &mut |api_domain, ts| {
                 let query = query.clone();
                 let payload = payload.clone();
@@ -715,7 +738,7 @@ impl JmClient {
                             ts,
                             false,
                             &api_domain,
-                            identity,
+                            Some(identity),
                         )
                         .await?;
                     parse_encrypted_resp_with_revision(http_resp, ts, action, login_revision).await
@@ -843,6 +866,9 @@ impl JmClient {
         for (index, candidate) in candidates.iter().enumerate() {
             let attempt_started = Instant::now();
             self.ensure_login_attempt_valid(config, generation, network_epoch)?;
+            if let Some(identity) = refresh {
+                self.ensure_current_session(identity, "会话刷新")?;
+            }
             tracing::info!(
                 generation,
                 attempt = index + 1,
@@ -868,6 +894,9 @@ impl JmClient {
             // 请求发出后网络路径可能已经切换（例如手动代理被跳过）：旧客户端
             // 拿到的结果不能提交会话，也不能写回新路径的健康状态。
             self.ensure_login_attempt_valid(config, generation, network_epoch)?;
+            if let Some(identity) = refresh {
+                self.ensure_current_session(identity, "会话刷新")?;
+            }
             match result {
                 Ok(profile) => {
                     tracing::info!(
@@ -1050,7 +1079,7 @@ impl JmClient {
         identity: &SessionIdentity,
     ) -> anyhow::Result<GetUserProfileRespData> {
         let mut profile: GetUserProfileRespData = self
-            .post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料", Some(identity))
+            .post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料", identity)
             .await?;
         let config = self.app.get_config();
         {
@@ -1074,33 +1103,34 @@ impl JmClient {
         Ok(profile)
     }
 
-    async fn refresh_session(&self, epoch: u64, login_revision: u64) -> anyhow::Result<()> {
-        self.ensure_session_epoch_for(epoch, "会话刷新")?;
+    async fn refresh_session(
+        &self,
+        identity: &SessionIdentity,
+        login_revision: u64,
+    ) -> anyhow::Result<()> {
+        self.ensure_current_session(identity, "会话刷新")?;
         let _guard = self.auth_lock.lock().await;
-        // 等待锁期间可能已退出登录或切换了账号，必须先复核会话代际，再判断同账号去重。
-        self.ensure_session_epoch_for(epoch, "会话刷新")?;
-        if refresh_already_completed(&self.session.read(), epoch, login_revision) {
-            return Ok(());
-        }
-        let (identity, expected_account) = {
+        // 等待期间可能已切换会话。在同一临界区核对身份、去重和读取账号凭据。
+        let (config, generation) = {
+            let config = self.app.get_config();
+            let config = config.read();
             let state = self.session.read();
-            let identity = state.identity().context("会话已退出，请重新登录")?;
-            anyhow::ensure!(identity.epoch == epoch, "账号已改变，请重新登录");
-            (identity, state.login_account.clone())
+            identity.ensure_current(&state, "会话刷新")?;
+            if refresh_already_completed(&state, identity.epoch, login_revision) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                config.auto_login
+                    && !config.username.trim().is_empty()
+                    && !config.password.is_empty()
+                    && state.login_account == config.username.trim(),
+                "登录已失效，请重新登录"
+            );
+            (config.clone(), self.auth_generation.load(Ordering::SeqCst))
         };
-        let config = self.app.get_config().read().clone();
-        anyhow::ensure!(
-            config.auto_login && !config.username.is_empty() && !config.password.is_empty(),
-            "登录已失效，请重新登录"
-        );
-        anyhow::ensure!(
-            expected_account.is_empty() || expected_account == config.username.trim(),
-            "登录已失效，请重新登录"
-        );
         let mut cancellation = self.auth_cancel.subscribe();
-        let generation = self.auth_generation.load(Ordering::SeqCst);
         tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &config.username, &config.password, generation, Some(&identity))) => {
+            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &config.username, &config.password, generation, Some(identity))) => {
                 result.map_err(|_| anyhow!("刷新登录超时"))??; Ok(())
             },
             _ = cancellation.wait_for(|&cancel_gen| cancel_gen > generation) => {
@@ -1116,104 +1146,56 @@ impl JmClient {
         session_epoch: u64,
     ) -> anyhow::Result<FavoriteChangedEvent> {
         anyhow::ensure!(aid > 0, "本地导入漫画不能加入云端收藏");
+        let identity = self.require_session("收藏操作")?;
+        anyhow::ensure!(
+            identity.epoch == session_epoch,
+            "账号已改变或退出，请重新确认收藏操作"
+        );
         let _guard = self.favorite_lock.lock().await;
-        self.ensure_session_epoch(session_epoch)?;
-        let reconcile_after_error = |error: anyhow::Error| async move {
-            let verified = self.get_comic(aid).await;
-            self.ensure_session_epoch(session_epoch)?;
-            match verified {
-                Ok(comic) => {
-                    let _ = FavoriteChangedEvent {
-                        comic_id: aid,
-                        is_favorite: comic.is_favorite,
-                        session_epoch,
-                    }
-                    .emit(&self.app);
-                    if comic.is_favorite == desired {
-                        Ok(comic.is_favorite)
-                    } else {
-                        Err(error.context("收藏操作未确认成功，已重新核对状态"))
-                    }
-                }
-                Err(_) => Err(error.context("收藏结果未知，请刷新状态后重试；未重复提交操作")),
-            }
-        };
-
-        let before = match self.get_comic(aid).await {
-            Err(error) if is_authentication_error(&error) => {
-                let revision =
-                    request_login_revision(&error).context("认证失败缺少请求登录代际")?;
-                self.refresh_session(session_epoch, revision).await?;
-                self.ensure_session_epoch(session_epoch)?;
-                self.get_comic(aid).await
-            }
-            other => other,
-        }
-        .context("核对云端收藏状态失败")?;
-        self.ensure_session_epoch(session_epoch)?;
-        let toggle_to_desired = || async {
-            let result = match self
-                .toggle_favorite_comic_with_auth_retry(aid, session_epoch)
-                .await
-            {
-                Ok(response) => response.into_is_favorite(),
-                Err(error) => return reconcile_after_error(error).await,
-            };
-            match result {
-                Ok(actual) => Ok(actual),
-                Err(error) => reconcile_after_error(error).await,
-            }
-        };
-        let mut actual = if before.is_favorite == desired {
-            desired
+        self.ensure_current_session(&identity, "收藏操作")?;
+        let before = self
+            .get_favorite_status(aid, &identity)
+            .await
+            .context("核对云端收藏状态失败")?;
+        let reconciled = if before == desired {
+            Ok((desired, None))
         } else {
-            toggle_to_desired().await?
+            let written = self
+                .toggle_favorite_comic(aid, &identity)
+                .await
+                .and_then(ToggleFavoriteRespData::into_is_favorite);
+            let operation_identity = &identity;
+            reconcile_favorite_write(desired, written, |revision| async move {
+                if let Some(revision) = revision {
+                    self.refresh_session(operation_identity, revision).await?;
+                }
+                self.get_favorite_status(aid, operation_identity).await
+            })
+            .await
         };
-        if before.is_favorite != desired && actual != desired {
-            actual = toggle_to_desired().await?;
-        }
-        self.ensure_session_epoch(session_epoch)?;
+        self.ensure_current_session(&identity, "收藏操作")?;
+        let (actual, failure) = reconciled?;
         let event = FavoriteChangedEvent {
             comic_id: aid,
             is_favorite: actual,
-            session_epoch,
+            session_epoch: identity.epoch,
         };
         let _ = event.emit(&self.app);
-        anyhow::ensure!(
-            actual == desired,
-            "服务端返回的收藏状态与目标不一致，请刷新后重试"
-        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
         Ok(event)
     }
 
-    async fn toggle_favorite_comic_with_auth_retry(
+    async fn get_favorite_status(
         &self,
         aid: i64,
-        session_epoch: u64,
-    ) -> anyhow::Result<ToggleFavoriteRespData> {
-        match self.toggle_favorite_comic(aid).await {
-            Err(error) if is_authentication_error(&error) => {
-                let revision =
-                    request_login_revision(&error).context("认证失败缺少请求登录代际")?;
-                self.refresh_session(session_epoch, revision).await?;
-                self.ensure_session_epoch(session_epoch)?;
-                self.toggle_favorite_comic(aid).await
-            }
-            other => other,
-        }
-    }
-
-    fn ensure_session_epoch(&self, epoch: u64) -> anyhow::Result<()> {
-        self.ensure_session_epoch_for(epoch, "收藏操作")
-    }
-
-    fn ensure_session_epoch_for(&self, epoch: u64, action: &str) -> anyhow::Result<()> {
-        let state = self.session.read();
-        anyhow::ensure!(
-            state.epoch == epoch && state.profile.is_some(),
-            "账号已改变或退出，请重新确认{action}"
-        );
-        Ok(())
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<bool> {
+        let comic: GetComicRespData = self
+            .get_with_auth_refresh(ApiPath::GetComic, json!({"id": aid}), identity)
+            .await?;
+        Ok(comic.is_favorite)
     }
 
     /// 当月签到面板。`GET /daily?user_id=...`
@@ -1265,7 +1247,7 @@ impl JmClient {
                 None,
                 Some(payload),
                 "签到",
-                Some(&identity),
+                &identity,
             ),
             self.get_daily_check_in_for(&identity),
         )
@@ -1407,10 +1389,9 @@ impl JmClient {
         identity: &SessionIdentity,
     ) -> anyhow::Result<T> {
         let fetch = || self.jm_get_in_session(path, Some(query.clone()), Some(identity));
-        let result = read_with_auth_refresh(fetch, |revision| {
-            self.refresh_session(identity.epoch, revision)
-        })
-        .await;
+        let result =
+            read_with_auth_refresh(fetch, |revision| self.refresh_session(identity, revision))
+                .await;
         self.ensure_current_session(identity, path.action_name())?;
         result
     }
@@ -1431,16 +1412,20 @@ impl JmClient {
         self.jm_get_parsed(ApiPath::GetWeekly, Some(query)).await
     }
 
-    pub async fn toggle_favorite_comic(&self, aid: i64) -> anyhow::Result<ToggleFavoriteRespData> {
+    async fn toggle_favorite_comic(
+        &self,
+        aid: i64,
+        identity: &SessionIdentity,
+    ) -> anyhow::Result<ToggleFavoriteRespData> {
         let form = json!({
             "aid": aid,
         });
         self.post_without_retry_parsed(
-            ApiPath::GetFavoriteFolder,
+            ApiPath::ToggleFavorite,
             None,
             Some(form),
-            "收藏/取消收藏",
-            None,
+            ApiPath::ToggleFavorite.action_name(),
+            identity,
         )
         .await
     }

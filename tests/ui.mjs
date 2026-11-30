@@ -466,7 +466,8 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'get_logs_dir_size') return 0
   if (command === 'clear_logs' || command === 'clear_cache') return null
   if (command === 'backup_app_data') return `${config.downloadDir}/joymanga-backup-mock.json`
-  if (command === 'restore_app_data') return { config: structuredClone(config), readingState: null }
+  if (command === 'restore_app_data')
+    return { config: structuredClone(config), readingState: null, archiveIntentsRestored: 0, backupVersion: 2 }
   if (command === 'reset_app_state') {
     const previousRoot = config.downloadDir
     Object.assign(config, structuredClone(defaultConfig), { revision: ++revision })
@@ -512,7 +513,7 @@ window.__uiFixtureInvoke = async (command, args) => {
     externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir })
     const imported = importsByRoot.get(config.downloadDir)
     const localComics = imported ? [imported, ...comics] : comics
-    return { comics: structuredClone(localComics.filter((comic) => !removedComics.has(comic.id))), complete: true }
+    return { comics: structuredClone(localComics.filter((comic) => !removedComics.has(comic.id))), complete: true, root: config.downloadDir }
   }
   if (command === 'get_download_tasks') return structuredClone(tasks)
   if (command === 'save_config') {
@@ -697,7 +698,13 @@ window.__uiFixtureInvoke = async (command, args) => {
     externalOpenTrace.push({ action: 'commit', libraryDir: root })
     return { imported: 1, skipped: 0, errors: [], comicIds: [-100] }
   }
-  if (command === 'download_comic' || command === 'download_all_favorites' || command === 'promote_comic_archive')
+  if (command === 'promote_comic_archive') {
+    if (args.expectedRoot !== config.downloadDir) {
+      throw { err_title: '整本整理失败', err_message: '书库目录已切换，请重新选择要整理的漫画', kind: 'Unknown' }
+    }
+    return null
+  }
+  if (command === 'download_comic' || command === 'download_all_favorites')
     return null
   if (command === 'create_download_task') {
     let task = tasks.find((item) => item.chapterInfo.chapterId === args.chapterId)

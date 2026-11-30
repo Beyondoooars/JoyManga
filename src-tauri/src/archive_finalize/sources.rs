@@ -256,10 +256,10 @@ pub(super) fn resolve_merged_target(root: &Path, comic: &Comic) -> anyhow::Resul
         utils::truncate_utf8_by_bytes(&title, MAX_TOTAL_BYTES.saturating_sub(id_suffix.len())),
         id_suffix
     ));
-    if !plain.exists() || archive_belongs_to_comic(&plain, comic.id) {
+    if available_archive_target(&plain, comic.id)? {
         return Ok(plain);
     }
-    if !with_id.exists() || archive_belongs_to_comic(&with_id, comic.id) {
+    if available_archive_target(&with_id, comic.id)? {
         return Ok(with_id);
     }
     Err(anyhow!(
@@ -267,11 +267,17 @@ pub(super) fn resolve_merged_target(root: &Path, comic: &Comic) -> anyhow::Resul
     ))
 }
 
-fn archive_belongs_to_comic(path: &Path, comic_id: i64) -> bool {
-    crate::comic_scanner::read_merged_archive_identity(path)
-        .ok()
-        .flatten()
-        .is_some_and(|(id, _)| id == comic_id)
+fn available_archive_target(path: &Path, comic_id: i64) -> anyhow::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            crate::comic_scanner::read_merged_archive_identity(path)
+                .map(|identity| identity.is_some_and(|(id, _)| id == comic_id))
+                .with_context(|| format!("无法核验合并目标 `{}`，保留原文件", path.display()))
+        }
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error).with_context(|| format!("无法检查合并目标 `{}`", path.display())),
+    }
 }
 
 pub(super) fn cleanup_candidates(
@@ -346,9 +352,16 @@ mod tests {
         zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(&serde_json::to_vec(&comic).unwrap()).unwrap();
-        zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"page").unwrap();
+        for chapter in &comic.chapter_infos {
+            let name = if chapter_ids.len() == 1 {
+                "0001.jpg".to_owned()
+            } else {
+                format!("[{:02}] {}/0001.jpg", chapter.order, chapter.chapter_title)
+            };
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page").unwrap();
+        }
         zip.finish().unwrap();
     }
 
@@ -610,6 +623,100 @@ mod tests {
             .cleanup_plan(comic_id, &root)
             .is_none());
         std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn archive_scan_waits_for_an_unreadable_wider_target_and_rescans_the_same_path() {
+        use crate::commands::library_commands::scan_downloaded_comics;
+
+        let scratch =
+            std::env::temp_dir().join(format!("jm-archive-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = scratch.canonicalize().unwrap();
+        let target = root.join("书.cbz");
+        let loose = root.join("独立第2话.cbz");
+        make_merged_book(&target, 8, &[801, 802]);
+        let original = std::fs::read(&target).unwrap();
+        let comic = Comic {
+            id: 8,
+            name: "书".into(),
+            chapter_infos: vec![chapter(802, "第2话", 2, &loose)],
+            ..Comic::default()
+        };
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&loose).unwrap());
+        for (name, data) in [
+            ("元数据.json", serde_json::to_vec(&comic).unwrap()),
+            ("chapter.json", br#"{"comicId":8,"chapterId":802}"#.to_vec()),
+            ("0001.jpg", b"updated page".to_vec()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&data).unwrap();
+        }
+        zip.finish().unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&target)
+                .unwrap();
+            let partial = scan_downloaded_comics(&root).unwrap();
+            assert!(partial.io_gap.is_some());
+            assert!(partial.require_archive_completeness().is_err());
+            assert!(resolve_merged_target(&root, &comic).is_err());
+            drop(locked);
+            assert_eq!(std::fs::read(&target).unwrap(), original);
+            scan_downloaded_comics(&root)
+                .unwrap()
+                .require_archive_completeness()
+                .unwrap();
+        }
+
+        std::fs::write(&target, b"unreadable during scan").unwrap();
+        let partial = scan_downloaded_comics(&root).unwrap();
+        assert_eq!(partial.comics[0].chapter_infos[0].chapter_id, 802);
+        assert!(partial.require_archive_completeness().is_err());
+        assert!(resolve_merged_target(&root, &comic).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"unreadable during scan");
+        assert!(loose.is_file());
+
+        std::fs::write(&target, original).unwrap();
+        // 让扫描确定性地优先选独立第 2 话，同时保留整本中的第 1 话。
+        std::fs::File::options()
+            .write(true)
+            .open(&loose)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        let scanned = scan_downloaded_comics(&root).unwrap();
+        scanned.require_archive_completeness().unwrap();
+        let comic = scanned
+            .comics
+            .into_iter()
+            .find(|item| item.id == 8)
+            .unwrap();
+        assert_eq!(
+            comic.chapter_infos[1].chapter_download_dir.as_deref(),
+            Some(loose.as_path())
+        );
+        let finalized =
+            run_finalize(&root, &comic, None, |_| Ok(()), || Ok(()), |_, _| {}).unwrap();
+        assert_eq!(finalized.path, target);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&target).unwrap()).unwrap();
+        let read_page = |zip: &mut zip::ZipArchive<std::fs::File>, name| {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(read_page(&mut zip, "[01] 第1话/0001.jpg"), b"page");
+        assert_eq!(read_page(&mut zip, "[02] 第2话/0001.jpg"), b"updated page");
+        drop(zip);
+        assert!(!loose.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

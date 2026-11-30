@@ -86,6 +86,7 @@ impl DownloadedLibraryCache {
         Self::accepts(&self.0.read(), ticket)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_same_generation(&self, ticket: &LibraryScanTicket) -> bool {
         self.0.read().generation == ticket.generation
     }

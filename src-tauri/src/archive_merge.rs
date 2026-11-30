@@ -75,81 +75,94 @@ fn validate_merge_target(
     chapters: &[&ChapterInfo],
     path: &Path,
 ) -> anyhow::Result<()> {
-    if !path.exists() {
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "合并目标不是普通文件，保留原件"
+    );
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let is_standalone = match archive.by_name("chapter.json") {
+        Ok(_) => true,
+        Err(zip::result::ZipError::FileNotFound) => false,
+        Err(error) => return Err(error).context("无法核验目标的章节身份"),
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TargetMetadata {
+        id: i64,
+        #[serde(default)]
+        chapter_infos: Vec<ChapterInfo>,
+    }
+    let mut entry = archive
+        .by_name("元数据.json")
+        .context("目标文件没有可确认的漫画身份，保留原文件")?;
+    let size = entry.size();
+    let metadata: TargetMetadata = serde_json::from_slice(&crate::image_data::read_limited(
+        &mut entry,
+        size,
+        crate::image_data::MAX_METADATA_BYTES,
+    )?)
+    .context("无法解析目标归档的章节清单")?;
+    drop(entry);
+    ensure!(metadata.id == comic.id, "目标文件属于其他漫画，保留原文件");
+
+    if is_standalone {
+        let identity = crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?;
+        let target = path.canonicalize()?;
+        ensure!(
+            matches!(chapters, [chapter] if identity == Some((comic.id, chapter.chapter_id))
+                && chapter.chapter_download_dir.as_ref().is_some_and(|source| source.canonicalize().is_ok_and(|path| path == target))),
+            "合并文件不能覆盖其他独立章节"
+        );
         return Ok(());
     }
-    let target = std::fs::canonicalize(path)?;
-    let mut matching_chapters = Vec::new();
-    for chapter in chapters {
-        let source = chapter
-            .chapter_download_dir
-            .as_ref()
-            .context("章节没有本地路径")?;
-        if std::fs::canonicalize(source)? == target {
-            matching_chapters.push(*chapter);
-        }
-    }
 
-    // 单次打开目标 ZIP 并读取 chapter.json 与 元数据.json，消除多话复用时上百次重开归档。
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    let identity = if matching_chapters.is_empty() {
-        None
-    } else {
-        crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?
-    };
-    let metadata_bytes = match archive.by_name("元数据.json") {
-        Ok(mut entry) => {
-            let size = entry.size();
-            Some(crate::image_data::read_limited(
-                &mut entry,
-                size,
-                crate::image_data::MAX_METADATA_BYTES,
-            )?)
-        }
-        Err(_) => None,
-    };
-
-    if !matching_chapters.is_empty() {
-        if let Some(identity) = identity {
-            ensure!(
-                chapters.len() == 1 && identity == (comic.id, matching_chapters[0].chapter_id),
-                "合并文件不能覆盖原章节"
-            );
-        } else if let Some(bytes) = metadata_bytes.as_deref() {
-            // 无 chapter.json 的整本归档：内嵌的话清单必须全部属于本次重写范围。
-            // 站点下架后本地可能只剩部分话，此时重写会永久丢掉其他话的页面。
-            ensure!(
-                merged_archive_is_not_wider_than_bytes(chapters, bytes)?,
-                "目标归档还包含本次未整理的话，保留原文件"
-            );
-        }
-    }
-
-    let bytes = metadata_bytes
-        .as_deref()
-        .context("目标文件没有可确认的漫画身份，保留原文件")?;
-    let metadata: serde_json::Value = serde_json::from_slice(bytes)?;
+    // 无论目标是否被本次扫描选为来源，都必须保护它内嵌的话清单。
+    let output_ids: HashSet<_> = chapters.iter().map(|chapter| chapter.chapter_id).collect();
     ensure!(
-        metadata["id"].as_i64() == Some(comic.id),
-        "目标文件属于其他漫画，保留原文件"
+        !metadata.chapter_infos.is_empty(),
+        "目标归档缺少可核验的章节清单"
     );
-    Ok(())
-}
-
-/// 目标整本归档内嵌的话清单是否不比本次重写范围更宽。
-///
-/// 整本归档没有 chapter.json，无法用话身份判断归属；若归档里还留着本次未参与
-/// 重写的话（例如站点下架后本地只剩一话），原位重写会永久丢掉那些话的页面。
-fn merged_archive_is_not_wider_than_bytes(
-    chapters: &[&ChapterInfo],
-    bytes: &[u8],
-) -> anyhow::Result<bool> {
-    let embedded: Comic = serde_json::from_slice(bytes)?;
-    let keep: HashSet<i64> = chapters.iter().map(|chapter| chapter.chapter_id).collect();
-    Ok(embedded
+    ensure!(
+        metadata
+            .chapter_infos
+            .iter()
+            .all(|chapter| output_ids.contains(&chapter.chapter_id)),
+        "目标归档还包含本次未整理的话，保留原文件"
+    );
+    let existing_ids: HashSet<_> = metadata
         .chapter_infos
         .iter()
-        .all(|chapter| keep.contains(&chapter.chapter_id)))
+        .map(|chapter| chapter.chapter_id)
+        .collect();
+    let existing_orders: HashSet<_> = metadata
+        .chapter_infos
+        .iter()
+        .map(|chapter| chapter.order)
+        .collect();
+    ensure!(
+        existing_ids.len() == metadata.chapter_infos.len()
+            && existing_orders.len() == metadata.chapter_infos.len(),
+        "目标归档的章节身份或序号重复，保留原文件"
+    );
+    // 章节目录也必须与内嵌清单吻合，避免未登记的页面被覆盖。
+    let mut page_orders = HashSet::new();
+    let mut has_flat_pages = false;
+    for name in archive.file_names() {
+        let name = name?;
+        if crate::comic_scanner::is_page_image(&name) {
+            if let Some(order) = crate::comic_scanner::bracket_order(&name) {
+                page_orders.insert(order);
+            } else {
+                has_flat_pages = true;
+            }
+        }
+    }
+    ensure!(
+        (has_flat_pages && page_orders.is_empty() && existing_orders.len() == 1)
+            || (!has_flat_pages && page_orders == existing_orders),
+        "目标归档的页面布局与章节清单不符，保留原文件"
+    );
+    Ok(())
 }
 
 pub(crate) const ARCHIVE_RECEIPT_ENTRY: &str = ".joymanga-archive-receipt";
@@ -191,7 +204,11 @@ fn write_archive(
     mut on_progress: impl FnMut(u32),
 ) -> anyhow::Result<()> {
     validate_merge_sources(comic, downloaded_chapter_infos)?;
-    validate_merge_target(comic, downloaded_chapter_infos, save_path)?;
+    match save_path.symlink_metadata() {
+        Ok(_) => validate_merge_target(comic, downloaded_chapter_infos, save_path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("无法确认合并目标是否可读"),
+    }
     ensure!(!downloaded_chapter_infos.is_empty(), "没有可合并的章节");
     let mut downloaded_chapter_infos = downloaded_chapter_infos.to_vec();
     downloaded_chapter_infos.sort_by_key(|chapter| (chapter.order, chapter.chapter_id));
@@ -894,6 +911,61 @@ mod tests {
         // 归档原样保留，第二话页面还在
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&merged).unwrap()).unwrap();
         assert!(archive.by_name("[02] 二/0001.png").is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn commit_rechecks_a_wider_target_even_when_it_is_not_a_source() {
+        let root = std::env::temp_dir().join(format!("jm-target-race-{}", uuid::Uuid::new_v4()));
+        let source_one = root.join("chapter-one");
+        let source_two = root.join("chapter-two");
+        std::fs::create_dir_all(&source_one).unwrap();
+        std::fs::create_dir_all(&source_two).unwrap();
+        std::fs::write(source_one.join("0001.png"), b"old chapter one").unwrap();
+        std::fs::write(source_two.join("0001.png"), b"independent chapter two").unwrap();
+        let one = ChapterInfo {
+            chapter_id: 201,
+            chapter_title: "一".into(),
+            order: 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(source_one),
+        };
+        let two = ChapterInfo {
+            chapter_id: 202,
+            chapter_title: "二".into(),
+            order: 2,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(source_two),
+        };
+        let comic = Comic {
+            id: 20,
+            name: "多话本".into(),
+            chapter_infos: vec![one.clone(), two.clone()],
+            ..Comic::default()
+        };
+        let old = root.join("old.cbz");
+        let target = root.join("多话本.cbz");
+        write_merged_cbz_archive(&comic, &[&one, &two], &old, |_| {}).unwrap();
+        let wide_bytes = std::fs::read(&old).unwrap();
+
+        std::fs::write(&target, &wide_bytes).unwrap();
+        let error = write_merged_cbz_archive(&comic, &[&two], &target, |_| {}).unwrap_err();
+        assert!(format!("{error:#}").contains("本次未整理的话"));
+        assert_eq!(std::fs::read(&target).unwrap(), wide_bytes);
+
+        std::fs::remove_file(&target).unwrap();
+        write_merged_cbz_archive(&comic, &[&two], &target, |_| {}).unwrap();
+        let mut replaced_before_commit = false;
+        let error = write_merged_cbz_archive(&comic, &[&two], &target, |_| {
+            let _guard = crate::atomic_fs::commit_guard(&target);
+            std::fs::write(&target, &wide_bytes).unwrap();
+            replaced_before_commit = true;
+        })
+        .unwrap_err();
+        assert!(replaced_before_commit);
+        assert!(format!("{error:#}").contains("拒绝替换已有文件"));
+        assert!(format!("{error:#}").contains("本次未整理的话"));
+        assert_eq!(std::fs::read(&target).unwrap(), wide_bytes);
         std::fs::remove_dir_all(root).unwrap();
     }
 

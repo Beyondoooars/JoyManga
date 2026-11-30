@@ -49,6 +49,17 @@ impl SessionIdentity {
 }
 
 impl SessionState {
+    pub(super) fn request_credentials(
+        &self,
+        identity: Option<&SessionIdentity>,
+        action: &str,
+    ) -> anyhow::Result<(u64, String)> {
+        if let Some(identity) = identity {
+            identity.ensure_current(self, action)?;
+        }
+        Ok((self.login_revision, self.token.clone()))
+    }
+
     pub(super) fn identity(&self) -> Option<SessionIdentity> {
         let uid = &self.profile.as_ref()?.uid;
         (!uid.is_empty()).then(|| SessionIdentity {

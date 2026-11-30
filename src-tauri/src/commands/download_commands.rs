@@ -75,10 +75,11 @@ pub async fn promote_comic_archive(
     app: AppHandle,
     comic_id: i64,
     cbz_mode: CbzMode,
+    expected_root: std::path::PathBuf,
 ) -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let CbzMode::Merge = cbz_mode;
-        crate::archive_finalize::request_manual_finalize(&app, comic_id)
+        crate::archive_finalize::request_manual_finalize(&app, comic_id, &expected_root)
             .map_err(|error| CommandError::from("整本整理失败", error))
     })
     .await

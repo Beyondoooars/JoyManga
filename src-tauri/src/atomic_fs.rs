@@ -328,8 +328,14 @@ where
     F: FnOnce(&Path) -> Result<()>,
 {
     let _guard = replace_guard_for(target_path);
-    if !target_path.exists() {
-        return rename_or_copy_fallback(temp_path, target_path);
+    match target_path.symlink_metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return rename_or_copy_fallback(temp_path, target_path);
+        }
+        Err(error) => {
+            return Err(error).context(format!("无法检查替换目标`{}`", target_path.display()))
+        }
     }
 
     validate_existing(target_path)

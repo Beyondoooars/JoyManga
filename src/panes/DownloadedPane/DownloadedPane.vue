@@ -622,6 +622,7 @@ const pendingCount = computed(() => {
             v-for="comic in currentPageComics"
             :key="comic.id"
             :comic="comic"
+            :library-root="store.downloadedLibraryRoot"
             :checked="checkedIds.has(comic.id)"
             :selection-mode="selectionMode"
             @toggle-check="toggleCheck"

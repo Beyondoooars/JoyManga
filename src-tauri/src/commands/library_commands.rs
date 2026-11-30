@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -22,6 +22,13 @@ pub(crate) struct LibraryScan {
 }
 
 impl LibraryScan {
+    pub(crate) fn require_archive_completeness(&self) -> anyhow::Result<()> {
+        if let Some(reason) = self.io_gap.as_ref().or_else(|| self.skipped.first()) {
+            anyhow::bail!("书库扫描未能核验全部来源，请恢复存储或归档后重试：{reason}");
+        }
+        Ok(())
+    }
+
     fn record_skip(&mut self, message: String, affects_path_index: bool) {
         if affects_path_index {
             self.io_gap.get_or_insert_with(|| message.clone());
@@ -37,7 +44,7 @@ impl LibraryScan {
         );
     }
 
-    fn into_downloaded_snapshot(self) -> CommandResult<DownloadedLibrarySnapshot> {
+    fn into_downloaded_snapshot(self, root: PathBuf) -> CommandResult<DownloadedLibrarySnapshot> {
         let complete = self.io_gap.is_none();
         if let Some(error) = self.io_gap.filter(|_| self.comics.is_empty()) {
             return Err(CommandError::with_kind(
@@ -50,6 +57,7 @@ impl LibraryScan {
         Ok(DownloadedLibrarySnapshot {
             comics: self.comics,
             complete,
+            root,
         })
     }
 }
@@ -59,6 +67,7 @@ pub struct DownloadedLibrarySnapshot {
     pub comics: Vec<Comic>,
     /// 只有完整扫描才能确认未列出的漫画未下载。
     pub complete: bool,
+    pub root: PathBuf,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -68,7 +77,7 @@ pub async fn get_downloaded_comics(app: AppHandle) -> CommandResult<DownloadedLi
     current_library_response(app, "读取本地书库失败", |app, ticket| {
         scan_and_publish(app, ticket, false)
             .map_err(|error| library_storage_error(&ticket.root, error))?
-            .map(LibraryScan::into_downloaded_snapshot)
+            .map(|scan| scan.into_downloaded_snapshot(ticket.root.clone()))
             .transpose()
     })
     .await
@@ -113,7 +122,7 @@ async fn current_library_response<T: Send + 'static>(
 }
 
 pub(crate) fn find_local_comic(app: &AppHandle, comic_id: i64) -> anyhow::Result<Comic> {
-    lookup_local_comic(app, None, comic_id, false).map(|(comic, _)| comic)
+    lookup_local_comic(app, None, comic_id, LocalComicLookup::Visible).map(|(comic, _)| comic)
 }
 
 pub(crate) fn find_local_comic_at(
@@ -122,7 +131,27 @@ pub(crate) fn find_local_comic_at(
     comic_id: i64,
     include_removed: bool,
 ) -> anyhow::Result<(Comic, LibraryScanTicket)> {
-    lookup_local_comic(app, Some(root), comic_id, include_removed)
+    let lookup = if include_removed {
+        LocalComicLookup::IncludeRemoved
+    } else {
+        LocalComicLookup::Visible
+    };
+    lookup_local_comic(app, Some(root), comic_id, lookup)
+}
+
+pub(crate) fn find_archive_comic_at(
+    app: &AppHandle,
+    root: &Path,
+    comic_id: i64,
+) -> anyhow::Result<(Comic, LibraryScanTicket)> {
+    lookup_local_comic(app, Some(root), comic_id, LocalComicLookup::Archive)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalComicLookup {
+    Visible,
+    IncludeRemoved,
+    Archive,
 }
 
 /// 删除流程允许定位已隐藏的漫画。正常路径命中缓存或只扫描一次，失效最多补扫一次。
@@ -130,7 +159,7 @@ fn lookup_local_comic(
     app: &AppHandle,
     expected_root: Option<&Path>,
     comic_id: i64,
-    include_removed: bool,
+    lookup: LocalComicLookup,
 ) -> anyhow::Result<(Comic, LibraryScanTicket)> {
     let cache = app.state::<DownloadedLibraryCache>();
     for _ in 0..LIBRARY_SCAN_ATTEMPTS {
@@ -139,17 +168,23 @@ fn lookup_local_comic(
             expected_root.is_none_or(|root| root == ticket.root),
             "书库目录已切换，请重新选择漫画"
         );
-        if let Some(comic) = cache.comic(&ticket.root, comic_id) {
-            if cache.is_current(&ticket) {
-                return Ok((comic, ticket));
+        // 归档会写入整本包并清理来源，须由本次完整扫描提供来源。
+        if lookup != LocalComicLookup::Archive {
+            if let Some(comic) = cache.comic(&ticket.root, comic_id) {
+                if cache.is_current(&ticket) {
+                    return Ok((comic, ticket));
+                }
+                continue;
             }
-            continue;
         }
-        let scan = scan_and_publish(app, &ticket, include_removed);
+        let scan = scan_and_publish(app, &ticket, lookup == LocalComicLookup::IncludeRemoved);
         if cache.is_current(&ticket) {
             if let Some(scan) =
                 scan.with_context(|| format!("无法读取书库目录 `{}`", ticket.root.display()))?
             {
+                if lookup == LocalComicLookup::Archive {
+                    scan.require_archive_completeness()?;
+                }
                 return scan
                     .comics
                     .into_iter()
@@ -572,7 +607,9 @@ mod end_to_end_scan_tests {
             skipped: vec!["unreadable child".into()],
             io_gap: Some("unreadable child".into()),
         };
-        let error = missing().into_downloaded_snapshot().unwrap_err();
+        let error = missing()
+            .into_downloaded_snapshot("library".into())
+            .unwrap_err();
         assert_eq!(error.kind, crate::errors::CommandErrorKind::Storage);
         assert!(error.err_message.contains("重试"));
 
@@ -581,15 +618,17 @@ mod end_to_end_scan_tests {
             id: 7,
             ..Comic::default()
         });
-        let partial = partial.into_downloaded_snapshot().unwrap();
+        assert!(partial.require_archive_completeness().is_err());
+        let partial = partial.into_downloaded_snapshot("library".into()).unwrap();
         assert_eq!(partial.comics[0].id, 7);
         assert!(!partial.complete);
+        assert_eq!(partial.root, Path::new("library"));
 
         let empty = LibraryScan {
             io_gap: None,
             ..missing()
         }
-        .into_downloaded_snapshot()
+        .into_downloaded_snapshot("library".into())
         .unwrap();
         assert!(empty.comics.is_empty());
         assert!(empty.complete);

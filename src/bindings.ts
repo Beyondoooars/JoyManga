@@ -65,8 +65,8 @@ export const commands = {
    *  对已下载的漫画登记手动整本 CBZ 整理。
    *  供书库的手动「整理为整本」入口使用；下载完成后的自动整理由任务管线触发。
    */
-  promoteComicArchive: (comicId: number, cbzMode: CbzMode) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('promote_comic_archive', { comicId, cbzMode })),
+  promoteComicArchive: (comicId: number, cbzMode: CbzMode, expectedRoot: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('promote_comic_archive', { comicId, cbzMode, expectedRoot })),
   pauseDownloadTask: (chapterId: number) =>
     typedError<null, CommandError>(__TAURI_INVOKE('pause_download_task', { chapterId })),
   resumeDownloadTask: (chapterId: number) =>
@@ -522,6 +522,7 @@ export type DownloadedLibrarySnapshot = {
   comics: Comic[]
   /**  只有完整扫描才能确认未列出的漫画未下载。 */
   complete: boolean
+  root: string
 }
 
 export type ExportLogsResult = {
