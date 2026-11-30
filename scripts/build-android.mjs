@@ -1,14 +1,15 @@
-import { copyFile, mkdir, realpath, lstat, unlink, readdir } from 'node:fs/promises'
+import { copyFile, mkdir, realpath, lstat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveAndroidToolchain } from './android-toolchain.mjs'
 import { createRun } from './run-command.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const compact = process.argv.includes('--test')
 const debug = compact || process.argv.includes('--debug')
 if (process.argv.slice(2).some((arg) => !['--debug', '--release', '--test'].includes(arg))) throw new Error('仅支持 --debug / --release / --test')
-const env = { ...process.env }
-if (process.platform === 'win32' && !env.ANDROID_HOME && env.LOCALAPPDATA) env.ANDROID_HOME = path.join(env.LOCALAPPDATA, 'Android', 'Sdk')
+const { env, llvmStrip } = resolveAndroidToolchain()
+console.log(`Android NDK: ${env.NDK_HOME}`)
 if (compact) {
   // 运行调试签名变体，但使用体积优化的 Rust 构建，避免发出数百 MB 的调试包。
   Object.assign(env, {
@@ -42,17 +43,7 @@ if (stat?.isSymbolicLink()) await unlink(target)
 await copyFile(source, target)
 if (compact) {
   // 测试包仍使用 debug 签名，只去除副本的 DWARF 信息；保留原调试库供诊断。
-  let ndk = env.NDK_HOME || env.ANDROID_NDK_ROOT
-  if (!ndk && env.ANDROID_HOME) {
-    const ndkRoot = path.join(env.ANDROID_HOME, 'ndk')
-    const versions = (await readdir(ndkRoot, { withFileTypes: true })).filter((entry) => entry.isDirectory() && /^\d+\.\d+\.\d+$/.test(entry.name)).map((entry) => entry.name)
-    versions.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-    if (versions.length) ndk = path.join(ndkRoot, versions[0])
-  }
-  if (!ndk) throw new Error('生成小体积测试包需要 NDK_HOME')
-  const platform = process.platform === 'win32' ? 'windows-x86_64' : process.platform === 'darwin' ? 'darwin-x86_64' : 'linux-x86_64'
-  const strip = path.join(ndk, 'toolchains', 'llvm', 'prebuilt', platform, 'bin', process.platform === 'win32' ? 'llvm-strip.exe' : 'llvm-strip')
-  const stripped = await run(strip, ['--strip-all', target], root)
+  const stripped = await run(llvmStrip, ['--strip-all', target], root)
   if (stripped.code !== 0) process.exit(stripped.code)
 }
 console.log('Rust 编译已完成，使用已准备的本地文件打包 Android。')

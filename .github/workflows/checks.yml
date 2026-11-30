@@ -25,7 +25,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec eslint .
@@ -68,32 +68,7 @@ jobs:
           java-version: '17'
 
       - name: Setup Android NDK
-        run: |
-          for d in "$ANDROID_HOME"/cmdline-tools/*/bin "$ANDROID_HOME"/tools/bin; do
-            if [ -x "$d/sdkmanager" ]; then
-              echo "$d" >> "$GITHUB_PATH"
-              export PATH="$d:$PATH"
-              break
-            fi
-          done
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-
-          # 与 android-build.yml 固定同一版本，避免检查与打包使用不同的编译器。
-          NDK_VERSION="29.0.14206865"
-          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
-            sdkmanager "ndk;$NDK_VERSION"
-          fi
-          NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
-          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          API=24
-          {
-            echo "NDK_HOME=$NDK_DIR"
-            echo "ANDROID_NDK_ROOT=$NDK_DIR"
-            echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android$API-clang"
-            echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar"
-            echo "RANLIB_aarch64_linux_android=$TOOLCHAIN/llvm-ranlib"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android$API-clang"
-          } >> "$GITHUB_ENV"
+        run: bash ../scripts/setup-android-ci.sh
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -102,6 +77,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: android-ndk-29
+          key: android-${{ hashFiles('scripts/android-toolchain.properties') }}
 
       - run: cargo check --target aarch64-linux-android
