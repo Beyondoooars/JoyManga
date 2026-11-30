@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::comic_scanner::{
-    import_book_id, pending_import_journal, set_pending_import_journal, IMPORT_PENDING_MARKER,
+    clear_pending_import_journal, import_book_id, pending_import_journal,
+    set_pending_import_journal, IMPORT_PENDING_MARKER,
 };
 use crate::extensions::{PathIsCbz, PathIsImg};
 use crate::library_catalog::LibraryCatalog;
@@ -16,6 +17,7 @@ use crate::types::Comic;
 
 const METADATA: &str = "元数据.json";
 mod copy_receipt;
+mod preservation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Fingerprint {
@@ -85,6 +87,8 @@ struct Owner {
     fingerprints: Option<Vec<Fingerprint>>,
     #[serde(default)]
     atomic_marker: bool,
+    #[serde(default)]
+    reserved_empty_dir: bool,
     created_dir: bool,
     was_removed: bool,
 }
@@ -121,6 +125,7 @@ impl Publication {
             files: files.to_vec(),
             fingerprints: Some(fingerprints.to_vec()),
             atomic_marker: true,
+            reserved_empty_dir: true,
             created_dir: false,
             was_removed,
         };
@@ -252,8 +257,8 @@ impl Publication {
         for (relative, fingerprint) in &self.moved {
             let evidence = self.owner.evidence(&self.journal, relative, *fingerprint)?;
             ensure!(
-                !matches!(evidence, Evidence::Unknown { .. }),
-                "导入文件内容已变化或拷贝不完整，已保留 `{}`，请检查后重试",
+                !evidence.present() || evidence.owned(),
+                "无法确认导入文件归属，已保留 `{}`，请检查后重试",
                 relative.display()
             );
         }
@@ -261,7 +266,7 @@ impl Publication {
             self.owner.cleanup_relative(relative)?;
         }
         for dir in &self.created_chapters {
-            cleanup_empty_dir(&self.owner.target.join(dir))?;
+            self.owner.cleanup_empty_chapter(dir)?;
         }
         self.owner.finish_rollback(&self.journal)
     }
@@ -347,8 +352,29 @@ impl Owner {
     fn retire_private(&self, journal: &Path) -> anyhow::Result<()> {
         copy_receipt::cleanup(journal)?;
         cleanup_file(journal)?;
-        set_pending_import_journal(&self.target, None);
+        clear_pending_import_journal(&self.target, journal);
         Ok(())
+    }
+
+    fn finish_preservation(&self, journal: &Path, preserved: &Path) -> anyhow::Result<()> {
+        tracing::warn!(original = %self.target.display(), preserved = %preserved.display(),
+            "未能确认复制残留的归属，已保全原目录及其内容");
+        (|| -> anyhow::Result<()> {
+            self.retire_private(journal)?;
+            let staging = self.staging();
+            if path_exists(&staging)? {
+                verify_directory(&staging)?;
+                fs::remove_dir_all(staging)?;
+            }
+            preservation::cleanup_record(journal)?;
+            Ok(())
+        })()
+        .with_context(|| {
+            format!(
+                "清理已保全导入的暂存失败，保全位置 `{}`",
+                preserved.display()
+            )
+        })
     }
 
     fn finish_rollback(&self, journal: &Path) -> anyhow::Result<()> {
@@ -368,6 +394,15 @@ impl Owner {
             verify_directory(&dir)?;
         }
         cleanup_file(&self.target.join(relative))
+    }
+
+    fn cleanup_empty_chapter(&self, relative: &Path) -> anyhow::Result<()> {
+        let path = self.target.join(relative);
+        if path_exists(&path)? {
+            verify_directory(&path)?;
+            cleanup_empty_dir(&path)?;
+        }
+        Ok(())
     }
 
     fn evidence(
@@ -406,11 +441,17 @@ impl Owner {
             self.staging().join(relative)
         };
         let source_present = path_exists(&source)?;
-        if (!source_present && complete)
-            || (source_present
-                && copy_receipt::confirms_copy(journal, relative, &path, &source, expected)?)
-        {
+        if !source_present && complete {
             return Ok(Evidence::Owned { complete });
+        }
+        if source_present {
+            match copy_receipt::inspect_copy(journal, relative, &path, &source, expected)? {
+                copy_receipt::CopyEvidence::Owned => return Ok(Evidence::Owned { complete }),
+                copy_receipt::CopyEvidence::Preserve => {
+                    return Ok(Evidence::Preservable { complete })
+                }
+                copy_receipt::CopyEvidence::Unrelated => {}
+            }
         }
         Ok(if complete {
             Evidence::SameBytes
@@ -455,6 +496,7 @@ impl Owner {
 enum Evidence {
     Missing,
     Owned { complete: bool },
+    Preservable { complete: bool },
     SameBytes,
     Unknown { source_present: bool },
 }
@@ -469,7 +511,10 @@ impl Evidence {
     }
 
     fn complete(self) -> bool {
-        matches!(self, Self::Owned { complete: true } | Self::SameBytes)
+        matches!(
+            self,
+            Self::Owned { complete: true } | Self::Preservable { complete: true } | Self::SameBytes
+        )
     }
 }
 
@@ -645,6 +690,9 @@ pub(super) fn recover_target(
     } else {
         return Ok(());
     };
+    if let Some(preserved) = preservation::already_preserved(&owner, &journal)? {
+        return owner.finish_preservation(&journal, &preserved);
+    }
     let marker_present = path_exists(&owner.marker())?;
     if marker_present {
         owner.verify_claim(&journal)?;
@@ -697,6 +745,7 @@ pub(super) fn recover_target(
     .into_iter()
     .chain(data);
     let mut ambiguous = false;
+    let mut preserve = false;
     let mut owned = Vec::new();
     for (path, evidence) in entries {
         if let Evidence::Unknown {
@@ -710,31 +759,36 @@ pub(super) fn recover_target(
         }
         if evidence.owned() {
             owned.push(path);
+        } else if matches!(evidence, Evidence::Preservable { .. }) {
+            preserve = true;
         } else if evidence.present() {
             ambiguous = true;
         }
     }
+    if preserve && !ambiguous && !metadata.complete() {
+        let preserved = preservation::preserve(&owner, &journal, || {
+            restore_prior_removal(&owner, root, id, records_path)
+        })?;
+        return owner.finish_preservation(&journal, &preserved);
+    }
+    let ambiguous = ambiguous || preserve;
     // 正式元数据没有撤销前，不能删除它所引用的正文。私有复制凭证可确认半截元数据。
     ensure!(
         !metadata.present() || (metadata.owned() && !has_staged_metadata && !ambiguous),
         "上次导入尚未完成且副本归属未确认，已保留文件，请检查后重试"
     );
-    if owner.was_removed {
-        let mut catalog = LibraryCatalog::load(records_path)?;
-        if !catalog.removed_ids(root).contains(&id) {
-            catalog.remove(root, id);
-            catalog.save(records_path)?;
-        }
-    }
-    let mut dirs = HashSet::new();
+    restore_prior_removal(&owner, root, id, records_path)?;
     for relative in owned {
         owner.cleanup_relative(relative)?;
-        if let Some(dir) = chapter_dir(relative) {
-            dirs.insert(dir);
-        }
     }
+    // mkdir 成功与第一张图入库之间也可能中断，章目录应从私有清单推导。
+    let dirs: HashSet<_> = owner
+        .files
+        .iter()
+        .filter_map(|file| chapter_dir(file))
+        .collect();
     for dir in dirs {
-        cleanup_empty_dir(&target.join(dir))?;
+        owner.cleanup_empty_chapter(dir)?;
     }
     // 保留同时存在且归属不清的项及其凭证，方便检查后再次导入。
     ensure!(
@@ -745,9 +799,27 @@ pub(super) fn recover_target(
     fs::remove_dir_all(staging).context("清理已回退导入的暂存失败")
 }
 
+fn restore_prior_removal(
+    owner: &Owner,
+    root: &Path,
+    id: i64,
+    records_path: &Path,
+) -> anyhow::Result<()> {
+    if owner.was_removed {
+        let mut catalog = LibraryCatalog::load(records_path)?;
+        if !catalog.removed_ids(root).contains(&id) {
+            catalog.remove(root, id);
+            catalog.save(records_path)?;
+        }
+    }
+    Ok(())
+}
+
 /// 仅检查当前根的应用导入目录，避免读取或修改其他根的作品。
 pub(crate) fn recover_interrupted_imports(root: &Path, records_path: &Path) -> anyhow::Result<()> {
     let private_dir = records_path.parent().context("书库记录没有父目录")?;
+    let mut interrupted = Vec::new();
+    // 公共盘可能尚未挂载或获授权，先按私有日志中的规范化目标登记隔离。
     for entry in fs::read_dir(private_dir)? {
         let path = entry?.path();
         let id = path
@@ -763,6 +835,7 @@ pub(crate) fn recover_interrupted_imports(root: &Path, records_path: &Path) -> a
                         && owner.validate_manifest().is_ok() =>
                 {
                     set_pending_import_journal(&owner.target, Some(&path));
+                    interrupted.push((owner, path));
                 }
                 Ok(_) => tracing::warn!(path = %path.display(), "私有导入记录的归属无效"),
                 Err(error) => {
@@ -773,6 +846,20 @@ pub(crate) fn recover_interrupted_imports(root: &Path, records_path: &Path) -> a
     }
     let root = root.canonicalize()?;
     let imports = root.join("本地导入");
+    for (owner, path) in interrupted {
+        if owner.target.parent() != Some(imports.as_path()) {
+            continue;
+        }
+        match preservation::already_preserved(&owner, &path) {
+            Ok(Some(preserved)) => {
+                if let Err(error) = owner.finish_preservation(&path, &preserved) {
+                    tracing::warn!(%error, path = %path.display(), "清理已保全的导入失败");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, path = %path.display(), "核对导入保全位置失败"),
+        }
+    }
     let entries = match fs::read_dir(&imports) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -813,17 +900,10 @@ mod tests {
             let root = base.join("library");
             let imports = root.join("本地导入");
             let staging = imports.join(format!(".import-{}", Uuid::new_v4()));
-            fs::create_dir_all(&staging).unwrap();
             let target = imports.join("local-42");
             let records = base.join("private/catalog.json");
             fs::create_dir(records.parent().unwrap()).unwrap();
-            fs::write(staging.join("one.cbz"), b"one").unwrap();
-            fs::write(staging.join("two.cbz"), b"two").unwrap();
-            let comic = Comic {
-                id: -42,
-                ..Comic::default()
-            };
-            comic.save_comic_metadata(Some(&staging)).unwrap();
+            Self::write_staging(&staging);
             Self {
                 base,
                 root,
@@ -833,17 +913,55 @@ mod tests {
             }
         }
 
+        fn write_staging(staging: &Path) {
+            fs::create_dir_all(staging).unwrap();
+            fs::write(staging.join("one.cbz"), b"one").unwrap();
+            fs::write(staging.join("two.cbz"), b"two").unwrap();
+            let comic = Comic {
+                id: -42,
+                ..Comic::default()
+            };
+            comic.save_comic_metadata(Some(staging)).unwrap();
+        }
+
+        fn prepare_retry(&mut self) {
+            self.staging = self
+                .staging
+                .with_file_name(format!(".import-{}", Uuid::new_v4()));
+            Self::write_staging(&self.staging);
+        }
+
+        fn snapshots(publication: &Publication) -> Vec<PathBuf> {
+            fs::read_dir(preservation::wrapper(&publication.owner))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("snapshot-")
+                })
+                .collect()
+        }
+
         fn reserve(&self, was_removed: bool) -> Publication {
             let files = ["one.cbz".into(), "two.cbz".into()];
+            self.reserve_files(&files, was_removed).unwrap()
+        }
+
+        fn reserve_files(
+            &self,
+            files: &[PathBuf],
+            was_removed: bool,
+        ) -> anyhow::Result<Publication> {
             Publication::reserve(
                 &self.staging,
                 self.target.clone(),
-                &files,
-                &fingerprint_staging(&self.staging, &files).unwrap(),
+                files,
+                &fingerprint_staging(&self.staging, files).unwrap(),
                 journal_path(&self.staging, self.records.parent().unwrap()).unwrap(),
                 was_removed,
             )
-            .unwrap()
         }
 
         fn install_one(&self, publication: &Publication) {
@@ -1087,12 +1205,169 @@ mod tests {
         drop(file);
         fs::rename(&destination, fixture.base.join("replaced")).unwrap();
         fs::write(&destination, b"o").unwrap();
-        let error =
+        recover_target(&fixture.target, -42, &fixture.root, &fixture.records).unwrap();
+        let snapshots = Fixture::snapshots(&publication);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(fs::read(snapshots[0].join(relative)).unwrap(), b"o");
+        assert_eq!(fs::read(fixture.base.join("replaced")).unwrap(), b"o");
+        assert!(!destination.exists());
+        assert!(!fixture.staging.exists());
+    }
+
+    #[test]
+    fn restart_preserves_an_empty_destination_without_receipt_and_retry_publishes() {
+        let mut fixture = Fixture::new();
+        let publication = fixture.reserve(false);
+        // 停在旧文件系统 create_new 成功之后、私有复制凭证写入之前。
+        File::create_new(fixture.target.join("one.cbz"))
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        let unrelated = fixture.target.join("external.txt");
+        fs::write(&unrelated, b"retain").unwrap();
+        let conflict =
             recover_target(&fixture.target, -42, &fixture.root, &fixture.records).unwrap_err();
-        assert!(format!("{error:#}").contains("已保留未确认副本"));
-        assert_eq!(fs::read(&destination).unwrap(), b"o");
+        assert!(format!("{conflict:#}").contains("清单外对象"));
+        assert_eq!(fs::read(&unrelated).unwrap(), b"retain");
+        assert!(fixture.target.join("one.cbz").is_file());
+        assert!(!preservation::wrapper(&publication.owner).exists());
+        fs::remove_file(unrelated).unwrap();
+        set_pending_import_journal(&fixture.target, None);
+        FORCE_COPY.set(true);
+        recover_interrupted_imports(&fixture.root, &fixture.records).unwrap();
+        let snapshots = Fixture::snapshots(&publication);
+        assert_eq!(snapshots.len(), 1);
+        let preserved = snapshots[0].join("one.cbz");
+        assert!(preserved.is_file() && fs::read(&preserved).unwrap().is_empty());
+        assert!(!fixture.target.exists());
+        assert!(!publication.journal.exists());
+        fixture.prepare_retry();
+        let mut retry = fixture.reserve(false);
+        retry.move_files(&fixture.staging, -42).unwrap();
+        retry.finish().unwrap();
+        retry.retire().unwrap();
+        FORCE_COPY.set(false);
+        assert_eq!(fs::read(fixture.target.join("one.cbz")).unwrap(), b"one");
+        assert!(preserved.is_file());
+    }
+
+    #[test]
+    fn restart_cleans_manifest_chapter_created_before_first_page_but_keeps_foreign_content() {
+        let files = [PathBuf::from("chapter/0001.png")];
+        for foreign in [false, true] {
+            let mut fixture = Fixture::new();
+            fs::create_dir(fixture.staging.join("chapter")).unwrap();
+            fs::write(fixture.staging.join(&files[0]), b"page").unwrap();
+            let publication = fixture.reserve_files(&files, false).unwrap();
+            let chapter = fixture.target.join("chapter");
+            fs::create_dir(&chapter).unwrap();
+            if foreign {
+                fs::write(chapter.join("external.png"), b"external").unwrap();
+            }
+            set_pending_import_journal(&fixture.target, None);
+            recover_interrupted_imports(&fixture.root, &fixture.records).unwrap();
+            assert!(!publication.journal.exists());
+            fixture.prepare_retry();
+            fs::create_dir(fixture.staging.join("chapter")).unwrap();
+            fs::write(fixture.staging.join(&files[0]), b"page").unwrap();
+            let retry = fixture.reserve_files(&files, false);
+            if foreign {
+                assert!(retry.is_err());
+                assert_eq!(fs::read(chapter.join("external.png")).unwrap(), b"external");
+            } else {
+                let mut retry = retry.unwrap();
+                retry.move_files(&fixture.staging, -42).unwrap();
+                retry.finish().unwrap();
+                retry.retire().unwrap();
+                assert_eq!(fs::read(fixture.target.join(&files[0])).unwrap(), b"page");
+            }
+        }
+    }
+
+    #[test]
+    fn immediate_rollback_keeps_same_bytes_when_copy_identity_is_replaced() {
+        let fixture = Fixture::new();
+        let mut publication = fixture.reserve(false);
+        let relative = Path::new("one.cbz");
+        let destination = fixture.target.join(relative);
+        let mut original = File::create_new(&destination).unwrap();
+        copy_receipt::record(&publication.journal, relative, &original).unwrap();
+        publication.moved.push((
+            relative.into(),
+            publication.owner.fingerprints().unwrap()[0],
+        ));
+        original.write_all(b"one").unwrap();
+        drop(original);
+        fs::rename(&destination, fixture.base.join("original")).unwrap();
+        fs::write(&destination, b"one").unwrap();
+        let error = publication.rollback().unwrap_err();
+        assert!(format!("{error:#}").contains("无法确认导入文件归属"));
+        assert_eq!(fs::read(destination).unwrap(), b"one");
+        assert_eq!(fs::read(fixture.staging.join(relative)).unwrap(), b"one");
         assert!(publication.owner.marker().is_file());
-        assert!(fixture.staging.join(relative).is_file());
+    }
+
+    #[test]
+    fn restart_after_preserving_before_private_cleanup_leaves_new_directory_and_original_bytes() {
+        let fixture = Fixture::new();
+        let publication = fixture.reserve(false);
+        File::create_new(fixture.target.join("one.cbz")).unwrap();
+        let preserved = preservation::preserve(&publication.owner, &publication.journal, || Ok(()))
+            .unwrap()
+            .join("one.cbz");
+        assert!(publication.journal.exists());
+        fs::create_dir(&fixture.target).unwrap();
+        fs::write(fixture.target.join("user-file"), b"retain").unwrap();
+        set_pending_import_journal(&fixture.target, None);
+        recover_interrupted_imports(&fixture.root, &fixture.records).unwrap();
+        assert!(!publication.journal.exists());
+        assert!(!fixture.staging.exists());
+        assert_eq!(
+            fs::read(fixture.target.join("user-file")).unwrap(),
+            b"retain"
+        );
+        assert!(preserved.is_file());
+    }
+
+    #[test]
+    fn interrupted_preservation_retries_with_a_stable_snapshot_of_a_nonempty_nested_page() {
+        let fixture = Fixture::new();
+        let files = [PathBuf::from("chapter/0001.png")];
+        fs::create_dir(fixture.staging.join("chapter")).unwrap();
+        let mut png = io::Cursor::new(Vec::new());
+        image::RgbImage::new(3, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        fs::write(fixture.staging.join(&files[0]), &bytes).unwrap();
+        let publication = fixture.reserve_files(&files, false).unwrap();
+        fs::create_dir(fixture.target.join("chapter")).unwrap();
+        let page = fixture.target.join(&files[0]);
+        let file = File::create_new(&page).unwrap();
+        copy_receipt::record(&publication.journal, &files[0], &file).unwrap();
+        drop(file);
+        fs::rename(&page, fixture.base.join("stale-inode")).unwrap();
+        fs::write(&page, &bytes).unwrap();
+
+        let error = preservation::preserve(&publication.owner, &publication.journal, || {
+            anyhow::bail!("模拟核验快照后、移走原件前中断")
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("移走原件前中断"));
+        assert_eq!(fs::read(&page).unwrap(), bytes);
+        assert!(publication.journal.is_file());
+        assert_eq!(Fixture::snapshots(&publication).len(), 1);
+
+        recover_target(&fixture.target, -42, &fixture.root, &fixture.records).unwrap();
+        assert!(!fixture.target.exists());
+        assert!(!publication.journal.exists());
+        let snapshots = Fixture::snapshots(&publication);
+        assert_eq!(snapshots.len(), 2);
+        for snapshot in snapshots {
+            let restored = fs::read(snapshot.join(&files[0])).unwrap();
+            assert_eq!(restored, bytes);
+            assert_eq!(image::load_from_memory(&restored).unwrap().width(), 3);
+        }
     }
 
     #[test]

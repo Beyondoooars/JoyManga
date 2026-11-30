@@ -72,34 +72,45 @@ pub(super) fn record(journal: &Path, relative: &Path, file: &File) -> anyhow::Re
     .context("保存复制文件的私有归属凭证失败")
 }
 
-/// 只允许回退由本次独占创建、且现有内容仍是完整原始文件的前缀的目标。
-pub(super) fn confirms_copy(
+pub(super) enum CopyEvidence {
+    Owned,
+    Preserve,
+    Unrelated,
+}
+
+/// 内容前缀和凭证都成立才允许删除。没有凭证的空文件或 inode 已变的副本只能保全。
+pub(super) fn inspect_copy(
     journal: &Path,
     relative: &Path,
     destination: &Path,
     source: &Path,
     expected: Fingerprint,
-) -> anyhow::Result<bool> {
-    let file = match File::open(path_for(journal, relative)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+) -> anyhow::Result<CopyEvidence> {
+    let receipt = match File::open(path_for(journal, relative)) {
+        Ok(file) => {
+            Some(serde_json::from_reader::<_, Receipt>(file).context("解析复制归属凭证失败")?)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error).context("读取复制归属凭证失败"),
     };
-    let receipt: Receipt = serde_json::from_reader(file).context("解析复制归属凭证失败")?;
-    ensure!(receipt.path == relative, "复制归属凭证路径不匹配");
+    ensure!(
+        receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.path == relative),
+        "复制归属凭证路径不匹配"
+    );
     ensure!(
         destination.symlink_metadata()?.is_file(),
         "复制目标不是普通文件"
     );
     let mut destination_file = File::open(destination)?;
-    if identity(&destination_file)? != receipt.identity
-        || Fingerprint::read(source)? != Some(expected)
-    {
-        return Ok(false);
-    }
     let mut remaining = destination_file.metadata()?.len();
-    if remaining > expected.bytes {
-        return Ok(false);
+    if remaining > expected.bytes || (receipt.is_none() && (remaining != 0 || expected.bytes == 0))
+    {
+        return Ok(CopyEvidence::Unrelated);
+    }
+    if Fingerprint::read(source)? != Some(expected) {
+        return Ok(CopyEvidence::Unrelated);
     }
     let mut source_file = File::open(source)?;
     let mut destination_buffer = [0; 32 * 1024];
@@ -109,11 +120,16 @@ pub(super) fn confirms_copy(
         destination_file.read_exact(&mut destination_buffer[..n])?;
         source_file.read_exact(&mut source_buffer[..n])?;
         if destination_buffer[..n] != source_buffer[..n] {
-            return Ok(false);
+            return Ok(CopyEvidence::Unrelated);
         }
         remaining -= n as u64;
     }
-    Ok(true)
+    if let Some(receipt) = receipt {
+        if identity(&destination_file)? == receipt.identity {
+            return Ok(CopyEvidence::Owned);
+        }
+    }
+    Ok(CopyEvidence::Preserve)
 }
 
 pub(super) fn cleanup(journal: &Path) -> anyhow::Result<()> {

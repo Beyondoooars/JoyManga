@@ -1392,6 +1392,73 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_startup_root_keeps_pending_import_hidden_until_same_root_retry() {
+        let test = TestLibrary::new();
+        let source = test.root.join("startup-pending.cbz");
+        write_cbz(&source, "001.png");
+        let id = content_id(&source);
+        source::force_marker_cleanup_failure(Some(id));
+        let report = test.import(&[&source]);
+        source::force_marker_cleanup_failure(None);
+        assert!(report.comic_ids.is_empty());
+        let imports = test.library.join("本地导入");
+        let book = imports.join(format!("local-{}", -id));
+        let canonical_book = book.canonicalize().unwrap();
+        let staged = std::fs::read_dir(&imports)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".import-")
+            })
+            .unwrap();
+        let files: Vec<_> = std::fs::read_dir(&book)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            })
+            .collect();
+
+        // 独立测试根用暂时不存在模拟权限或挂载未就绪，保留应用私有日志。
+        std::fs::remove_dir_all(&test.library).unwrap();
+        crate::comic_scanner::set_pending_import_journal(&canonical_book, None);
+        let error = recover_interrupted_imports(&test.library, &test.records).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        let other_root = test.root.join("other-library");
+        assert_eq!(test.import_to(&other_root, &[&source]).comic_ids, [id]);
+        assert_eq!(
+            scan_downloaded_comics(&other_root).unwrap().comics[0].id,
+            id
+        );
+        std::fs::create_dir_all(&book).unwrap();
+        std::fs::create_dir(&staged).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(book.join(name), bytes).unwrap();
+        }
+        assert_eq!(
+            num_pages(Comic::from_metadata(&book.join("元数据.json")).unwrap()),
+            1
+        );
+        assert!(scan_downloaded_comics(&test.library)
+            .unwrap()
+            .comics
+            .is_empty());
+
+        // 无需再次执行启动恢复，同根显式重试完成原事务后才可见。
+        let report = test.import(&[&source]);
+        assert!(report.errors.is_empty());
+        assert_eq!(report.comic_ids, [id]);
+        assert_eq!(num_pages(test.comic(id)), 1);
+    }
+
+    #[test]
     fn copy_import_returns_readable_id_after_single_pass_hash() {
         let test = TestLibrary::new();
         let source = test.root.join("漫画 [JM123-456].cbz");

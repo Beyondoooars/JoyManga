@@ -938,6 +938,16 @@ pub(crate) fn set_pending_import_journal(target: &Path, journal: Option<&Path>) 
     }
 }
 
+pub(crate) fn clear_pending_import_journal(target: &Path, journal: &Path) {
+    let mut pending = PENDING_IMPORTS.write();
+    if pending
+        .get(target)
+        .is_some_and(|current| current == journal)
+    {
+        pending.remove(target);
+    }
+}
+
 pub(crate) fn pending_import_journal(target: &Path) -> io::Result<Option<PathBuf>> {
     if import_book_id(target).is_none() || PENDING_IMPORTS.read().is_empty() {
         return Ok(None);
