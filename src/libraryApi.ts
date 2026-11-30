@@ -8,7 +8,7 @@ async function call<T>(command: CommandResult<T>): Promise<T> {
   // typedError 对 CommandError 返回 error 对象，但 IPC 自身异常直接抛 Error。
   const result = await command
   if (result.status === 'error') {
-    throw new Error(`${result.error.err_title}：${result.error.err_message}`, { cause: result.error })
+    throw Object.assign(new Error(`${result.error.err_title}：${result.error.err_message}`), { cause: result.error })
   }
   return result.data
 }
@@ -40,6 +40,8 @@ export function onOpenExternalComic<T>(handler: {
       try {
         await handler.onOpen(path, context)
       } catch (error) {
+        const cause: unknown = error instanceof Error ? error.cause : undefined
+        if (typeof cause === 'object' && cause !== null && 'kind' in cause && cause.kind === 'Cancelled') return
         try {
           handler.onError(getErrorMessage(error))
         } catch (handlerError) {

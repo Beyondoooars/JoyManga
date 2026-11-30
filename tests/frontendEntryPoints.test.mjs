@@ -373,26 +373,62 @@ test('external open starts the reader from the commit even while the first refre
       return () => store.activeReaderTarget ? h(ReaderDialog) : h('main')
     },
   })
-  const view = mount(t, Host, { prepare(store) {
+  const mountHost = () => mount(t, Host, { prepare(store) {
     for (const name of ['initStateListeners', 'initDownloadListener', 'initSpeedListener']) {
       t.mock.method(store, name, async () => {})
     }
     t.mock.method(store, 'initBackgroundFailureListener', () => () => {})
   } })
+  const previous = mountHost()
+  await settle()
+  const [previousPageId] = bridge.notifyOpenFileReadyForPage.mock.calls[0].arguments
+  const superseded = Promise.withResolvers()
+  importing.mock.mockImplementationOnce(() => superseded.promise)
+  windowEvents.dispatchEvent(new CustomEvent('jm-open-file', { cancelable: true, detail: {
+    id: 'open-superseded', path: '/staging/superseded.cbz', pageId: previousPageId,
+  } }))
+  await settle()
+  assert.equal(importing.mock.callCount(), 1)
+  assert.equal(bridge.discardImports.mock.callCount(), 0)
+
+  const view = mountHost()
   await settle()
   await view.store.refreshDownloadedComics()
-  const [pageId] = bridge.notifyOpenFileReadyForPage.mock.calls[0].arguments
+  const [pageId] = bridge.notifyOpenFileReadyForPage.mock.calls[1].arguments
   const detail = { id: 'open-fresh', path: '/staging/fresh.cbz', pageId }
   assert.equal(windowEvents.dispatchEvent(new CustomEvent('jm-open-file', { cancelable: true, detail })), false)
   await settle()
   await view.store.refreshDownloadedComics()
   assert.equal(scan.mock.callCount(), 2)
   assert.deepEqual(view.store.downloadedComics.map(({ id }) => id), [-3])
-  assert.deepEqual(importing.mock.calls[0].arguments, [['/staging/fresh.cbz'], root, true])
+  assert.deepEqual(importing.mock.calls[1].arguments, [['/staging/fresh.cbz'], root, true])
   assert.deepEqual(read.mock.calls[0].arguments, [-10, -11, 'committed-book'])
   assert.equal(view.store.activeReaderTarget.page, 1)
   assert.match(textOf(view.root), /刚导入/)
   assert.equal(view.message.error.mock.callCount(), 0)
+
+  superseded.resolve({
+    status: 'error',
+    error: { kind: 'Cancelled', err_title: '打开文件已取消', err_message: '已接收更新的外部打开请求' },
+  })
+  await settle()
+  assert.equal(previous.store.activeReaderTarget, null)
+  assert.equal(previous.message.error.mock.callCount(), 0)
+  assert.equal(previous.message.success.mock.callCount(), 0)
+  assert.deepEqual(bridge.discardImports.mock.calls.map(({ arguments: args }) => args), [
+    ['open-fresh'], ['open-superseded'],
+  ])
+  assert.equal(view.store.activeReaderTarget.readerToken, 'committed-book')
+
+  importing.mock.mockImplementationOnce(async () => failed('后一次文件损坏'))
+  windowEvents.dispatchEvent(new CustomEvent('jm-open-file', { cancelable: true, detail: {
+    id: 'open-invalid', path: '/staging/invalid.cbz', pageId,
+  } }))
+  await settle()
+  assert.equal(view.store.activeReaderTarget.readerToken, 'committed-book')
+  assert.equal(read.mock.callCount(), 1)
+  assert.equal(view.message.error.mock.callCount(), 1)
+  assert.match(view.message.error.mock.calls[0].arguments[0], /后一次文件损坏/)
 })
 
 test('external reader keeps the current token across chapters and ignores a late reply for the same book', async (t) => {

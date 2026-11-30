@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::archive_finalize::{ArchiveFinalizeState, RemovalFinalizeGuard};
 use crate::archive_intents::ArchiveIntentStore;
-use crate::errors::{CommandError, CommandResult};
+use crate::errors::{CommandError, CommandErrorKind, CommandResult};
 use crate::extensions::{AppHandleExt, PathIsCbz};
 use crate::library_catalog::{catalog_path, DownloadedLibraryCache, LibraryCatalog, CATALOG_LOCK};
 use crate::types::Comic;
@@ -47,23 +47,47 @@ pub async fn import_local_comics(
     expected_root: Option<PathBuf>,
     for_reading: Option<bool>,
 ) -> CommandResult<ImportReport> {
-    import::validate_batch(&paths).map_err(|err| CommandError::from("导入失败", err))?;
-    let root = import::ImportRoot::accept(&app.get_config(), expected_root.as_deref())
-        .map_err(|err| CommandError::from("导入失败", err))?;
-    let records_path = catalog_path(&app);
-    tokio::task::spawn_blocking(move || {
-        import::import_batch(
-            &paths,
-            &root,
-            &app.get_config(),
-            &records_path,
-            &app.state::<DownloadedLibraryCache>(),
-            for_reading.unwrap_or(false),
-        )
-    })
-    .await
-    .map_err(|err| CommandError::from("导入任务失败", err))?
-    .map_err(|err| CommandError::from("导入失败", err))
+    let cache = app.state::<DownloadedLibraryCache>();
+    let reader_request = for_reading
+        .unwrap_or(false)
+        .then(|| cache.begin_external_reader_request());
+    let result = async {
+        import::validate_batch(&paths).map_err(|err| CommandError::from("导入失败", err))?;
+        let root = import::ImportRoot::accept(&app.get_config(), expected_root.as_deref())
+            .map_err(|err| CommandError::from("导入失败", err))?;
+        let records_path = catalog_path(&app);
+        let worker = app.clone();
+        tokio::task::spawn_blocking(move || {
+            import::import_batch(
+                &paths,
+                &root,
+                &worker.get_config(),
+                &records_path,
+                &worker.state::<DownloadedLibraryCache>(),
+                reader_request,
+            )
+        })
+        .await
+        .map_err(|err| CommandError::from("导入任务失败", err))?
+        .map_err(|err| CommandError::from("导入失败", err))
+    }
+    .await;
+    finish_external_import(&cache, reader_request, result)
+}
+
+fn finish_external_import(
+    cache: &DownloadedLibraryCache,
+    reader_request: Option<u64>,
+    result: CommandResult<ImportReport>,
+) -> CommandResult<ImportReport> {
+    if reader_request.is_some_and(|request| !cache.is_latest_external_reader_request(request)) {
+        return Err(CommandError {
+            err_title: "打开文件已取消".into(),
+            err_message: "已接收更新的外部打开请求".into(),
+            kind: CommandErrorKind::Cancelled,
+        });
+    }
+    result
 }
 
 #[tauri::command(async)]
@@ -352,7 +376,7 @@ mod tests {
         assert!(intent_store
             .recoverable_ids(&root_b, [comic_id].into_iter())
             .is_empty());
-        assert!(!cache.publish_scan(&ticket, &[&comic], Vec::new(), None));
+        assert!(!cache.publish_scan(&ticket, &[&comic], Vec::new(), None, &[]));
 
         drop(removal);
         assert!(!finalize.is_any_running());

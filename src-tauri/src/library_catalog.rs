@@ -24,6 +24,7 @@ pub(crate) struct LibraryScanTicket {
     pub root: PathBuf,
     generation: u64,
     order: u64,
+    pub pending_imports: Vec<CommittedBookLocation>,
 }
 
 struct PublishedLibrary {
@@ -47,6 +48,7 @@ struct LibraryCacheState {
     next_order: u64,
     published: Option<PublishedLibrary>,
     external_reader: Option<ExternalReaderLocation>,
+    external_reader_request: u64,
     pending_imports: Option<(PathBuf, HashMap<i64, CommittedBookLocation>)>,
 }
 
@@ -75,8 +77,28 @@ impl DownloadedLibraryCache {
         Self::default()
     }
 
-    pub(crate) fn set_external_reader(&self, location: ExternalReaderLocation) {
-        self.0.write().external_reader = Some(location);
+    pub(crate) fn begin_external_reader_request(&self) -> u64 {
+        let mut state = self.0.write();
+        state.external_reader_request += 1;
+        state.external_reader_request
+    }
+
+    pub(crate) fn is_latest_external_reader_request(&self, request: u64) -> bool {
+        self.0.read().external_reader_request == request
+    }
+
+    pub(crate) fn publish_external_reader(
+        &self,
+        request: u64,
+        location: ExternalReaderLocation,
+    ) -> bool {
+        let mut state = self.0.write();
+        if state.external_reader_request != request {
+            return false;
+        }
+        // 新请求接单只是取得发布资格，成功前仍保持已打开的阅读位置。
+        state.external_reader = Some(location);
+        true
     }
 
     pub(crate) fn external_reader(&self, token: &str) -> Option<ExternalReaderLocation> {
@@ -101,30 +123,16 @@ impl DownloadedLibraryCache {
                 *pending_root = root.to_path_buf();
                 pending.clear();
             }
-            pending.extend(books.into_iter().map(|book| (book.comic_id, book)));
-        }
-    }
-
-    pub(crate) fn pending_imports(&self, root: &Path) -> Vec<CommittedBookLocation> {
-        self.0
-            .read()
-            .pending_imports
-            .as_ref()
-            .filter(|(pending_root, _)| pending_root == root)
-            .map_or_else(Vec::new, |(_, books)| books.values().cloned().collect())
-    }
-
-    pub(crate) fn acknowledge_imports(&self, ticket: &LibraryScanTicket, ids: &[i64]) {
-        let mut state = self.0.write();
-        if Self::accepts(&state, ticket) {
-            if let Some((_, pending)) = state
-                .pending_imports
-                .as_mut()
-                .filter(|(root, _)| *root == ticket.root)
-            {
-                for id in ids {
-                    pending.remove(id);
+            for book in books {
+                if book.archive_path.is_none()
+                    && pending.get(&book.comic_id).is_some_and(|previous| {
+                        previous.book_path == book.book_path && previous.archive_path.is_some()
+                    })
+                {
+                    // 同一目标的重复导入可能只带目录，保留首次提交给出的确切归档。
+                    continue;
                 }
+                pending.insert(book.comic_id, book);
             }
         }
     }
@@ -169,6 +177,11 @@ impl DownloadedLibraryCache {
             root: root.to_path_buf(),
             generation: state.generation,
             order: state.next_order,
+            pending_imports: state
+                .pending_imports
+                .as_ref()
+                .filter(|(pending_root, _)| pending_root == root)
+                .map_or_else(Vec::new, |(_, books)| books.values().cloned().collect()),
         }
     }
 
@@ -196,6 +209,7 @@ impl DownloadedLibraryCache {
         visible: &[&Comic],
         skipped: Vec<String>,
         io_gap: Option<String>,
+        confirmed_imports: &[i64],
     ) -> bool {
         let mut paths = HashMap::new();
         let mut comics = HashMap::new();
@@ -211,6 +225,7 @@ impl DownloadedLibraryCache {
         if !Self::accepts(&state, ticket) {
             return false;
         }
+        let complete = io_gap.is_none();
         state.published = Some(PublishedLibrary {
             root: ticket.root.clone(),
             paths: io_gap.map_or(Ok(paths), Err),
@@ -221,6 +236,18 @@ impl DownloadedLibraryCache {
                 skipped,
             }),
         });
+        // 发布与确认在同一写锁内完成；已发出的扫描票据保有接单时的补查路径。
+        if complete {
+            if let Some((_, pending)) = state
+                .pending_imports
+                .as_mut()
+                .filter(|(root, _)| *root == ticket.root)
+            {
+                for id in confirmed_imports {
+                    pending.remove(id);
+                }
+            }
+        }
         true
     }
 
@@ -768,7 +795,8 @@ mod tests {
             &full,
             &scan.comics.iter().collect::<Vec<_>>(),
             scan.skipped.clone(),
-            scan.io_gap
+            scan.io_gap,
+            &[]
         ));
         assert_eq!(cache.get(&root), Some(Err(gap.clone())));
         assert_eq!(cache.scan_summary(&root), Some((1, scan.skipped, true)));
@@ -785,7 +813,8 @@ mod tests {
             &cache.begin_at(&root),
             &recovered.comics.iter().collect::<Vec<_>>(),
             recovered.skipped,
-            recovered.io_gap
+            recovered.io_gap,
+            &[]
         ));
         assert_eq!(cache.get(&root).unwrap().unwrap().len(), 2);
         std::fs::remove_dir_all(root).unwrap();
@@ -903,13 +932,13 @@ mod tests {
                 assert!(cache
                     .publish_paths(&paths, Ok(HashMap::from([(1, root.join("old.cbz"))])))
                     .is_none());
-                assert!(!cache.publish_scan(&full, &[&comic], vec!["old".into()], None));
+                assert!(!cache.publish_scan(&full, &[&comic], vec!["old".into()], None, &[]));
                 assert!(!cache.is_current(&full));
             });
             old_snapshot_taken.wait();
             cache.invalidate();
             let latest = cache.begin_at(root);
-            assert!(cache.publish_scan(&latest, &[], vec!["new".into()], None));
+            assert!(cache.publish_scan(&latest, &[], vec!["new".into()], None, &[]));
             allow_old_publication.wait();
         });
         assert!(cache.get(root).unwrap().unwrap().is_empty());
@@ -933,8 +962,8 @@ mod tests {
             local_cover_data: Some("large-cover".into()),
             ..Comic::default()
         };
-        assert!(cache.publish_scan(&full, &[&comic], vec!["one".into()], None));
-        assert!(!cache.publish_scan(&old_full, &[], Vec::new(), None));
+        assert!(cache.publish_scan(&full, &[&comic], vec!["one".into()], None, &[]));
+        assert!(!cache.publish_scan(&old_full, &[], Vec::new(), None, &[]));
         assert!(!cache.is_current(&old_full));
         assert!(cache.is_same_generation(&old_full));
         assert_eq!(
@@ -966,7 +995,7 @@ mod tests {
         assert!(cache.publish_paths(&second, Ok(HashMap::new())).is_some());
         cache.invalidate();
         let returned = cache.begin_at(root);
-        assert!(cache.publish_scan(&returned, &[], Vec::new(), None));
+        assert!(cache.publish_scan(&returned, &[], Vec::new(), None, &[]));
         assert!(!cache.is_current(&original));
         assert!(!cache.is_current(&second));
         assert!(cache.is_current(&returned));

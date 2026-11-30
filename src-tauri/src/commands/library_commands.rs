@@ -1,5 +1,7 @@
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -17,11 +19,31 @@ use crate::types::Comic;
 ///
 /// 单独返回原因而不是只打日志：书库页拿到空列表时，用户看到的永远是「暂无漫画」，
 /// 而真正的原因（某个 CBZ 损坏、目录不可读）只留在日志里，等于无法排查。
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct LibraryScan {
     pub comics: Vec<Comic>,
     pub skipped: Vec<String>,
     pub(crate) io_gap: Option<String>,
+    file_order: HashMap<i64, ScanFileOrder>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ScanFileOrder {
+    modified: Reverse<SystemTime>,
+    path: PathBuf,
+}
+
+impl ScanFileOrder {
+    fn new(path: PathBuf) -> Self {
+        let modified = path
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        Self {
+            modified: Reverse(modified),
+            path,
+        }
+    }
 }
 
 impl LibraryScan {
@@ -221,6 +243,11 @@ fn scan_and_publish(
         }
     };
     let removed = catalog.removed_ids(download_dir);
+    let confirmed = if catalog_readable {
+        reconcile_committed_imports(&mut scan, download_dir, &removed, &ticket.pending_imports)
+    } else {
+        Vec::new()
+    };
     for record in catalog.visible_imports(download_dir) {
         match crate::library_catalog::registered_cbz_comic(&record) {
             Ok(comic) => scan.comics.push(comic),
@@ -228,26 +255,21 @@ fn scan_and_publish(
         }
     }
     let cache = app.state::<DownloadedLibraryCache>();
-    let confirmed = if catalog_readable {
-        reconcile_committed_imports(
-            &mut scan,
-            download_dir,
-            &removed,
-            cache.pending_imports(download_dir),
-        )
-    } else {
-        Vec::new()
-    };
     // 缓存只保存可见漫画：已移除的记录不能借缓存重新进入阅读器或删除逻辑。
     let visible: Vec<_> = scan
         .comics
         .iter()
         .filter(|comic| !removed.contains(&comic.id))
         .collect();
-    if !cache.publish_scan(ticket, &visible, scan.skipped.clone(), scan.io_gap.clone()) {
+    if !cache.publish_scan(
+        ticket,
+        &visible,
+        scan.skipped.clone(),
+        scan.io_gap.clone(),
+        &confirmed,
+    ) {
         return Ok(None);
     }
-    cache.acknowledge_imports(ticket, &confirmed);
     if !include_removed {
         scan.comics.retain(|comic| !removed.contains(&comic.id));
     }
@@ -258,7 +280,7 @@ pub(super) fn reconcile_committed_imports(
     scan: &mut LibraryScan,
     root: &Path,
     removed: &HashSet<i64>,
-    pending: Vec<CommittedBookLocation>,
+    pending: &[CommittedBookLocation],
 ) -> Vec<i64> {
     fn same_path(left: &Path, right: &Path) -> bool {
         left == right
@@ -269,6 +291,7 @@ pub(super) fn reconcile_committed_imports(
 
     let mut confirmed = Vec::new();
     let mut added = Vec::new();
+    let mut canonical_root = None;
     for book in pending {
         if removed.contains(&book.comic_id) {
             confirmed.push(book.comic_id);
@@ -298,7 +321,7 @@ pub(super) fn reconcile_committed_imports(
                 continue;
             }
         }
-        match super::library_features::read_committed_book(root, &book) {
+        match super::library_features::read_committed_book(root, book) {
             Ok((mut comic, _)) => {
                 if let Some(existing) = existing {
                     if comic.local_cover_data.is_none() {
@@ -306,6 +329,23 @@ pub(super) fn reconcile_committed_imports(
                     }
                     *existing = comic;
                 } else {
+                    let mut source_file = if book.book_path.is_dir() {
+                        book.book_path.join("元数据.json")
+                    } else {
+                        book.book_path.clone()
+                    };
+                    // 提交路径通常已经规范化。时间相同时仍按扫描使用的路径表示比较。
+                    if !source_file.starts_with(root) {
+                        if let Some(canonical) =
+                            canonical_root.get_or_insert_with(|| root.canonicalize().ok())
+                        {
+                            if let Ok(relative) = source_file.strip_prefix(canonical) {
+                                source_file = root.join(relative);
+                            }
+                        }
+                    }
+                    scan.file_order
+                        .insert(comic.id, ScanFileOrder::new(source_file));
                     added.push(comic);
                 }
             }
@@ -319,16 +359,16 @@ pub(super) fn reconcile_committed_imports(
             Err(error) => scan.record_file_error(&book.book_path, &error),
         }
     }
-    scan.comics.splice(..0, added.into_iter().rev());
+    if !added.is_empty() {
+        scan.comics.extend(added);
+        scan.comics
+            .sort_by_key(|comic| scan.file_order.get(&comic.id));
+    }
     confirmed
 }
 
 pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> std::io::Result<LibraryScan> {
-    let mut scan = LibraryScan {
-        comics: Vec::new(),
-        skipped: Vec::new(),
-        io_gap: None,
-    };
+    let mut scan = LibraryScan::default();
     // 1. 根目录无法遍历时中断，错误不能被发布为有效的空书库。
     let mut flat_cbz_items = Vec::new();
     for entry in std::fs::read_dir(download_dir)? {
@@ -338,10 +378,14 @@ pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> std::io::Result<Lib
         }
         match path.metadata() {
             Ok(metadata) if metadata.is_file() => {
-                let modify_time = metadata
-                    .modified()
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                flat_cbz_items.push((path, modify_time, true));
+                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                flat_cbz_items.push((
+                    ScanFileOrder {
+                        modified: Reverse(modified),
+                        path,
+                    },
+                    true,
+                ));
             }
             Ok(_) => {}
             Err(error) => scan.record_file_error(&path, &error.into()),
@@ -358,30 +402,28 @@ pub(crate) fn scan_downloaded_comics(download_dir: &Path) -> std::io::Result<Lib
                 continue;
             }
         };
-        let path = entry.path();
-        let modify_time = path
-            .metadata()
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        metadata_items.push((path.to_path_buf(), modify_time, false));
+        metadata_items.push((ScanFileOrder::new(entry.into_path()), false));
     }
 
     let mut all_items = flat_cbz_items;
     all_items.extend(metadata_items);
     // 按照文件修改时间排序，最新的排在最前面
-    all_items.sort_by(|(_, a, _), (_, b, _)| b.cmp(a));
+    all_items.sort_by(|(a, _), (b, _)| a.cmp(b));
 
     let mut downloaded_comics = Vec::new();
-    for (path, _, is_cbz) in all_items {
+    for (order, is_cbz) in all_items {
+        let path = &order.path;
         let res = if is_cbz {
-            Comic::from_cbz(&path).context(format!("从CBZ`{}`转为Comic失败", path.display()))
+            Comic::from_cbz(path).context(format!("从CBZ`{}`转为Comic失败", path.display()))
         } else {
-            Comic::from_metadata(&path)
-                .context(format!("从元数据`{}`转为Comic失败", path.display()))
+            Comic::from_metadata(path).context(format!("从元数据`{}`转为Comic失败", path.display()))
         };
         match res {
-            Ok(comic) => downloaded_comics.push(comic),
-            Err(error) => scan.record_file_error(&path, &error),
+            Ok(comic) => {
+                scan.file_order.entry(comic.id).or_insert(order);
+                downloaded_comics.push(comic);
+            }
+            Err(error) => scan.record_file_error(path, &error),
         }
     }
 
@@ -685,6 +727,7 @@ mod end_to_end_scan_tests {
             comics: Vec::new(),
             skipped: vec!["unreadable child".into()],
             io_gap: Some("unreadable child".into()),
+            ..LibraryScan::default()
         };
         let error = missing()
             .into_downloaded_snapshot("library".into())
