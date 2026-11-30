@@ -44,6 +44,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
                 <data android:mimeType="application/vnd.comicbook+zip" />
                 <data android:mimeType="application/x-cbz" />
             </intent-filter>
@@ -52,7 +53,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="*/*" />
-                <data android:scheme="file" android:host="*" />
                 <data android:scheme="content" android:host="*" />
                 <data android:pathPattern=".*\\.cbz" />
                 <data android:pathPattern=".*\\..*\\.cbz" />

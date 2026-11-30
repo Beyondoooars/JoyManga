@@ -1,0 +1,197 @@
+package com.joymanga.app
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.util.Log
+import android.webkit.WebView
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** Copies use application storage and can finish while the Activity and WebView are replaced. */
+internal object AndroidExternalOpen {
+    private const val STATE_PROCESS = "joymanga.external-open.process"
+    private const val STATE_URIS = "joymanga.external-open.uris"
+    private const val STATE_IDS = "joymanga.external-open.ids"
+    private val processId = UUID.randomUUID().toString()
+    private val restoredProcessIds = mutableSetOf<String>()
+    private val handler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+    private val queue = ExternalOpenQueue<Uri, Result<File>, WebView>()
+
+    fun onCreate(context: Context, intent: Intent?, savedState: Bundle?) {
+        val savedProcessId = savedState?.getString(STATE_PROCESS)
+        if (savedProcessId == null) {
+            onNewIntent(context, intent)
+        } else if (savedProcessId != processId && restoredProcessIds.add(savedProcessId)) {
+            // Keep the original staging IDs so a finished copy can outlive the URI grant.
+            val ids = savedState.getStringArrayList(STATE_IDS).orEmpty()
+            savedState.getStringArrayList(STATE_URIS).orEmpty().forEachIndexed { index, uri ->
+                enqueue(Uri.parse(uri), ids.getOrNull(index)?.takeIf(::isStagingId) ?: UUID.randomUUID().toString())
+            }
+            pump(context)
+        }
+    }
+
+    fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_PROCESS, processId)
+        val requests = queue.pendingRequests()
+        outState.putStringArrayList(STATE_URIS, ArrayList(requests.map { it.source.toString() }))
+        outState.putStringArrayList(STATE_IDS, ArrayList(requests.map { it.id }))
+    }
+
+    fun onNewIntent(context: Context, intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0 || !canReadExternalContent(context, uri)) {
+            showError(context, "需要文件管理器授予 CBZ 文件的读取权限")
+            return
+        }
+        enqueue(uri)
+        pump(context)
+    }
+
+    fun attach(webView: WebView) = queue.attach(webView)
+
+    fun detach(webView: WebView) = queue.detach(webView)
+
+    fun ready(context: Context, webView: WebView) {
+        queue.markReady(webView)
+        pump(context)
+    }
+
+    fun acknowledgeDiscard(context: Context, webView: WebView, id: String): Boolean {
+        val consumed = queue.acknowledgeDiscard(webView, id) ?: return false
+        releaseStaging(consumed.request.id, consumed.payload.getOrThrow().parentFile)
+        pump(context)
+        return true
+    }
+
+    private fun enqueue(uri: Uri, id: String = UUID.randomUUID().toString()) {
+        if (queue.enqueue(ExternalOpenQueue.Request(id, uri))) StagingDirectories.markActive(id)
+    }
+
+    private fun canReadExternalContent(context: Context, uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() } ?: return false
+        return try {
+            val provider = context.packageManager.resolveContentProvider(authority, 0) ?: return false
+            val uid = Process.myUid()
+            provider.packageName != context.packageName && provider.applicationInfo.uid != uid &&
+                context.checkUriPermission(uri, Process.myPid(), uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    // Only the head is staged and delivered. The main thread owns the queue and delivery callbacks.
+    private fun pump(context: Context) {
+        queue.beginCopy()?.let { request ->
+            worker.execute {
+                val result = stage(context, request)
+                handler.post {
+                    queue.finishCopy(request, result)
+                    pump(context)
+                }
+            }
+            return
+        }
+
+        val attempt = queue.beginDelivery() ?: return
+        if (!isCurrentReceiver(attempt.receiver)) {
+            queue.detach(attempt.receiver)
+            return
+        }
+        val file = attempt.payload.getOrElse { error ->
+            reject(context, attempt, error.message ?: "未知错误")
+            return
+        }
+        val id = JSONObject.quote(attempt.id)
+        val path = JSONObject.quote(file.absolutePath)
+        try {
+            attempt.receiver.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('jm-open-file', {detail:{id:$id,path:$path}})); true",
+            ) { result ->
+                // Successful evaluation only submits the event. The receiver's discard completes the request.
+                if (result != "true") reject(context, attempt, "阅读界面未能接收文件")
+            }
+        } catch (error: RuntimeException) {
+            Log.w("JoyManga", "向 WebView 推送外部文件失败", error)
+            reject(context, attempt, "阅读界面未能接收文件")
+        }
+    }
+
+    private fun reject(
+        context: Context,
+        attempt: ExternalOpenQueue.Delivery<Uri, Result<File>, WebView>,
+        message: String,
+    ) {
+        if (!isCurrentReceiver(attempt.receiver)) return
+        if (!queue.rejectDelivery(attempt)) return
+        attempt.payload.getOrNull()?.let { releaseStaging(attempt.request.id, it.parentFile) }
+        showError(context, message)
+        pump(context)
+    }
+
+    private fun isCurrentReceiver(view: WebView): Boolean {
+        val activity = mainActivityState.current ?: return false
+        return activity.webView === view && !activity.isFinishing && !activity.isDestroyed
+    }
+
+    private fun showError(context: Context, message: String) {
+        Toast.makeText(context, "打开文件失败：$message", Toast.LENGTH_LONG).show()
+    }
+
+    private fun releaseStaging(id: String, directory: File?) {
+        worker.execute { deleteStaging(id, directory) }
+    }
+
+    private fun deleteStaging(id: String, directory: File?) {
+        try {
+            if (directory?.deleteRecursively() == false) Log.w("JoyManga", "无法删除外部文件暂存目录")
+        } catch (error: Exception) {
+            Log.w("JoyManga", "清理外部文件暂存目录失败", error)
+        } finally {
+            StagingDirectories.unmarkActive(id)
+        }
+    }
+
+    private fun stage(context: Context, request: ExternalOpenQueue.Request<Uri>): Result<File> {
+        val files = AndroidStagingFiles(context)
+        var staging: File? = null
+        return try {
+            staging = File(files.openRoot(), request.id)
+            reusableExternalCopy(staging)?.let { return Result.success(it) }
+            require(canReadExternalContent(context, request.source)) { "文件读取授权已失效，请从文件管理器重新打开" }
+            val name = safeFileName(files.documentName(request.source))
+            require(name.endsWith(".cbz", ignoreCase = true)) { "只支持打开 CBZ 文件" }
+            require(!staging.exists() || staging.deleteRecursively()) { "无法清理未完成的外部文件暂存目录" }
+            require(staging.mkdirs()) { "无法创建外部文件暂存目录" }
+            val target = File(staging, name)
+            files.copyUri(request.source, target, 2L * 1024 * 1024 * 1024)
+            Result.success(target)
+        } catch (error: Exception) {
+            deleteStaging(request.id, staging)
+            Result.failure(error)
+        }
+    }
+}
+
+internal fun reusableExternalCopy(directory: File): File? =
+    directory.listFiles()?.singleOrNull { it.isFile && it.extension.equals("cbz", ignoreCase = true) }
+
+private fun isStagingId(id: String): Boolean = try {
+    UUID.fromString(id).toString() == id
+} catch (_: IllegalArgumentException) {
+    false
+}
