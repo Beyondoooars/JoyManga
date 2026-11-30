@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,16 +12,20 @@ use crate::utils;
 
 use super::{ImportOutcome, MAX_PAGES};
 
+mod publication;
+pub(crate) use publication::recover_interrupted_imports;
+pub(super) use publication::Publication;
+
 const MAX_CBZ_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-struct StagingDir(PathBuf);
+struct StagingDir(PathBuf, RefCell<Option<PathBuf>>);
 
 impl StagingDir {
     fn new(download_dir: &Path) -> anyhow::Result<Self> {
         let parent = utils::create_dir_all_beneath(download_dir, Path::new("本地导入"))?;
         let path = parent.join(format!(".import-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path)?;
-        Ok(Self(path))
+        Ok(Self(path, RefCell::new(None)))
     }
 
     fn target(&self, id: i64) -> PathBuf {
@@ -30,6 +35,14 @@ impl StagingDir {
 
 impl Drop for StagingDir {
     fn drop(&mut self) {
+        if let Some(journal) = self.1.get_mut() {
+            // 未解决的事务仍需要原暂存路径来区分已移入和外来同名文件。
+            if !std::fs::symlink_metadata(journal)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return;
+            }
+        }
         if let Err(error) = std::fs::remove_dir_all(&self.0) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(path = %self.0.display(), %error, "清理导入暂存目录失败");
@@ -42,6 +55,7 @@ pub(super) struct StagedImport {
     staging: StagingDir,
     id: i64,
     archive_name: Option<std::ffi::OsString>,
+    files: Vec<PathBuf>,
 }
 
 impl StagedImport {
@@ -59,43 +73,39 @@ impl StagedImport {
             .map(|name| self.book_path().join(name))
     }
 
-    /// 调用方持有配置提交锁和 catalog 锁。只改名本次创建的隐藏目录。
-    pub(super) fn publish(&self) -> anyhow::Result<Option<PathBuf>> {
+    /// 调用方持有配置提交锁和 catalog 锁，且已在锁外完成文件拷贝和校验。
+    pub(super) fn publish(
+        &self,
+        private_dir: &Path,
+        was_removed: bool,
+    ) -> anyhow::Result<Option<Publication>> {
         let target = self.book_path();
-        if target.try_exists()? {
+        if target.join("元数据.json").try_exists()? {
             existing_import(&target, self.id)?;
             return Ok(None);
         }
-        std::fs::rename(&self.staging.0, &target).context("发布导入漫画失败")?;
-        if let Err(error) = self.verify_published(&target) {
+        let journal = publication::journal_path(&self.staging.0, private_dir)?;
+        *self.staging.1.borrow_mut() = Some(journal.clone());
+        let mut publication =
+            Publication::reserve(&self.staging.0, target, &self.files, journal, was_removed)?;
+        if let Err(error) = publication.move_files(&self.staging.0, self.id) {
             let error = error.context("核对已发布的导入文件失败");
-            return Err(match self.rollback(&target) {
+            return Err(match publication.rollback() {
                 Ok(()) => error,
                 Err(rollback) => error.context(format!("{rollback:#}")),
             });
         }
-        Ok(Some(target))
+        Ok(Some(publication))
     }
 
-    fn verify_published(&self, target: &Path) -> anyhow::Result<()> {
-        let metadata_path = target.join("元数据.json");
-        let json = std::fs::read_to_string(&metadata_path)
-            .with_context(|| format!("读取元数据`{}`失败", metadata_path.display()))?;
-        let comic: Comic = serde_json::from_str(&json).context("解析已发布的导入元数据失败")?;
-        ensure!(comic.id == self.id, "已发布漫画的编号与导入内容不匹配");
-        if let Some(name) = &self.archive_name {
-            let archive = target.join(name);
-            // 完整归档已在锁外校验，此处实际读取以确认最终文件名可用。
-            std::fs::File::open(&archive)
-                .and_then(|mut file| file.read_exact(&mut [0]))
-                .with_context(|| format!("读取归档`{}`失败", archive.display()))?;
-        }
-        Ok(())
+    pub(super) fn recover_previous(&self, root: &Path, records_path: &Path) -> anyhow::Result<()> {
+        publication::recover_target(&self.book_path(), self.id, root, records_path)
     }
 
-    pub(super) fn rollback(&self, target: &Path) -> anyhow::Result<()> {
-        std::fs::rename(target, &self.staging.0)
-            .with_context(|| format!("回退导入目录 `{}` 失败", target.display()))
+    fn has_existing_book(&self) -> anyhow::Result<bool> {
+        let target = self.book_path();
+        Ok(!crate::comic_scanner::import_is_pending(&target)?
+            && target.join("元数据.json").try_exists()?)
     }
 }
 
@@ -140,7 +150,6 @@ fn copy_file_with_md5(source: &Path, dest: &Path) -> anyhow::Result<i64> {
         dst.write_all(&buffer[..count])?;
     }
     dst.flush()?;
-    drop(dst);
     fingerprint_to_id(fingerprint)
 }
 
@@ -188,12 +197,23 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
     // 本地导入分配新 ID，文件名不能沿用源归档的 JM 身份标记。
     let file_title = utils::filename_filter(&title.replace("[JM", "[JM "));
     let staged_cbz = staging.0.join(format!("{file_title}.cbz"));
-    // 单个 CBZ 在锁外完成拷贝与流式 MD5 计算（单遍读盘），并一次性验证结构与提取轻量元数据。
     let id = copy_file_with_md5(source, &staged_cbz)?;
-    let summary = validate_cbz_and_extract_metadata(&staged_cbz)?;
-    let target = staging.target(id);
-    if target.try_exists()? {
-        return existing_import(&target, id);
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&staged_cbz)?)?;
+    validate_zip_entries(&mut zip)?;
+    let summary = extract_comic_summary_from_zip(&mut zip);
+    drop(zip);
+    let archive_name = staged_cbz
+        .file_name()
+        .context("导入归档没有文件名")?
+        .to_owned();
+    let staged = StagedImport {
+        staging,
+        id,
+        files: vec![PathBuf::from(&archive_name)],
+        archive_name: Some(archive_name),
+    };
+    if staged.has_existing_book()? {
+        return existing_import(&staged.book_path(), id);
     }
 
     let default_name = source
@@ -241,12 +261,8 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
         chapter_infos,
         ..Comic::default()
     };
-    comic.save_comic_metadata(Some(&staging.0))?;
-    Ok(ImportOutcome::Staged(StagedImport {
-        staging,
-        id,
-        archive_name: staged_cbz.file_name().map(ToOwned::to_owned),
-    }))
+    comic.save_comic_metadata(Some(&staged.staging.0))?;
+    Ok(ImportOutcome::Staged(staged))
 }
 
 pub(super) fn stage_image_folder(
@@ -257,7 +273,7 @@ pub(super) fn stage_image_folder(
     if std::fs::canonicalize(download_dir).is_ok_and(|root| source.starts_with(root)) {
         if source.is_dir() {
             let metadata_path = source.join("元数据.json");
-            if metadata_path.is_file() {
+            if !crate::comic_scanner::import_is_pending(&source)? && metadata_path.is_file() {
                 let id = readable_comic_id(&metadata_path)?;
                 return Ok(ImportOutcome::Existing {
                     id,
@@ -270,10 +286,14 @@ pub(super) fn stage_image_folder(
     }
 
     let id = image_folder_id(&source)?;
-    let staging = StagingDir::new(download_dir)?;
-    let target = staging.target(id);
-    if target.try_exists()? {
-        return existing_import(&target, id);
+    let mut staged = StagedImport {
+        staging: StagingDir::new(download_dir)?,
+        id,
+        archive_name: None,
+        files: Vec::new(),
+    };
+    if staged.has_existing_book()? {
+        return existing_import(&staged.book_path(), id);
     }
     let mut comic = Comic {
         id,
@@ -306,12 +326,9 @@ pub(super) fn stage_image_folder(
         );
         if group.is_file() {
             validate_archive_structure(&group)?;
-            std::fs::copy(
-                &group,
-                staging
-                    .0
-                    .join(format!("{}.cbz", utils::filename_filter(&title))),
-            )?;
+            let relative = PathBuf::from(format!("{}.cbz", utils::filename_filter(&title)));
+            std::fs::copy(&group, staged.staging.0.join(&relative))?;
+            staged.files.push(relative);
         } else {
             let images: Vec<_> = sorted_files(&group)?
                 .into_iter()
@@ -321,8 +338,8 @@ pub(super) fn stage_image_folder(
                 continue;
             }
             ensure!(images.len() <= MAX_PAGES, "单章图片过多");
-            let chapter_dir = staging.0.join(utils::filename_filter(&title));
-            std::fs::create_dir(&chapter_dir)?;
+            let chapter_dir = PathBuf::from(utils::filename_filter(&title));
+            std::fs::create_dir(staged.staging.0.join(&chapter_dir))?;
             for (index, image) in images.iter().enumerate() {
                 ensure!(
                     std::fs::metadata(image)?.len() <= MAX_PAGE_BYTES,
@@ -330,10 +347,9 @@ pub(super) fn stage_image_folder(
                     image.display()
                 );
                 let extension = image.extension().unwrap().to_string_lossy();
-                std::fs::copy(
-                    image,
-                    chapter_dir.join(format!("{:04}.{extension}", index + 1)),
-                )?;
+                let relative = chapter_dir.join(format!("{:04}.{extension}", index + 1));
+                std::fs::copy(image, staged.staging.0.join(&relative))?;
+                staged.files.push(relative);
             }
         }
         comic.chapter_infos.push(ChapterInfo {
@@ -345,15 +361,15 @@ pub(super) fn stage_image_folder(
         });
     }
     ensure!(!comic.chapter_infos.is_empty(), "未找到可导入的漫画页面");
-    comic.save_comic_metadata(Some(&staging.0))?;
-    Ok(ImportOutcome::Staged(StagedImport {
-        staging,
-        id,
-        archive_name: None,
-    }))
+    comic.save_comic_metadata(Some(&staged.staging.0))?;
+    Ok(ImportOutcome::Staged(staged))
 }
 
 fn existing_import(target: &Path, expected_id: i64) -> anyhow::Result<ImportOutcome> {
+    ensure!(
+        target.symlink_metadata()?.is_dir() && target.canonicalize()? == target,
+        "无法确认已入库漫画的目录归属"
+    );
     let path = target.join("元数据.json");
     let id = readable_comic_id(&path)
         .with_context(|| format!("无法读取已入库的漫画 {}", target.display()))?;
@@ -448,12 +464,6 @@ fn validate_zip_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> anyhow:
     }
     ensure!(pages > 0, "压缩包没有漫画图片");
     Ok(())
-}
-
-fn validate_cbz_and_extract_metadata(path: &Path) -> anyhow::Result<Option<ImportedComicSummary>> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    validate_zip_entries(&mut zip)?;
-    Ok(extract_comic_summary_from_zip(&mut zip))
 }
 
 pub(super) fn validate_archive_structure(path: &Path) -> anyhow::Result<()> {

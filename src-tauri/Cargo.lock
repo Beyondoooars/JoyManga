@@ -2200,6 +2200,7 @@ dependencies = [
  "futures-util",
  "image",
  "indexmap 2.14.2",
+ "libc",
  "md5",
  "notify",
  "opencc-fmmseg",
@@ -2225,6 +2226,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "webpki-root-certs",
+ "windows-sys 0.61.2",
  "yaserde",
  "zip",
 ]

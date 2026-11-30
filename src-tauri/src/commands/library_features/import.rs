@@ -21,6 +21,7 @@ use crate::utils;
 use super::{ImportReport, ImportedReaderTarget};
 
 mod source;
+pub(crate) use source::recover_interrupted_imports;
 
 const MAX_PAGES: usize = 10_000;
 
@@ -331,28 +332,47 @@ fn commit_imports(
     let config_guard = write_guard();
     root.verify(config, &config_guard)?;
     let _catalog_guard = CATALOG_LOCK.lock();
+    let private_dir = records_path.parent().context("书库记录没有父目录")?;
+    // 恢复也可能修改当前根的记录，先让旧扫描失效，再取得本批的 catalog 快照。
+    cache.invalidate();
+    let recovery_errors = recover_prepared(prepared, root, records_path);
     let mut catalog = LibraryCatalog::load(records_path).context("读取书库记录失败")?;
+    let previous_catalog = catalog.clone();
+    let removed = catalog.removed_ids(&root.path);
     let mut report = ImportReport::default();
     let mut seen_ids = HashSet::new();
     let mut published = Vec::new();
+    let mut published_ids = HashSet::new();
     let mut committed_books = Vec::new();
-    // 隔离已开始的扫描，并在文件和记录同时提交后开放新一代缓存。
-    cache.invalidate();
     for (path, outcome) in prepared {
         let result = match outcome {
-            Ok(ImportOutcome::Staged(staged)) => staged.publish().map(|target| {
-                let added = target.is_some();
-                if let Some(target) = target {
-                    published.push((target, staged));
-                }
-                committed_books.push(CommittedBookLocation {
-                    comic_id: staged.id(),
-                    book_path: staged.book_path(),
-                    archive_path: if added { staged.archive_path() } else { None },
-                });
-                let restored = catalog.restore(&root.path, staged.id());
-                (added || restored, Some(staged.id()))
-            }),
+            Ok(ImportOutcome::Staged(staged)) if recovery_errors.contains_key(&staged.id()) => {
+                report.errors.push(format!(
+                    "{}：{}",
+                    path.display(),
+                    recovery_errors[&staged.id()]
+                ));
+                continue;
+            }
+            Ok(ImportOutcome::Staged(staged)) if published_ids.contains(&staged.id()) => {
+                Ok((false, Some(staged.id())))
+            }
+            Ok(ImportOutcome::Staged(staged)) => staged
+                .publish(private_dir, removed.contains(&staged.id()))
+                .map(|target| {
+                    let added = target.is_some();
+                    if let Some(publication) = target {
+                        published_ids.insert(staged.id());
+                        published.push(publication);
+                    }
+                    committed_books.push(CommittedBookLocation {
+                        comic_id: staged.id(),
+                        book_path: staged.book_path(),
+                        archive_path: if added { staged.archive_path() } else { None },
+                    });
+                    let restored = catalog.restore(&root.path, staged.id());
+                    (added || restored, Some(staged.id()))
+                }),
             Ok(ImportOutcome::Existing {
                 id,
                 path,
@@ -394,35 +414,83 @@ fn commit_imports(
             report.comic_ids.push(id);
         }
     }
-    let result = match catalog.save(records_path).context("保存导入记录失败") {
-        Ok(()) => {
-            let reader_location = committed_books.first().filter(|_| for_reading).map(|book| {
-                ExternalReaderLocation {
-                    token: uuid::Uuid::new_v4().to_string(),
-                    root: root.path.clone(),
-                    root_generation: root.generation,
-                    book: book.clone(),
-                    chapter_paths: HashMap::new(),
-                }
+    finalize_publications(records_path, &previous_catalog, &catalog, &mut published).inspect_err(
+        |_| {
+            cache.invalidate();
+        },
+    )?;
+    let reader_location =
+        committed_books
+            .first()
+            .filter(|_| for_reading)
+            .map(|book| ExternalReaderLocation {
+                token: uuid::Uuid::new_v4().to_string(),
+                root: root.path.clone(),
+                root_generation: root.generation,
+                book: book.clone(),
+                chapter_paths: HashMap::new(),
             });
-            let revision = cache.record_committed_imports(&root.path, committed_books);
-            Ok(CommittedImport {
-                report,
-                reader_location,
-                revision,
-            })
-        }
-        Err(mut error) => {
-            for (target, staged) in published.into_iter().rev() {
-                if let Err(rollback) = staged.rollback(&target) {
-                    error = error.context(format!("{rollback:#}"));
+    let revision = cache.record_committed_imports(&root.path, committed_books);
+    Ok(CommittedImport {
+        report,
+        reader_location,
+        revision,
+    })
+}
+
+fn recover_prepared(
+    prepared: &[PreparedImport],
+    root: &ImportRoot,
+    records_path: &Path,
+) -> HashMap<i64, String> {
+    let mut checked = HashSet::new();
+    let mut errors = HashMap::new();
+    for (_, outcome) in prepared {
+        if let Ok(ImportOutcome::Staged(staged)) = outcome {
+            if checked.insert(staged.id()) {
+                if let Err(error) = staged.recover_previous(&root.path, records_path) {
+                    errors.insert(staged.id(), format!("{error:#}"));
                 }
             }
-            cache.invalidate();
-            Err(error)
         }
+    }
+    errors
+}
+
+fn finalize_publications(
+    records_path: &Path,
+    previous: &LibraryCatalog,
+    catalog: &LibraryCatalog,
+    published: &mut [source::Publication],
+) -> anyhow::Result<()> {
+    let saved = catalog.save(records_path).context("保存导入记录失败");
+    let mut error = match saved {
+        Ok(()) => match published
+            .iter_mut()
+            .try_for_each(source::Publication::finish)
+        {
+            Ok(()) => {
+                for publication in published {
+                    publication.retire();
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                if let Err(rollback) = previous.save(records_path) {
+                    error.context(format!("恢复导入前的书库记录失败：{rollback:#}"))
+                } else {
+                    error
+                }
+            }
+        },
+        Err(error) => error,
     };
-    result
+    for publication in published.iter().rev() {
+        if let Err(rollback) = publication.rollback() {
+            error = error.context(format!("{rollback:#}"));
+        }
+    }
+    Err(error)
 }
 
 fn prepare_imports(
@@ -819,6 +887,74 @@ mod tests {
                 .to_string()
                 .contains("移除")
         );
+    }
+
+    #[test]
+    fn external_open_keeps_the_copied_archive_metadata_chapters_and_pages() {
+        let test = TestLibrary::new();
+        let source = test.root.join("collected.cbz");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let embedded = Comic {
+            name: "卷名来自包内元数据".into(),
+            chapter_infos: ["起章", "后章"]
+                .into_iter()
+                .zip(1..)
+                .map(|(title, order)| crate::types::ChapterInfo {
+                    chapter_id: 100 + order,
+                    chapter_title: title.into(),
+                    order,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                })
+                .collect(),
+            ..Comic::default()
+        };
+        zip.start_file("元数据.json", options).unwrap();
+        serde_json::to_writer(&mut zip, &embedded).unwrap();
+        for path in ["[01] one/001.png", "[01] one/002.png", "[02] two/001.png"] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(&png()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let original = std::fs::read(&source).unwrap();
+        let id = content_id(&source);
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        let prepared =
+            prepare_imports(&[source.to_string_lossy().into_owned()], &root.path, true).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let report = publish_imports(
+            &prepared,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(cache.begin_external_reader_request()),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.comic_ids, [id]);
+        let target = report.reader_target.unwrap();
+        assert_eq!(target.comic_title, embedded.name);
+        assert_eq!(target.chapter_ids, [id - 1, id - 2]);
+        let location = cache.external_reader(&target.token).unwrap();
+        assert_eq!(
+            std::fs::read(location.book.archive_path.as_ref().unwrap()).unwrap(),
+            original
+        );
+        verify_reader_location(&config, &test.records, &location, |comic, _| {
+            for ((chapter_id, title), pages) in
+                target.chapter_ids.iter().zip(["起章", "后章"]).zip([2, 1])
+            {
+                let data = chapter_reader_data_from_comic(comic.clone(), *chapter_id).unwrap();
+                assert_eq!(data.chapter_title, title);
+                assert_eq!(data.total_images, pages);
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1358,6 +1494,71 @@ mod tests {
             .unwrap()
             .removed_ids(&test.library)
             .contains(&id));
+    }
+
+    #[test]
+    fn two_image_chapters_publish_only_after_all_pages_are_readable() {
+        let test = TestLibrary::new();
+        let source = test.root.join("Pages");
+        for name in ["Set1", "Set2"] {
+            let chapter = source.join(name);
+            std::fs::create_dir_all(&chapter).unwrap();
+            for page in 1..=2 {
+                std::fs::write(chapter.join(format!("{page}.png")), png()).unwrap();
+            }
+        }
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let prepared =
+            prepare_imports(&[source.to_string_lossy().into_owned()], &root.path, true).unwrap();
+        let ImportOutcome::Staged(staged) = prepared[0].1.as_ref().unwrap() else {
+            panic!("图片目录未准备发布");
+        };
+        let cache = DownloadedLibraryCache::new();
+        let earlier = cache.begin_at(&test.library);
+        let target = staged.book_path();
+        let private_dir = test.records.parent().unwrap();
+        let _config = write_guard();
+        let _catalog = CATALOG_LOCK.lock();
+        cache.invalidate();
+        let unpublished = staged.publish(private_dir, false).unwrap().unwrap();
+        assert!(target.join("第1话 Set1/0001.png").is_file());
+        assert!(target.join("第2话 Set2/0002.png").is_file());
+        assert!(!target.join("元数据.json").exists());
+        assert!(scan_downloaded_comics(&test.library)
+            .unwrap()
+            .comics
+            .is_empty());
+        let catalog = LibraryCatalog::load(&test.records).unwrap();
+        finalize_publications(&test.records, &catalog, &catalog, &mut [unpublished]).unwrap();
+        let id = staged.id();
+        let location = CommittedBookLocation {
+            comic_id: id,
+            book_path: target,
+            archive_path: None,
+        };
+        cache.record_committed_imports(&test.library, vec![location.clone()]);
+        assert!(!cache.is_current(&earlier));
+        let book = test.comic(id);
+        assert_eq!(book.chapter_infos.len(), 2);
+        for chapter in &book.chapter_infos {
+            let data = chapter_reader_data_from_comic(book.clone(), chapter.chapter_id).unwrap();
+            assert_eq!(data.total_images, 2);
+            let dir = chapter.chapter_download_dir.as_ref().unwrap();
+            for page in 1..=2 {
+                assert_eq!(
+                    std::fs::read(dir.join(format!("{page:04}.png"))).unwrap(),
+                    png()
+                );
+            }
+        }
+        assert_eq!(
+            read_committed_book(&test.library, &location)
+                .unwrap()
+                .1
+                .len(),
+            2
+        );
     }
 
     #[test]

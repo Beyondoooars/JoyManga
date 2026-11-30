@@ -18,6 +18,7 @@ use crate::utils;
 mod import;
 pub(super) use import::read_committed_book;
 pub(crate) use import::read_external_comic;
+pub(crate) use import::recover_interrupted_imports;
 
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]

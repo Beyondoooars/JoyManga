@@ -923,6 +923,28 @@ fn is_app_work_dir_name(name: &str) -> bool {
     name.starts_with("import-") || name.starts_with("downloading-") || name.contains(".trash-")
 }
 
+pub(crate) const IMPORT_PENDING_MARKER: &str = ".jm-import-pending.json";
+
+pub(crate) fn import_book_id(path: &Path) -> Option<i64> {
+    if path.parent()?.file_name()? != "本地导入" {
+        return None;
+    }
+    let number = path.file_name()?.to_str()?.strip_prefix("local-")?;
+    let id: i64 = number.parse().ok()?;
+    (id > 0 && number == id.to_string()).then_some(-id)
+}
+
+pub(crate) fn import_is_pending(path: &Path) -> io::Result<bool> {
+    if import_book_id(path).is_none() {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(path.join(IMPORT_PENDING_MARKER)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// 智能遍历下载目录中的漫画元数据文件。
 /// 通过智能剪枝跳过包含章节元数据（即纯图片子目录）的深层递归，避免访问数万张图片文件。
 pub fn walk_comic_metadata_files(
@@ -953,6 +975,12 @@ fn should_descend_for_comic_metadata(entry: &walkdir::DirEntry) -> anyhow::Resul
     let path = entry.path();
     let name = entry.file_name().to_string_lossy();
     let inspect = || -> io::Result<bool> {
+        if entry.depth() > 0
+            && import_is_pending(path)?
+            && !path.join("元数据.json").try_exists()?
+        {
+            return Ok(false);
+        }
         if entry.depth() > 0 && name.starts_with('.') {
             // 应用工作目录可直接剪枝；旧版隐藏漫画目录仍可使用。
             if is_app_work_dir_name(&name)

@@ -63,6 +63,12 @@ opencc-fmmseg = { version = "=0.13.0", default-features = false }
 # Kotlin 组件和运行时初始化），改用内置 Mozilla 根证书，见 src/tls.rs。
 webpki-root-certs = "1.0.11"
 
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [profile.release]
 strip = true
 lto = true

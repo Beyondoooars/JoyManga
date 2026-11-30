@@ -128,6 +128,69 @@ pub fn temp_path(path: &Path) -> Result<PathBuf> {
     sibling_path(path, "part")
 }
 
+/// 移动单个新文件，由文件系统原子拒绝已经存在的目标。
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from_name = CString::new(from.as_os_str().as_bytes())?;
+    let to_name = CString::new(to.as_os_str().as_bytes())?;
+    // Bionic 的 renameat2 包装器在较新 API 才可用，使用内核调用保持 Android 7 兼容。
+    // 两个路径都以 NUL 结束，并在系统调用返回前保持有效。
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from_name.as_ptr(),
+            libc::AT_FDCWD,
+            to_name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    ) {
+        return link_file_no_replace(from, to);
+    }
+    Err(error)
+}
+
+#[cfg(windows)]
+pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+    // NUL 结尾路径在函数返回前保持有效。未设置 MOVEFILE_REPLACE_EXISTING。
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
+pub(crate) use link_file_no_replace as move_file_no_replace;
+
+#[cfg(not(windows))]
+pub(crate) fn link_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    if let Err(error) = std::fs::remove_file(from) {
+        // 只有上面的原子创建成功以后才可删除新文件。
+        if let Err(rollback) = std::fs::remove_file(to) {
+            tracing::warn!(%rollback, path = %to.display(), "撤销新导入文件失败");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     write_checked(path, contents, |_| Ok(()))
 }

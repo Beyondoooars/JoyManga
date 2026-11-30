@@ -201,6 +201,14 @@ pub fn run() {
                 .parent()
                 .map(std::path::Path::to_path_buf);
             let _ = std::fs::create_dir_all(&download_dir);
+            // 在后台下载和 WebView 首扫之前处理有归属证明的中断导入。
+            let catalog_path = config_storage.config_path().with_file_name(".library.json");
+            if let Err(error) = crate::commands::library_features::recover_interrupted_imports(
+                &download_dir,
+                &catalog_path,
+            ) {
+                tracing::warn!(%error, "检查未完成的导入失败");
+            }
             tauri::async_runtime::spawn_blocking(move || {
                 let _guard = crate::library_catalog::CATALOG_LOCK.lock();
                 if let Err(err) = atomic_fs::cleanup_residual_trash_with_journal_dir(
