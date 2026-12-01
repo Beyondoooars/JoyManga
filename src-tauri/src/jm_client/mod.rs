@@ -681,7 +681,7 @@ impl JmClient {
         self.spawn_domain_refresh_in_background();
         let error = last_error.unwrap_or_else(|| anyhow!("没有可用线路"));
         Err(if retry {
-            error.context("所有候选线路均连接失败，请在设置 → 网络中检查线路或代理")
+            error.context("候选线路未能完成请求，请在设置 → 网络中检查线路或代理")
         } else {
             error.context("连接失败，请在设置 → 网络中检查线路或代理后重试")
         })
@@ -1336,8 +1336,22 @@ impl JmClient {
     }
 
     pub async fn get_chapter(&self, id: i64) -> anyhow::Result<GetChapterRespData> {
-        let query = json!({"id": id});
-        self.jm_get_parsed(ApiPath::GetChapter, Some(query)).await
+        self.with_candidates(|domain, ts| async move {
+            let (response, revision) = self
+                .jm_request_on(
+                    reqwest::Method::GET,
+                    ApiPath::GetChapter,
+                    Some(json!({"id": id})),
+                    None,
+                    ts,
+                    true,
+                    &domain,
+                    None,
+                )
+                .await?;
+            parse_chapter_response(response, ts, id, revision).await
+        })
+        .await
     }
 
     pub async fn get_scramble_id(&self, id: i64) -> anyhow::Result<i64> {
@@ -1741,6 +1755,14 @@ async fn parse_encrypted_raw_data_with_revision(
     action_name: &str,
     login_revision: Option<u64>,
 ) -> anyhow::Result<String> {
+    let envelope = read_api_envelope(http_resp, login_revision).await?;
+    decrypt_api_payload(&envelope, ts, action_name)
+}
+
+async fn read_api_envelope(
+    http_resp: reqwest::Response,
+    login_revision: Option<u64>,
+) -> anyhow::Result<JmResp> {
     let status = http_resp.status();
     reject_api_redirect(status, login_revision)?;
     let body = read_limited_text_body(http_resp, MAX_API_RESPONSE_BYTES, "API响应体").await?;
@@ -1767,12 +1789,42 @@ async fn parse_encrypted_raw_data_with_revision(
             login_revision,
         ));
     }
-    let jm_resp: JmResp = serde_json::from_value(value).context("服务器响应包络格式无效")?;
-    let data = jm_resp
+    serde_json::from_value(value).context("服务器响应包络格式无效")
+}
+
+fn decrypt_api_payload(envelope: &JmResp, ts: u64, action_name: &str) -> anyhow::Result<String> {
+    let data = envelope
         .data
         .as_str()
         .context(format!("{action_name}失败，data字段不是字符串"))?;
     decrypt_data(ts, data)
+}
+
+async fn parse_chapter_response(
+    response: reqwest::Response,
+    ts: u64,
+    chapter_id: i64,
+    login_revision: u64,
+) -> anyhow::Result<GetChapterRespData> {
+    let envelope = read_api_envelope(response, Some(login_revision)).await?;
+    // 某些镜像返回成功包络，但 data 本身是 []，或解密后的 images 为空。
+    // 在候选线路内验证清单，避免将空响应记为成功并结束换线。
+    if !envelope.data.as_array().is_some_and(Vec::is_empty) {
+        let data = decrypt_api_payload(&envelope, ts, ApiPath::GetChapter.action_name())?;
+        let chapter: GetChapterRespData =
+            serde_json::from_str(&data).context("解密后的响应字段格式无效")?;
+        if !chapter.images.is_empty() {
+            return Ok(chapter);
+        }
+    }
+    Err(ApiFailure {
+        status: StatusCode::OK,
+        authentication: false,
+        unavailable: true,
+        login_revision: Some(login_revision),
+        message: format!("当前漫画信息线路未返回章节 {chapter_id} 的图片清单"),
+    }
+    .into())
 }
 
 pub(crate) async fn parse_encrypted_resp<T: serde::de::DeserializeOwned>(
@@ -1925,6 +1977,39 @@ mod tests {
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+    #[tokio::test]
+    async fn chapter_candidates_require_pages_and_preserve_business_errors() {
+        const TS: u64 = 1_700_000_000;
+        const ID: i64 = 1_146_986;
+        // 固定签名时刻的合成响应分别含 0 页和 2 页。
+        let empty = "QaCVKfkTBULNqaAY4sREdYOAqYd772sesMWT1VQQMfM=";
+        let pages = "QaCVKfkTBULNqaAY4sREdeQqZEX3ewWzy/VD6HkciyQhkZlCu2oelzCddgtPwift+GPz4wyLI12jnLPDTPM9eA==";
+        let response = |body: serde_json::Value| {
+            reqwest::Response::from(tauri::http::Response::new(body.to_string()))
+        };
+        for payload in [json!(empty), json!([])] {
+            let err =
+                parse_chapter_response(response(json!({"code":200,"data":payload})), TS, ID, 7)
+                    .await
+                    .unwrap_err();
+            assert!(is_route_unreachable(&err));
+            assert!(CandidateFailover::RouteError.allows(&err));
+        }
+        let chapter = parse_chapter_response(response(json!({"code":200,"data":pages})), TS, ID, 7)
+            .await
+            .unwrap();
+        assert_eq!(chapter.id, ID);
+        assert_eq!(chapter.images, ["00001.webp", "00002.webp"]);
+
+        for code in [401, 404] {
+            let err = parse_chapter_response(response(json!({"code":code,"data":[]})), TS, ID, 7)
+                .await
+                .unwrap_err();
+            assert!(!is_route_unreachable(&err));
+            assert_eq!(is_authentication_error(&err), code == 401);
+        }
+    }
+
     #[test]
     fn messages_are_soft_fields_and_business_errors_do_not_switch_routes() {
         for body in [
