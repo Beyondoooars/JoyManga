@@ -433,15 +433,7 @@ impl DownloadTask {
             .collect::<anyhow::Result<Vec<_>>>();
 
         let urls_with_block_num = match urls_with_block_num {
-            Ok(urls) if !urls.is_empty() => urls,
-            Ok(_) => {
-                tracing::error!(comic_title, chapter_title, "接口没有返回任何图片");
-                self.fail_kind(
-                    "接口没有返回任何图片，请稍后重试".to_string(),
-                    FailureKind::Upstream,
-                );
-                return None;
-            }
+            Ok(urls) => urls,
             Err(err) => {
                 tracing::error!(comic_title, chapter_title, error = %err, "解析图片列表失败");
                 self.fail_with_error("解析图片列表失败".to_string(), &err);
@@ -618,20 +610,6 @@ impl DownloadTask {
         let mut failure = classify_failure(error, stage);
         failure.message = truncate_failure_message(&format!("{context}：{error:#}"));
         self.fail_with_failure(failure);
-    }
-
-    /// 已知类别、没有底层错误对象时使用（例如接口返回空列表）。
-    pub(crate) fn fail_kind(&self, message: String, kind: FailureKind) {
-        let stage = *self.stage.read();
-        self.fail_with_failure(TaskFailure {
-            kind,
-            message: truncate_failure_message(&message),
-            retryable: is_retryable(kind, stage),
-            stage,
-            attempts: self.attempts.load(Ordering::Relaxed),
-            line: None,
-            at: now_millis(),
-        });
     }
 
     /// 图片全部下载后仍不完整：沿用第一张失败图片的类别与线路。
