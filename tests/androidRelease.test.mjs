@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 
 const releaseScript = fileURLToPath(new URL('../scripts/android-release.mjs', import.meta.url))
 const exec = promisify(execFile)
+const publisher = { login: 'Beyondoooars', id: 101119019 }
 const main = 'refs/heads/main'
 const tagRef = 'refs/tags/v1.2.4'
 const apkName = 'joymanga-test.apk'
@@ -56,7 +57,7 @@ async function fixture(t) {
   const source = git(seed, 'rev-parse', 'HEAD')
   const releases = []
   const writes = []
-  const api = { calls: 0, writes, releases, before: undefined }
+  const api = { calls: 0, writes, releases, before: undefined, user: publisher }
   const server = createServer(async (req, res) => {
     const prefix = '/repos/test/joymanga'
     const url = new URL(req.url, 'http://localhost')
@@ -68,6 +69,7 @@ async function fixture(t) {
     if (req.headers.authorization !== 'Bearer synthetic-token') return reply(401, { message: 'wrong token' })
     const injected = await api.before?.(req.method, url.pathname)
     if (injected) return reply(injected, { message: 'synthetic failure' })
+    if (url.pathname === '/user' && req.method === 'GET') return reply(200, api.user)
     if (req.method !== 'GET') writes.push([req.method, url.pathname])
     if (url.pathname === `${prefix}/releases/latest`) {
       const latest = releases.findLast(release => !release.draft && release.make_latest !== 'false')
@@ -81,7 +83,7 @@ async function fixture(t) {
       const data = JSON.parse(body)
       if (releases.some(release => release.tag_name === data.tag_name)) return reply(422, { message: 'duplicate release' })
       const id = releases.length + 1
-      const draft = { ...data, id, assets: [], upload_url: `http://127.0.0.1:${server.address().port}/upload/${id}{?name,label}` }
+      const draft = { ...data, id, author: api.user, assets: [], upload_url: `http://127.0.0.1:${server.address().port}/upload/${id}{?name,label}` }
       releases.push(draft)
       return reply(201, draft)
     }
@@ -99,7 +101,7 @@ async function fixture(t) {
     if (req.method === 'POST' && url.pathname.startsWith('/upload/')) {
       const name = url.searchParams.get('name')
       if (release.assets.some(asset => asset.name === name)) return reply(422, { message: 'duplicate asset' })
-      const asset = { name, label: url.searchParams.get('label'), state: 'uploaded', digest: digestOf(body) }
+      const asset = { name, uploader: api.user, label: url.searchParams.get('label'), state: 'uploaded', digest: digestOf(body) }
       release.assets.push(asset)
       return reply(201, asset)
     }
@@ -126,7 +128,7 @@ async function fixture(t) {
     const opts = { cwd, timeout: 20_000, env: {
       ...gitEnv,
       GITHUB_REF: ref, GITHUB_SHA: sha, GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output,
-      GITHUB_REPOSITORY: 'test/joymanga', GITHUB_TOKEN: 'synthetic-token',
+      GITHUB_REPOSITORY: 'test/joymanga', GH_TOKEN: 'synthetic-token', GITHUB_EVENT_NAME: 'push',
       GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
     } }
     return {
@@ -265,7 +267,7 @@ test('回写后创建 Release 失败，同一 event SHA 和 run 可在 main 前�
   assert.equal(f.git(f.remote, 'rev-parse', tagRef), plan.target)
   assert.equal(f.api.releases[1].make_latest, 'false')
   assert.equal(f.api.releases[1].draft, false)
-  assert.equal(f.api.releases[1].body, '* Example notes\n')
+  assert.equal(f.api.releases[1].body, `* Example notes\n\n<!-- JoyManga Android ${plan.target} 1 ${digestOf(apk)} -->`)
 })
 
 test('已上传正确 APK 的草稿可重试发布，已发布的 APK 即使本次重建字节不同也原样复用', async t => {
@@ -277,6 +279,8 @@ test('已上传正确 APK 的草稿可重试发布，已发布的 APK 即使本�
   const release = f.api.releases[0]
   assert.equal(release.draft, true)
   const asset = { ...release.assets[0] }
+  assert.equal(asset.label, null)
+  assert.equal(asset.name, apkName)
 
   f.api.before = undefined
   const again = f.run(1, f.source, main, 2)
@@ -308,17 +312,41 @@ test('上传失败留下空占位时，只能由原 run 清理其草稿并续传
   f.api.before = undefined
   const release = f.api.releases[0]
   const owner = release.body
-  release.body = owner.replace(' 1 -->', ' 2 -->')
+  release.body = owner.replace(' 1 sha256:', ' 2 sha256:')
   const again = f.run(1, f.source, main, 2)
   assert.deepEqual(await again.prepare(), plan)
   await assert.rejects(again.publish(plan), /已有 Release.*归属不符/)
   assert.deepEqual(f.api.writes.map(([method]) => method), ['POST'])
   assert.equal(release.assets[0].id, 11)
   release.body = owner
+  writeFileSync(join(again.cwd, apkName), 'rebuilt')
   await again.publish(plan)
-  assert.deepEqual(f.api.writes.map(([method]) => method), ['POST', 'DELETE', 'POST', 'PATCH'])
-  assert.equal(release.assets[0].digest, digestOf(apk))
+  assert.deepEqual(f.api.writes.map(([method]) => method), ['POST', 'DELETE', 'PATCH', 'POST', 'PATCH'])
+  assert.equal(release.assets[0].digest, digestOf(Buffer.from('rebuilt')))
   assert.equal(release.draft, false)
+})
+
+test('发布令牌身份不符时，main、tag 和 Release 均无写入', async t => {
+  const f = await fixture(t)
+  const run = f.run(1)
+  const plan = await run.prepare()
+  f.api.user = { login: 'github-actions[bot]', id: 41898282 }
+  await assert.rejects(run.publish(plan), /发布令牌必须属于 Beyondoooars/)
+  assert.equal(f.git(f.remote, 'rev-parse', main), f.source)
+  assert.equal(f.git(f.remote, 'tag', '--list'), '')
+  assert.deepEqual(f.api.writes, [])
+})
+
+test('版本提交归属发布账号，其 main 和 tag 回写不会再次发版', async t => {
+  const f = await fixture(t)
+  const run = f.run(1)
+  const plan = await run.prepare()
+  await run.publish(plan)
+  const identity = `${publisher.login} <${publisher.id}+${publisher.login}@users.noreply.github.com>`
+  assert.equal(f.git(f.remote, 'show', '-s', '--format=%an <%ae>|%cn <%ce>', plan.target), `${identity}|${identity}`)
+  for (const [i, ref] of [main, tagRef].entries()) {
+    assert.deepEqual(await f.run(i + 2, plan.target, ref).prepare(), { build: 'false' })
+  }
 })
 
 test('已有错误 Release 阻止 main 回写，即使对应 tag 尚不存在', async t => {
