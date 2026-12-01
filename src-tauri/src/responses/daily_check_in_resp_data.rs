@@ -1,7 +1,12 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
 use super::string_to_i64;
+
+// 签到面板把缺失的展示文本同时写作 null 或空串。
+fn null_to_empty_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
 
 /// `GET /daily`：当月签到面板。
 ///
@@ -15,17 +20,18 @@ pub struct DailyCheckInRespData {
     #[serde(rename = "daily_id", deserialize_with = "string_to_i64")]
     #[specta(type = i64)]
     pub daily_id: i64,
-    #[serde(rename = "event_name")]
+    #[serde(rename = "event_name", deserialize_with = "null_to_empty_string")]
     pub event_name: String,
-    #[serde(rename = "three_days_coin")]
+    #[serde(rename = "three_days_coin", deserialize_with = "null_to_empty_string")]
     pub three_days_coin: String,
-    #[serde(rename = "three_days_exp")]
+    #[serde(rename = "three_days_exp", deserialize_with = "null_to_empty_string")]
     pub three_days_exp: String,
-    #[serde(rename = "seven_days_coin")]
+    #[serde(rename = "seven_days_coin", deserialize_with = "null_to_empty_string")]
     pub seven_days_coin: String,
-    #[serde(rename = "seven_days_exp")]
+    #[serde(rename = "seven_days_exp", deserialize_with = "null_to_empty_string")]
     pub seven_days_exp: String,
     /// 3 天/7 天奖励的进度，形如 `"33.33%"`（接口原样返回，前端只做展示）
+    #[serde(deserialize_with = "null_to_empty_string")]
     pub current_progress: String,
     pub record: Vec<Vec<DailyCheckInRecordDay>>,
 }
@@ -34,6 +40,8 @@ pub struct DailyCheckInRespData {
 #[serde(default, rename_all = "camelCase")]
 pub struct DailyCheckInRecordDay {
     /// 当月第几天，形如 `"5"`（补零的 `"05"` 也能解析）
+    #[serde(deserialize_with = "null_to_empty_string")]
+    #[specta(type = String)]
     pub date: String,
     /// `null` 表示未来日期（当天及以后尚未结算），`true` 已签，`false` 漏签
     pub signed: Option<bool>,
@@ -87,6 +95,41 @@ mod tests {
         assert_eq!(parsed.daily_id, 3);
         assert!(parsed.record.is_empty());
         assert!(parsed.current_progress.is_empty());
+    }
+
+    #[test]
+    fn daily_status_tolerates_null_text_without_losing_calendar_records() {
+        let parsed: DailyCheckInRespData = serde_json::from_str(
+            r#"{
+                "daily_id": "7",
+                "event_name": null,
+                "three_days_coin": null,
+                "three_days_exp": null,
+                "seven_days_coin": null,
+                "seven_days_exp": null,
+                "currentProgress": null,
+                "record": [[
+                    {"date": null, "signed": null},
+                    {"date": "01", "signed": true},
+                    {"date": "2", "signed": false},
+                    {"date": "3", "signed": null, "bonus": true}
+                ]]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.daily_id, 7);
+        assert!(parsed.event_name.is_empty());
+        assert!(parsed.three_days_coin.is_empty());
+        assert!(parsed.three_days_exp.is_empty());
+        assert!(parsed.seven_days_coin.is_empty());
+        assert!(parsed.seven_days_exp.is_empty());
+        assert!(parsed.current_progress.is_empty());
+        assert!(parsed.record[0][0].date.is_empty());
+        assert_eq!(parsed.record[0][1].date, "01");
+        assert_eq!(parsed.record[0][1].signed, Some(true));
+        assert_eq!(parsed.record[0][2].signed, Some(false));
+        assert_eq!(parsed.record[0][3].signed, None);
+        assert!(parsed.record[0][3].bonus);
     }
 
     #[test]
