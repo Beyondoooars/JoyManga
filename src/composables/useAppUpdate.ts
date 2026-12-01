@@ -104,7 +104,7 @@ export function useAppUpdate() {
       markChecked(true)
       const tag = (data.tag_name || '').replace(/^v/, '').trim()
       latestVersion.value = tag
-      releaseNotes.value = data.body || '无更新说明'
+      releaseNotes.value = (data.body || '').replace(/^<!-- JoyManga Android [a-f0-9]{40} \d+ sha256:[a-f0-9]{64} -->\r?$/gm, '').trim() || '无更新说明'
       releaseUrl.value = data.html_url || `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`
 
       // 3. 匹配 arm64-v8a 安装包（本应用仅面向 Android，ABI 固定为 arm64-v8a）
