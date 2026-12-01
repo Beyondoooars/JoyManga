@@ -4,6 +4,8 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { androidVersionCode, nextVersion, updateVersion, versionParts } from './bump-version.mjs'
 
+const PUBLISHER = 'Beyondoooars'
+const PUBLISHER_ID = 101119019
 const MAIN = 'refs/heads/main'
 const TAG_PREFIX = 'refs/tags/'
 const PACKAGE_VERSION_FILES = ['package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']
@@ -80,8 +82,8 @@ function versionCommit(source, version) {
   const tree = git(['write-tree'])
   // 同一 run 的重试使用相同父提交、文件树、身份和时间。
   const date = git(['show', '-s', '--format=%cI', source])
-  const name = 'github-actions[bot]'
-  const email = '41898282+github-actions[bot]@users.noreply.github.com'
+  const name = PUBLISHER
+  const email = `${PUBLISHER_ID}+${PUBLISHER}@users.noreply.github.com`
   return git(['-c', 'commit.gpgSign=false', 'commit-tree', tree, '-p', source,
     '-m', `chore: 发布 v${version} [skip ci]`, '-m', `Release-Run: ${runId}`], {
     ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date,
@@ -94,6 +96,10 @@ function prepare(source, input) {
     throw new Error('打包必须从干净的事件提交开始')
   }
   const current = checkoutVersion()
+  // 用户令牌写回 main 和轻量标签时也会产生 push 事件。
+  if (process.env.GITHUB_EVENT_NAME === 'push' && (isMain || ref === `${TAG_PREFIX}v${current}`) &&
+      /^\d+$/.test(git(['show', '-s', '--format=%(trailers:key=Release-Run,valueonly)', source])) &&
+      tagTarget(current) === source) return { build: false }
   let version = current
   let target = source
   if (isTag) {
@@ -119,11 +125,12 @@ function prepare(source, input) {
 
 function githubApi() {
   const base = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}`
-  const token = process.env.GITHUB_TOKEN
-  if (!token) throw new Error('缺少 Release API 的 GITHUB_TOKEN')
+  const token = process.env.GH_TOKEN
+  if (!token) throw new Error('缺少 RELEASE_PUBLISH_TOKEN')
   return async (endpoint, method = 'GET', data) => {
     const upload = Buffer.isBuffer(data)
-    const response = await fetch(endpoint.startsWith('/') ? base + endpoint : endpoint, {
+    const url = endpoint.startsWith('/') ? base + endpoint : endpoint
+    const response = await fetch(url, {
       method,
       headers: {
         Accept: 'application/vnd.github+json',
@@ -151,16 +158,41 @@ async function* list(api, endpoint) {
   }
 }
 
-function verifyAsset(asset, name, target, digest, draft) {
+function isPublisher(user) {
+  return user?.login === PUBLISHER && user.id === PUBLISHER_ID
+}
+
+function receipt(target, digest) {
+  return `<!-- JoyManga Android ${target} ${runId} ${digest} -->`
+}
+
+function readReceipt(body) {
+  const lines = (body ?? '').split(/\r?\n/).filter(line => line.startsWith('<!-- JoyManga Android '))
+  if (!lines.length) return null
+  const match = /^<!-- JoyManga Android ([a-f0-9]{40}) (\d+) (sha256:[a-f0-9]{64}) -->$/.exec(lines[0])
+  if (lines.length !== 1 || !match) throw new Error('已有 Release 的源码归属不符')
+  return { target: match[1], run: match[2], digest: match[3] }
+}
+
+function verifyAsset(asset, name, target, digest, release) {
   if (asset.name !== name || asset.state !== 'uploaded' || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
     throw new Error(`已有 APK ${asset.name} 的名称、状态或摘要不符`)
   }
+  const record = readReceipt(release.body)
+  if (record) {
+    if (asset.label || record.target !== target || record.digest !== asset.digest ||
+        (release.draft && (record.run !== runId || !isPublisher(asset.uploader)))) {
+      throw new Error(`已有 APK ${asset.name} 的源码归属或摘要不符`)
+    }
+    return
+  }
+  // 兼容旧版公开 Release 的展示标签。
   const prefix = `${name} · JoyManga Android `
   const hasLabel = asset.label?.startsWith(prefix)
   const provenance = hasLabel && /^([a-f0-9]{40}) (\d+) (sha256:[a-f0-9]{64})$/.exec(asset.label.slice(prefix.length))
   // 历史 Release 无归属标签时，只有字节相同的 APK 可以复用。
-  if (provenance ? provenance[1] !== target || provenance[3] !== asset.digest || (draft && provenance[2] !== runId)
-    : draft || hasLabel || asset.digest !== digest) {
+  if (provenance ? provenance[1] !== target || provenance[3] !== asset.digest || (release.draft && provenance[2] !== runId)
+    : release.draft || hasLabel || asset.digest !== digest) {
     throw new Error(`已有 APK ${asset.name} 的源码归属或摘要不符`)
   }
 }
@@ -178,10 +210,11 @@ async function publish(source, target, version, apkPath, notesPath) {
 
   const api = githubApi()
   const tag = `v${version}`
-  const owner = `<!-- JoyManga Android ${target} ${runId} -->`
+  if (!isPublisher(await api(`${process.env.GITHUB_API_URL}/user`))) throw new Error(`发布令牌必须属于 ${PUBLISHER}`)
   const apk = readFileSync(apkPath)
   const name = basename(apkPath)
   const digest = `sha256:${createHash('sha256').update(apk).digest('hex')}`
+  const marker = receipt(target, digest)
   const notes = readFileSync(notesPath, 'utf8')
   let release
   for await (const existing of list(api, '/releases')) {
@@ -190,8 +223,9 @@ async function publish(source, target, version, apkPath, notesPath) {
     release = existing
   }
   if (release) {
+    const record = readReceipt(release.body)
     if (state === 'new' || release.prerelease || (shaPattern.test(release.target_commitish) && release.target_commitish !== target) ||
-        (release.draft && release.body !== owner)) {
+        (release.draft && (!isPublisher(release.author) || record?.target !== target || record?.run !== runId))) {
       throw new Error(`已有 Release ${tag} 的源码归属不符`)
     }
     let asset
@@ -206,14 +240,14 @@ async function publish(source, target, version, apkPath, notesPath) {
       await api(`/releases/assets/${asset.id}`, 'DELETE')
       asset = undefined
     }
-    if (asset) verifyAsset(asset, name, target, digest, release.draft)
+    if (asset) verifyAsset(asset, name, target, digest, release)
     if (!release.draft) {
       if (!asset) throw new Error(`已发布的 Release ${tag} 缺少可核验的 APK`)
       requireTag(version, target)
       console.log(`已验证 Release ${tag} 和 APK，复用现有发布`)
       return
     }
-    if (asset) return publishDraft(api, release, version, target, notes)
+    if (asset) return publishDraft(api, release, version, target, notes, receipt(target, asset.digest))
   }
 
   if (state === 'new') {
@@ -223,32 +257,40 @@ async function publish(source, target, version, apkPath, notesPath) {
     }
     // target 直接继承 source。两个 lease 固定 main 的起点，并预留尚不存在的版本 tag。
     const tagRef = `${TAG_PREFIX}${tag}`
-    git(['push', '--atomic', '--no-follow-tags', `--force-with-lease=${MAIN}:${source}`,
+    git(['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--atomic', '--no-follow-tags', `--force-with-lease=${MAIN}:${source}`,
       `--force-with-lease=${tagRef}:`, 'origin', `${target}:${MAIN}`, `${target}:${tagRef}`])
   }
   requireTag(version, target)
-  release ??= await api('/releases', 'POST', {
-    tag_name: tag, target_commitish: target, name: `JoyManga ${tag}`, body: owner, draft: true, prerelease: false,
-  })
-  if (!release.draft || release.tag_name !== tag || release.body !== owner) {
+  if (!release) {
+    release = await api('/releases', 'POST', {
+      tag_name: tag, target_commitish: target, name: `JoyManga ${tag}`, body: marker, draft: true, prerelease: false,
+    })
+  } else if (release.body !== marker) {
+    // 空草稿可在重建后上传新字节。先持久化摘要，上传中断后即可核对。
+    release = await api(`/releases/${release.id}`, 'PATCH', { body: marker })
+  }
+  if (!release.draft || !isPublisher(release.author) || release.tag_name !== tag || release.body !== marker) {
     throw new Error(`GitHub 返回的 Release 草稿归属不符 ${tag}`)
   }
   const upload = new URL(release.upload_url.split('{')[0])
-  upload.search = new URLSearchParams({ name, label: `${name} · JoyManga Android ${target} ${runId} ${digest}` })
+  upload.search = new URLSearchParams({ name })
   const asset = await api(upload.href, 'POST', apk)
-  verifyAsset(asset, name, target, digest, true)
+  verifyAsset(asset, name, target, digest, release)
   if (asset.digest !== digest) throw new Error(`上传的 APK 摘要不符 ${tag}`)
-  await publishDraft(api, release, version, target, notes)
+  await publishDraft(api, release, version, target, notes, marker)
 }
 
-async function publishDraft(api, release, version, target, notes) {
+async function publishDraft(api, release, version, target, notes, marker) {
   const latest = await api('/releases/latest')
   const makeLatest = !latest || compareVersions(version, latest.tag_name.replace(/^v/, '')) > 0
   requireTag(version, target)
+  const body = `${notes.trimEnd()}\n\n${marker}`
   const published = await api(`/releases/${release.id}`, 'PATCH', {
-    target_commitish: target, body: notes, draft: false, prerelease: false, make_latest: String(makeLatest),
+    target_commitish: target, body, draft: false, prerelease: false, make_latest: String(makeLatest),
   })
-  if (published.draft || published.prerelease || published.tag_name !== `v${version}`) throw new Error('发布后的 Release 状态不符')
+  if (published.draft || published.prerelease || !isPublisher(published.author) || published.body !== body || published.tag_name !== `v${version}`) {
+    throw new Error('发布后的 Release 状态不符')
+  }
   requireTag(version, target)
 }
 
