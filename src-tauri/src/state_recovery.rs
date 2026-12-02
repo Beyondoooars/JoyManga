@@ -23,19 +23,21 @@ pub fn background_failure(
 
 /// 备用文件仅用于隔离上一次未能隔离的损坏原件；下次启动先回读完好的原件。
 pub fn active_path(path: &Path, stem: &str) -> PathBuf {
+    active_path_with(path, stem, |bytes| {
+        serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
+    })
+}
+
+pub fn active_path_with(path: &Path, stem: &str, valid: impl Fn(&[u8]) -> bool) -> PathBuf {
     let fallback = path.with_file_name(format!(".{stem}.runtime.json"));
     if !fallback.is_file() {
         return path.to_path_buf();
     }
     // 不能只探测 File::open：旧主文件可打开但内容损坏时，仍须使用本次有效状态。
-    if std::fs::read(path)
-        .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_ok())
-    {
+    if std::fs::read(path).is_ok_and(|bytes| valid(&bytes)) {
         return path.to_path_buf();
     }
-    if std::fs::read(&fallback)
-        .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_ok())
-    {
+    if std::fs::read(&fallback).is_ok_and(|bytes| valid(&bytes)) {
         tracing::warn!(path = %path.display(), fallback = %fallback.display(), "原状态仍不可用，继续使用独立备用文件");
         fallback
     } else {

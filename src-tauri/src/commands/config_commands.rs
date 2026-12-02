@@ -103,6 +103,9 @@ fn save_config_blocking(
         if previous.get_api_domain() != next.get_api_domain() {
             app.get_jm_client().invalidate_session();
         }
+        if previous.download_only_wifi != next.download_only_wifi {
+            crate::network_state::notify_download_policy_changed();
+        }
         if !previous.download_only_wifi
             && next.download_only_wifi
             && crate::network_state::is_metered()
@@ -376,21 +379,12 @@ fn replace_config_and_queue(
             let previous_entries = manager.queue.entries();
             let storage = app.state::<ConfigStorage>();
             let queue_path = manager.queue.path();
-            let previous_queue = if queue_path.exists() {
-                match std::fs::read(queue_path)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<serde_json::Value>(&bytes)
-                            .map_err(anyhow::Error::from)
-                    }) {
-                    Ok(value) => Some(value),
-                    Err(error) => {
-                        tracing::warn!(error = %error, "读取旧下载队列快照失败，已跳过回滚快照");
-                        None
-                    }
+            let previous_queue = match std::fs::read(queue_path) {
+                Ok(bytes) => {
+                    Some(serde_json::from_slice(&bytes).context("解析旧下载队列快照失败")?)
                 }
-            } else {
-                None
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error).context("读取旧下载队列快照失败"),
             };
             let intents_managed = intents.is_some();
             let previous_intents = if intents_managed {

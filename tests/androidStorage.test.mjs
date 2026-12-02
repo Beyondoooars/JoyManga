@@ -228,6 +228,52 @@ test('withAndroidSelection times out after 5 minutes, discards imports, and igno
   }
 })
 
+test('active SAF copy renews its own timeout across a long system selection and slow transfer', async (t) => {
+  resetState()
+  state.pickMode = 'hang'
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const reading = withAndroidSelection('cbz', async ([path]) => path)
+  const { requestId } = state.pickRequests[0]
+  const dispatch = (detail) => mockWindow.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, ...detail } }))
+  mockDocument.visibilityState = 'hidden'
+  t.mock.timers.tick(5 * 60 * 1000)
+  mockDocument.visibilityState = 'visible'
+  for (let chunk = 0; chunk < 3; chunk++) {
+    dispatch({ phase: 'copying' })
+    t.mock.timers.tick(4 * 60 * 1000)
+  }
+  assert.deepEqual(state.discarded, [])
+  dispatch({ paths: ['/tmp/large.cbz'] })
+  assert.equal(await reading, '/tmp/large.cbz')
+  assert.deepEqual(state.discarded, [requestId])
+})
+
+test('stalled SAF copy cancels only its request and ignores late progress', async (t) => {
+  resetState()
+  state.pickMode = 'hang'
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const read = t.mock.fn()
+  const reading = withAndroidSelection('directory', read)
+  const { requestId } = state.pickRequests[0]
+  const dispatch = (detail) => mockWindow.dispatchEvent(new CustomEvent('jm-mobile-result', { detail }))
+  dispatch({ requestId, phase: 'copying' })
+  t.mock.timers.tick(4 * 60 * 1000)
+  dispatch({ requestId: 'unrelated', phase: 'copying' })
+  t.mock.timers.tick(60 * 1000)
+  await assert.rejects(reading, /文件复制长时间没有进展/)
+  dispatch({ requestId, phase: 'copying' })
+  dispatch({ requestId, paths: ['/tmp/late'] })
+  t.mock.timers.tick(5 * 60 * 1000)
+  assert.equal(read.mock.callCount(), 0)
+  assert.deepEqual(state.discarded, [requestId])
+
+  const next = withAndroidSelection('cbz', read)
+  mockWindow.dispatchEvent(new Event('pagehide'))
+  await assert.rejects(next, /页面关闭/)
+  assert.deepEqual(state.discarded, [requestId, state.pickRequests[1].requestId])
+  assert.equal(read.mock.callCount(), 0)
+})
+
 test('requestAllFilesAccessAndWait handles permission event, visibility resume, and hidden/visible 90s fallback', async (t) => {
   resetState()
   t.mock.timers.enable({ apis: ['setTimeout'] })

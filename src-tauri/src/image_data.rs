@@ -89,6 +89,10 @@ pub fn validate_image(bytes: &[u8]) -> anyhow::Result<()> {
     let (width, height) = reader
         .into_dimensions()
         .map_err(|_| anyhow::Error::new(ImageDataError::InvalidImage("无法识别图片内容".into())))?;
+    validate_dimensions(width, height)
+}
+
+fn validate_dimensions(width: u32, height: u32) -> anyhow::Result<()> {
     if width == 0 || height == 0 {
         return Err(anyhow::Error::new(ImageDataError::InvalidImage(
             "图片尺寸无效".into(),
@@ -102,6 +106,50 @@ pub fn validate_image(bytes: &[u8]) -> anyhow::Result<()> {
         }));
     }
     Ok(())
+}
+
+/// 逐帧复用原始像素缓冲，包含独立封面及 16 位 APNG。
+pub(crate) fn verify_png_pixels(bytes: &[u8]) -> anyhow::Result<()> {
+    let limits = png::Limits {
+        bytes: usize::try_from(MAX_DECODE_ALLOC_BYTES)?,
+    };
+    let mut reader = png::Decoder::new_with_limits(Cursor::new(bytes), limits).read_info()?;
+    let info = reader.info();
+    validate_dimensions(info.width, info.height)?;
+    image_decode_limits().check_dimensions(info.width, info.height)?;
+    let frame_count = info.animation_control.map_or(1, |animation| {
+        // 默认图像可独立于动画（首个 IDAT 之前没有 fcTL），也须验证。
+        u64::from(animation.num_frames) + u64::from(info.frame_control.is_none())
+    });
+    let mut pixels = frame_buffer(reader.output_buffer_size())?;
+    for _ in 0..frame_count {
+        reader.next_frame(&mut pixels)?;
+    }
+    reader.finish()?;
+    Ok(())
+}
+
+pub(crate) fn verify_webp_pixels(bytes: &[u8]) -> anyhow::Result<()> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))?;
+    let (width, height) = decoder.dimensions();
+    validate_dimensions(width, height)?;
+    image_decode_limits().check_dimensions(width, height)?;
+    let mut pixels = frame_buffer(decoder.output_buffer_size())?;
+    if decoder.is_animated() {
+        anyhow::ensure!(decoder.num_frames() > 0, "WebP 动画缺少图帧");
+        for _ in 0..decoder.num_frames() {
+            decoder.read_frame(&mut pixels)?;
+        }
+    } else {
+        decoder.read_image(&mut pixels)?;
+    }
+    Ok(())
+}
+
+fn frame_buffer(size: Option<usize>) -> anyhow::Result<Vec<u8>> {
+    let size = size.context("图像帧过大")?;
+    image_decode_limits().reserve_usize(size)?;
+    Ok(vec![0; size])
 }
 
 pub fn decode_image_limited(bytes: &[u8]) -> anyhow::Result<image::DynamicImage> {

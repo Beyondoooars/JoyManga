@@ -419,10 +419,13 @@ impl DownloadManager {
             state.ensure_download_allowed(comic.id)?;
         }
         let mut pending = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for &chapter_id in chapter_ids {
-            if tasks.get(&chapter_id).is_some_and(|task| {
-                matches!(*task.state_sender.borrow(), Pending | Downloading | Paused)
-            }) {
+            if !seen.insert(chapter_id)
+                || tasks.get(&chapter_id).is_some_and(|task| {
+                    matches!(*task.state_sender.borrow(), Pending | Downloading | Paused)
+                })
+            {
                 result.skipped += 1;
                 continue;
             }
@@ -674,7 +677,7 @@ impl DownloadManager {
 mod regression_tests {
     use super::download_task::TaskFileWrites;
     use super::image_download::{
-        is_valid_saved_image, release_inactive_image_permit, save_img, NetworkRequestState,
+        release_inactive_image_permit, save_img, verified_file, NetworkRequestState,
     };
     use super::scramble::stitch_img;
     use super::*;
@@ -795,7 +798,7 @@ mod regression_tests {
         save_img(&path, 0, source, ImageFormat::Png, Arc::default())
             .await
             .unwrap();
-        assert!(is_valid_saved_image(&path));
+        assert!(verified_file(&path).is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }
 

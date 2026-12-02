@@ -51,3 +51,33 @@ test('a failed storage write keeps the previous reading state', () => {
     delete globalThis.localStorage
   }
 })
+
+test('damaged or partially valid backup preserves stored progress and bookmarks, explicit empty backup clears both', () => {
+  const { values, storage } = memoryStorage()
+  globalThis.localStorage = storage
+  try {
+    const store = useStore(createPinia())
+    const valid = snapshot.progress[12]
+    store.saveReadingProgress(valid)
+    store.toggleReadingBookmark(valid)
+    const original = values.get(READING_STORAGE_KEY)
+    const malformed = { ...valid, comicId: 13, page: valid.totalPages + 1 }
+    for (const backup of [
+      { ...snapshot, progress: { 13: valid } },
+      { ...snapshot, progress: { 13: malformed } },
+      { ...snapshot, progress: { ...snapshot.progress, 13: malformed } },
+      { ...snapshot, bookmarks: [{ ...valid, id: 'wrong-page' }] },
+      { version: 1, progress: [], bookmarks: [] },
+      { version: 1, bookmarks: [] },
+    ]) {
+      assert.equal(store.importReadingStateSnapshot(backup), 'invalid')
+      assert.equal(values.get(READING_STORAGE_KEY), original)
+      assert.deepEqual(store.readingState, JSON.parse(original))
+    }
+    const empty = { version: 1, progress: {}, bookmarks: [] }
+    assert.equal(store.importReadingStateSnapshot(empty), 'applied')
+    assert.deepEqual(JSON.parse(values.get(READING_STORAGE_KEY)), empty)
+  } finally {
+    delete globalThis.localStorage
+  }
+})

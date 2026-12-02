@@ -3,8 +3,8 @@ import type { ChapterInfo, Comic } from '../bindings.ts'
 import {
   emptyReadingState,
   parseReadingState,
+  parseReadingStateBackup,
   recordProgress,
-  sanitizeReadingStateValue,
   toggleBookmark,
   READING_STORAGE_KEY,
   type ReadingProgress,
@@ -44,10 +44,10 @@ export function createReading() {
 
   /** 恢复备份时整批导入：先成功写入本地存储，再替换内存状态，失败时保留原记录。 */
   function importReadingStateSnapshot(value: unknown): 'applied' | 'invalid' | 'write-failed' {
-    const next = sanitizeReadingStateValue(value)
+    const next = parseReadingStateBackup(value)
     if (!next) return 'invalid'
     try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(next))
       readingState.value = next
       readingPersistenceError.value = ''
       return 'applied'

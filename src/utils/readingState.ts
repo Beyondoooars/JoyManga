@@ -65,6 +65,20 @@ export function sanitizeReadingStateValue(value: unknown): ReadingState | null {
   return { version: 1, progress, bookmarks }
 }
 
+/** 恢复会覆盖当前记录，任何条目将被过滤或去重时都保留原记录。 */
+export function parseReadingStateBackup(value: unknown): ReadingState | null {
+  if (!value || typeof value !== 'object') return null
+  const { progress, bookmarks } = value as Partial<ReadingState>
+  if (!progress || typeof progress !== 'object' || Array.isArray(progress) || !Array.isArray(bookmarks)) return null
+  for (const [key, item] of Object.entries(progress)) {
+    if (!validProgress(item) || key !== String(item.comicId)) return null
+  }
+  const next = sanitizeReadingStateValue(value)
+  if (!next || Object.keys(next.progress).length !== Object.keys(progress).length
+    || next.bookmarks.length !== bookmarks.length) return null
+  return next
+}
+
 export function parseReadingState(raw: string | null): ReadingState {
   if (!raw) return emptyReadingState()
   try {

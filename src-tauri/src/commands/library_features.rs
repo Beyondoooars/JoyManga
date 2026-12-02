@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
@@ -165,13 +165,40 @@ fn commit_comic_removal(
         next.remove(removal.root(), removal.comic_id());
         let result = if let Some(comic) = comic {
             ensure!(comic.id == removal.comic_id(), "删除目标与登记的漫画不符");
-            let paths = collect_delete_paths(removal.root(), comic, &previous)
-                .context("检查删除目标失败")?;
-            crate::state_transactions::remove_with_catalog(records_path, paths, &previous, &next)
+            (|| {
+                let mut plan = RemovalPlan::default();
+                for path in collect_delete_paths(removal.root(), comic, &previous)? {
+                    plan.include(removal.root(), comic, &previous, &path)
+                        .with_context(|| {
+                            format!("无法确认 {} 的作品归属，可仅移除记录", path.display())
+                        })?;
+                    next.forget_copied_files(&path);
+                }
+                for (path, proof) in &plan.files {
+                    proof.verify(path)?;
+                }
+                crate::state_transactions::remove_with_catalog(
+                    records_path,
+                    plan.files.keys().cloned().collect(),
+                    plan.dirs,
+                    &previous,
+                    &next,
+                    |original, actual| {
+                        let proof = plan.files[original];
+                        let fingerprint = match proof {
+                            RemovalProof::Catalog(expected) => expected,
+                            _ => crate::file_fingerprint::FileFingerprint::read(actual)?
+                                .context("隔离文件丢失")?,
+                        };
+                        proof.verify(actual)?;
+                        Ok(fingerprint)
+                    },
+                )
+            })()
         } else {
             next.save(records_path).context("保存书库记录失败")
         };
-        // 直接删除分支可能改变文件后才报错。提交与回滚期间启动的扫描也需要失效。
+        // 隔离时可能发现路径已换书；成功与失败均要使提交期间的旧扫描失效。
         if result.is_ok() {
             cache.forget_import(removal.root(), removal.comic_id());
         }
@@ -180,6 +207,174 @@ fn commit_comic_removal(
     }
     // 若进程在意图清理前退出，已提交的书库移除标记仍会阻止同根重放。
     intents.discard_for_removal(removal.comic_id(), removal.root());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum RemovalProof {
+    Catalog(crate::file_fingerprint::FileFingerprint),
+    Metadata(i64),
+    Archive(i64),
+    LegacyCopy(i64),
+}
+
+impl RemovalProof {
+    fn verify(self, actual: &Path) -> anyhow::Result<()> {
+        ensure!(
+            actual.symlink_metadata()?.is_file() && actual.canonicalize()? == actual,
+            "文件路径已改变：{}",
+            actual.display()
+        );
+        match self {
+            Self::Catalog(expected) => ensure!(
+                crate::file_fingerprint::FileFingerprint::read(actual)? == Some(expected),
+                "登记的文件已被替换：{}",
+                actual.display()
+            ),
+            Self::Metadata(id) => ensure!(
+                crate::library_catalog::read_comic_id(actual)? == id,
+                "元数据的作品身份不符"
+            ),
+            Self::Archive(id) => verify_owned_archive(actual, id)?,
+            Self::LegacyCopy(id) => ensure!(
+                import::copy_archive_with_content_id(actual, std::io::sink())? == id,
+                "旧复制归档与导入时的内容不符"
+            ),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RemovalPlan {
+    files: BTreeMap<PathBuf, RemovalProof>,
+    dirs: Vec<PathBuf>,
+}
+
+impl RemovalPlan {
+    fn include(
+        &mut self,
+        root: &Path,
+        comic: &Comic,
+        catalog: &LibraryCatalog,
+        original: &Path,
+    ) -> anyhow::Result<()> {
+        let metadata = original.symlink_metadata()?;
+        ensure!(
+            original.canonicalize()? == original && !metadata.is_symlink(),
+            "删除路径已改变"
+        );
+        if !metadata.is_dir() {
+            ensure!(metadata.is_file(), "删除目标不是普通文件");
+            let proof = match catalog
+                .visible_imports(root)
+                .into_iter()
+                .find(|r| r.id == comic.id && r.path == original)
+            {
+                Some(record) => {
+                    RemovalProof::Catalog(record.fingerprint.context("旧登记没有文件指纹")?)
+                }
+                None => RemovalProof::Archive(comic.id),
+            };
+            self.files.insert(original.to_owned(), proof);
+            return Ok(());
+        }
+
+        self.dirs.push(original.to_owned());
+        let metadata_path = original.join("元数据.json");
+        RemovalProof::Metadata(comic.id).verify(&metadata_path)?;
+        if let Some(files) = catalog.copied_files(original) {
+            ensure!(
+                files.contains_key(Path::new("元数据.json")),
+                "复制清单缺少作品元数据"
+            );
+            let dirs: HashSet<_> = files
+                .keys()
+                .flat_map(|file| file.ancestors().skip(1))
+                .collect();
+            let mut count = 0;
+            for entry in walkdir::WalkDir::new(original)
+                .min_depth(1)
+                .follow_links(false)
+            {
+                let entry = entry?;
+                let relative = entry.path().strip_prefix(original)?;
+                if entry.file_type().is_dir() {
+                    ensure!(
+                        dirs.contains(relative),
+                        "目录包含清单外的子目录：{}",
+                        relative.display()
+                    );
+                    self.dirs.push(entry.into_path());
+                } else {
+                    let fingerprint = *files.get(relative).context("目录存在清单以外的文件")?;
+                    ensure!(entry.file_type().is_file(), "导入清单中的文件类型已变");
+                    self.files
+                        .insert(entry.into_path(), RemovalProof::Catalog(fingerprint));
+                    count += 1;
+                }
+            }
+            ensure!(count == files.len(), "目录的文件清单不完整");
+            return Ok(());
+        }
+
+        self.files
+            .insert(metadata_path.clone(), RemovalProof::Metadata(comic.id));
+        let old_copy = comic.id < 0
+            && original
+                == root
+                    .canonicalize()?
+                    .join("本地导入")
+                    .join(format!("local-{}", comic.id.unsigned_abs()));
+        let mut archives = 0;
+        for entry in std::fs::read_dir(original)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path == metadata_path {
+                continue;
+            }
+            ensure!(
+                entry.file_type()?.is_file() && path.is_cbz(),
+                "旧目录包含无法核验归属的内容"
+            );
+            let proof = if old_copy {
+                RemovalProof::LegacyCopy(comic.id)
+            } else {
+                RemovalProof::Archive(comic.id)
+            };
+            self.files.insert(path, proof);
+            archives += 1;
+        }
+        ensure!(!old_copy || archives == 1, "旧复制目录须有且仅有原始 CBZ");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn verify_delete_ownership(
+    root: &Path,
+    comic: &Comic,
+    catalog: &LibraryCatalog,
+    original: &Path,
+    actual: &Path,
+) -> anyhow::Result<()> {
+    ensure!(original == actual, "请在原路径准备删除清单");
+    let mut plan = RemovalPlan::default();
+    plan.include(root, comic, catalog, original)?;
+    for (path, proof) in plan.files {
+        proof.verify(&path)?;
+    }
+    Ok(())
+}
+
+fn verify_owned_archive(path: &Path, comic_id: i64) -> anyhow::Result<()> {
+    let embedded = crate::comic_scanner::read_embedded_comic_id_from_cbz(path)?;
+    let chapter = crate::comic_scanner::read_chapter_identity(path)?;
+    ensure!(
+        embedded.or_else(|| chapter.map(|(id, _)| id)) == Some(comic_id)
+            && chapter.is_none_or(|(id, _)| id == comic_id),
+        "归档的作品身份缺失或不符"
+    );
     Ok(())
 }
 
@@ -192,16 +387,16 @@ fn collect_delete_paths(
         .comic_download_dir
         .as_ref()
         .context("漫画没有本地路径")?;
-    if !source.exists() {
+    if !source.try_exists()? {
         return Ok(Vec::new());
     }
     let canonical_source = std::fs::canonicalize(source)?;
     if comic.id < 0
         && canonical_source.is_file()
-        && catalog.visible_imports(root).iter().any(|record| {
-            record.id == comic.id
-                && std::fs::canonicalize(&record.path).is_ok_and(|path| path == canonical_source)
-        })
+        && catalog
+            .visible_imports(root)
+            .iter()
+            .any(|record| record.id == comic.id && record.path == canonical_source)
     {
         ensure!(
             !catalog.has_import_in_another_root(root, &canonical_source),
@@ -223,7 +418,7 @@ fn collect_delete_paths(
         .filter_map(|chapter| chapter.chapter_download_dir.as_ref())
         .chain(canonical_source.is_file().then_some(&canonical_source))
     {
-        if !path.exists() {
+        if !path.try_exists()? {
             continue;
         }
         let path = std::fs::canonicalize(path)?;
@@ -279,6 +474,19 @@ fn collect_delete_paths(
 mod tests {
     use super::*;
 
+    fn write_owned_cbz(path: &Path, id: i64) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        serde_json::to_writer(&mut zip, &serde_json::json!({"id": id})).unwrap();
+        zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"page").unwrap();
+        drop(zip.finish().unwrap());
+        std::fs::read(path).unwrap()
+    }
+
     #[test]
     fn deletion_uses_the_request_root_even_when_two_libraries_have_the_same_id() {
         use crate::config::Config;
@@ -292,8 +500,8 @@ mod tests {
         std::fs::create_dir_all(&root_b).unwrap();
         let a = root_a.join("book.cbz");
         let b = root_b.join("book.cbz");
-        std::fs::write(&a, b"A").unwrap();
-        std::fs::write(&b, b"B").unwrap();
+        let original_a = write_owned_cbz(&a, 42);
+        let original_b = write_owned_cbz(&b, 42);
         let records = scratch.join(".library.json");
         let intent_store = ArchiveIntentStore::load(scratch.join("archive-intents.json")).unwrap();
         let comic_id = 42;
@@ -325,8 +533,8 @@ mod tests {
             assert!(request.join().unwrap());
         });
         assert!(!finalize.is_any_running());
-        assert_eq!(std::fs::read(&a).unwrap(), b"A");
-        assert_eq!(std::fs::read(&b).unwrap(), b"B");
+        assert_eq!(std::fs::read(&a).unwrap(), original_a);
+        assert_eq!(std::fs::read(&b).unwrap(), original_b);
         assert!(!records.exists());
 
         let ticket = cache.begin_at(&root_b);
@@ -367,11 +575,37 @@ mod tests {
         assert!(b.exists());
 
         comic.comic_download_dir = Some(b.clone());
+        let replacement = write_owned_cbz(&b, 99);
+        assert!(
+            commit_comic_removal(&removal, &records, Some(&comic), &cache, &intent_store).is_err()
+        );
+        assert_eq!(std::fs::read(&b).unwrap(), replacement);
+        assert!(!LibraryCatalog::load(&records)
+            .unwrap()
+            .removed_ids(&root_b)
+            .contains(&comic_id));
+        // 公共目录中的旧章节目录同名换书时，没有私有清单不能借父级元数据递归删除。
+        let old_dir = root_b.join("旧书");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::write(old_dir.join("元数据.json"), br#"{"id":42}"#).unwrap();
+        let changed_chapter = old_dir.join("第1话");
+        std::fs::create_dir(&changed_chapter).unwrap();
+        std::fs::write(changed_chapter.join("1.png"), b"other book").unwrap();
+        comic.comic_download_dir = Some(old_dir.clone());
+        assert!(
+            commit_comic_removal(&removal, &records, Some(&comic), &cache, &intent_store).is_err()
+        );
+        assert_eq!(
+            std::fs::read(changed_chapter.join("1.png")).unwrap(),
+            b"other book"
+        );
+        comic.comic_download_dir = Some(b.clone());
+        std::fs::write(&b, original_b).unwrap();
         commit_comic_removal(&removal, &records, Some(&comic), &cache, &intent_store).unwrap();
         let catalog = LibraryCatalog::load(&records).unwrap();
         assert!(!catalog.removed_ids(&root_a).contains(&comic_id));
         assert!(catalog.removed_ids(&root_b).contains(&comic_id));
-        assert_eq!(std::fs::read(&a).unwrap(), b"A");
+        assert_eq!(std::fs::read(&a).unwrap(), original_a);
         assert!(!b.exists());
         assert_eq!(
             intent_store
@@ -405,6 +639,21 @@ mod tests {
             comic_download_dir: Some(source.clone()),
             ..Comic::default()
         };
+        let canonical = source.canonicalize().unwrap();
+        verify_delete_ownership(&library, &comic, &catalog, &canonical, &canonical).unwrap();
+        let mut legacy = serde_json::to_value(&catalog).unwrap();
+        legacy["imports"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("fingerprint");
+        let legacy = serde_json::from_value(legacy).unwrap();
+        assert!(
+            verify_delete_ownership(&library, &comic, &legacy, &canonical, &canonical).is_err()
+        );
+        std::fs::write(&source, b"changed external archive").unwrap();
+        assert!(
+            verify_delete_ownership(&library, &comic, &catalog, &canonical, &canonical).is_err()
+        );
         assert_eq!(
             collect_delete_paths(&library, &comic, &catalog).unwrap(),
             [source.canonicalize().unwrap()]

@@ -1,6 +1,6 @@
 # JoyManga 结构优化与重构候选
 
-[现行项目架构与开发指南](docs/designs/项目架构与开发指南1201.md)
+[现行项目架构与开发指南](docs/designs/项目架构与开发指南1202.md)
 
 * **Author:** Beyondoooars
 * **Date:** 2026-11-16

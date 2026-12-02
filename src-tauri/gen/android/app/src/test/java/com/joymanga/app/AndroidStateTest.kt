@@ -16,6 +16,70 @@ class AndroidStateTest {
     @get:Rule val files = TemporaryFolder()
 
     @Test
+    fun cancelActiveSafCopyClosesItsProviderAndLeavesTheNextRequestUsable() {
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val closed = java.util.concurrent.CountDownLatch(1)
+        val slowProvider = object : java.io.InputStream() {
+            override fun read(): Int {
+                reading.countDown()
+                check(closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                return -1
+            }
+            override fun close() { closed.countDown() }
+        }
+        val transfer = SafTransfer()
+        val output = java.io.ByteArrayOutputStream()
+        val worker = java.util.concurrent.FutureTask {
+            runCatching { transfer.useProviderStream(slowProvider) { transfer.copy(it, output) } }.exceptionOrNull()
+        }
+        Thread(worker).start()
+        assertTrue(reading.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        transfer.cancel()
+        assertTrue(worker.get(5, java.util.concurrent.TimeUnit.SECONDS) is java.io.InterruptedIOException)
+        assertEquals(0, output.size())
+
+        val next = SafTransfer()
+        next.useProviderStream("next".byteInputStream()) { next.copy(it, output) }
+        assertEquals("next", output.toString("UTF-8"))
+    }
+
+    @Test
+    fun blockedProviderCancellationAndStreamCloseCanProceedIndependently() {
+        for (blockProvider in listOf(true, false)) {
+            val release = java.util.concurrent.CountDownLatch(1)
+            val blocked = java.util.concurrent.CountDownLatch(1)
+            val otherFinished = java.util.concurrent.CountDownLatch(1)
+            val streamInUse = java.util.concurrent.CountDownLatch(1)
+            fun action(isProvider: Boolean) {
+                if (blockProvider == isProvider) {
+                    blocked.countDown()
+                    release.await()
+                } else {
+                    otherFinished.countDown()
+                }
+            }
+            val transfer = SafTransfer(cancelProvider = { action(true) })
+            val stream = java.io.Closeable { action(false) }
+            val worker = java.util.concurrent.FutureTask {
+                transfer.useProviderStream(stream) {
+                    streamInUse.countDown()
+                    release.await()
+                }
+            }
+            Thread(worker).start()
+            try {
+                assertTrue(streamInUse.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                transfer.cancel()
+                assertTrue(blocked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(otherFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            } finally {
+                release.countDown()
+                worker.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    @Test
     fun backgroundRetainsActivityButOldCallbacksCannotClearReplacement() {
         val state = ActivityLifecycleState<Any>()
         val old = Any()

@@ -31,6 +31,7 @@ mod download_scheduler;
 mod errors;
 mod events;
 mod extensions;
+mod file_fingerprint;
 mod image_data;
 mod jm_client;
 mod library_catalog;

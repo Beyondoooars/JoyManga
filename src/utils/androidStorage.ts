@@ -1,7 +1,7 @@
 import { isAndroid } from '../composables/useIsMobile.ts'
 
 export type PickMode = 'cbz' | 'backup' | 'directory'
-export interface MobileResult { requestId: string; paths?: string[]; cancelled?: boolean; error?: string; exported?: number }
+export interface MobileResult { requestId: string; paths?: string[]; cancelled?: boolean; error?: string; exported?: number; phase?: 'copying' }
 
 declare global {
   interface Window {
@@ -48,23 +48,43 @@ function request(action: (id: string) => void): Promise<MobileResult> {
   if (!isAndroid || !window.JmAndroid) return Promise.reject(new Error('Android 文件服务尚未就绪，请重新打开应用'))
   const requestId = createRequestId()
   return new Promise((resolve, reject) => {
-    // 原生侧若因 Activity 被系统回收而丢失了 pendingPicker，就不会再回传结果。
-    // 没有超时的话调用方（导入/备份/导出）会永久挂起，界面停在 loading。
-    const timeout = setTimeout(() => {
+    let copying = false
+    let timeout: ReturnType<typeof setTimeout>
+    const cleanup = () => {
+      clearTimeout(timeout)
       window.removeEventListener('jm-mobile-result', listener)
-      try { window.JmAndroid?.discardImports(requestId) } catch { /* ignore */ }
-      reject(new Error('等待系统文件选择器超时，请重试'))
-    }, 5 * 60 * 1000)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+    const cancel = (message: string) => {
+      cleanup()
+      try { window.JmAndroid?.discardImports(requestId) } catch (error) { console.error('取消原生文件操作失败', error) }
+      reject(new Error(message))
+    }
+    const onPageHide = () => cancel('文件操作已因页面关闭而取消')
+    const armTimer = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => {
+        // 系统选择器遮住 WebView 时允许用户继续挑选。复制阶段只按实际进展计时。
+        if (!copying && document.visibilityState === 'hidden') armTimer()
+        else cancel(copying ? '文件复制长时间没有进展，已取消，请重试' : '等待系统文件选择器超时，请重试')
+      }, 5 * 60 * 1000)
+    }
     const listener = (event: Event) => {
       const result = (event as CustomEvent<MobileResult>).detail
       if (result.requestId !== requestId) return
-      clearTimeout(timeout)
-      window.removeEventListener('jm-mobile-result', listener)
+      if (result.phase === 'copying') {
+        copying = true
+        armTimer()
+        return
+      }
+      cleanup()
       if (result.error) reject(new Error(result.error))
       else resolve(result)
     }
     window.addEventListener('jm-mobile-result', listener)
-    try { action(requestId) } catch (error) { clearTimeout(timeout); window.removeEventListener('jm-mobile-result', listener); reject(error) }
+    window.addEventListener('pagehide', onPageHide)
+    armTimer()
+    try { action(requestId) } catch (error) { cleanup(); reject(error) }
   })
 }
 
