@@ -154,7 +154,9 @@ pnpm build:android:test
 2. **版本递增**：默认按 patch 自动递增版本并同步写入 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 与 `README.md` 版本徽章。若需升级 minor 或 major，可在提交说明末尾加一行 `Release-Bump: minor`（或 `major`），或在 Actions 面板手动运行 **Android Build** 并指定版本号。
 3. **签名构建与发布**：编译 `arm64-v8a` APK，运行 Android 状态测试，校验签名、版本、ABI、APK 与原生库的 16 KB 对齐。通过后同时写回版本提交和标签，由 `Beyondoooars` 将 APK 上传至草稿，经摘要核验后公开 Release。附件显示 `joymanga-arm64-v8a.apk`，发布说明末尾的隐藏注释记录源码提交、工作流运行编号和 APK 摘要。若主分支已前进，旧构建跳过。若版本已写回、发布中断，可在 Actions 重跑原工作流以完成同一版本。
 
-正式发布使用仓库 Actions secret `RELEASE_PUBLISH_TOKEN`。在 `Beyondoooars` 账号下创建仅授权 `Beyondoooars/JoyManga` 的细粒度令牌，赋予 Contents 读写权限，并在到期前轮换。正式发布在 Android 工具链安装与打包前核对令牌和维护者身份，写入 Git 与 Release 前再次核对。候选构建仅上传工作流产物。
+正式发布使用仓库 Actions secret `RELEASE_PUBLISH_TOKEN`。在 `Beyondoooars` 账号下创建仅授权 `Beyondoooars/JoyManga` 的细粒度令牌，赋予 Contents 读写权限，并在到期前轮换。可手动运行 **Android Build** 并勾选 `publisher_check_only`，核对维护者身份和 Git 推送通道。正式构建打包前也执行同一检查，写入之前再次核对账号。
+
+构建产物包含 APK、SHA-256、构建来源和发布说明。发布说明以较低版本的最近主线发布为起点。旧标签保留原始发布提交，改写历史后由相同文件树和提交说明定位主线上的对应提交。候选构建上传工作流产物供验收。
 
 > 版本号提交会自动推回 `origin/main`，因此本地下一次推送前需要先执行 `git pull --rebase`；也可使用 `pnpm bump <patch|minor|major|X.Y.Z>` 在本地同步版本号。
 

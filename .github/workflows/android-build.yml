@@ -6,6 +6,10 @@ on:
         description: '版本递增方式：patch / minor / major，或明确的 X.Y.Z'
         required: false
         default: patch
+      publisher_check_only:
+        description: '仅检查发布账号和 Git 推送权限'
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -16,14 +20,32 @@ on:
 
 # main 与版本 tag 共用发版队列。迟到的旧 run 不会替换已排队的 run。
 concurrency:
-  group: android-build-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'release' || github.ref }}
+  group: android-build-${{ inputs.publisher_check_only && 'publisher-check' || (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'release' || github.ref }}
   queue: max
 
 jobs:
+  check-publisher:
+    if: github.event_name == 'workflow_dispatch' && inputs.publisher_check_only
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+      - name: Verify publisher without writing to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
+        run: node scripts/android-release.mjs check-publisher
+
   # 打包前先跑与 PR / 本地 `pnpm check` 相同的检查。检查失败就不打包、不发版，
   # 避免 v0.3.5 那样 ci 红着仍然发布了 Release。
   verify:
-    if: github.event_name != 'push' || !github.event.deleted
+    if: (github.event_name != 'push' || !github.event.deleted) && !inputs.publisher_check_only
     uses: ./.github/workflows/checks.yml
     with:
       android-check: false
@@ -160,12 +182,29 @@ jobs:
           grep -F "native-code: 'arm64-v8a'" artifacts/package.txt
           cp "${apks[0]}" artifacts/joymanga-arm64-v8a.apk
 
+      - name: Record build provenance and release notes
+        if: steps.release.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TARGET: ${{ steps.release.outputs.target }}
+          BUILD_TREE: ${{ steps.release.outputs.buildTree }}
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs "$VERSION" artifacts/release-notes.md
+          printf 'version=%s\nsource=%s\ncheckout_commit=%s\nbuild_tree=%s\nrun_id=%s\n' \
+            "$VERSION" "$GITHUB_SHA" "$TARGET" "$BUILD_TREE" "$GITHUB_RUN_ID" > artifacts/build-info.txt
+          (cd artifacts && sha256sum joymanga-arm64-v8a.apk > SHA256SUMS)
+
       - name: Upload APK Artifacts
         if: steps.release.outputs.build == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: joymanga-android-arm64-v8a-apk
-          path: artifacts/joymanga-arm64-v8a.apk
+          path: |
+            artifacts/joymanga-arm64-v8a.apk
+            artifacts/release-notes.md
+            artifacts/build-info.txt
+            artifacts/SHA256SUMS
           if-no-files-found: error
 
       # APK 校验通过后再写回 main 和 tag，随后上传到草稿并发布。
@@ -176,5 +215,6 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           TARGET: ${{ steps.release.outputs.target }}
         run: |
-          node scripts/release-notes.mjs "$VERSION" release-notes.md
-          node scripts/android-release.mjs publish "$TARGET" "$VERSION" artifacts/joymanga-arm64-v8a.apk release-notes.md
+          set -euo pipefail
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          node scripts/android-release.mjs publish "$TARGET" "$VERSION" artifacts/joymanga-arm64-v8a.apk artifacts/release-notes.md
