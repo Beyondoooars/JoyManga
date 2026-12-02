@@ -162,6 +162,12 @@ function isPublisher(user) {
   return user?.login === PUBLISHER && user.id === PUBLISHER_ID
 }
 
+async function publisherApi() {
+  const api = githubApi()
+  if (!isPublisher(await api(`${process.env.GITHUB_API_URL}/user`))) throw new Error(`发布令牌必须属于 ${PUBLISHER}`)
+  return api
+}
+
 function receipt(target, digest) {
   return `<!-- JoyManga Android ${target} ${runId} ${digest} -->`
 }
@@ -208,9 +214,8 @@ async function publish(source, target, version, apkPath, notesPath) {
   if (state === 'skip') return
   if (isTag) requireTag(version, target)
 
-  const api = githubApi()
+  const api = await publisherApi()
   const tag = `v${version}`
-  if (!isPublisher(await api(`${process.env.GITHUB_API_URL}/user`))) throw new Error(`发布令牌必须属于 ${PUBLISHER}`)
   const apk = readFileSync(apkPath)
   const name = basename(apkPath)
   const digest = `sha256:${createHash('sha256').update(apk).digest('hex')}`
@@ -300,8 +305,10 @@ const source = git(['rev-parse', `${eventSha}^{commit}`])
 if (command === 'prepare') {
   const plan = prepare(source, args[0])
   appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8')
+} else if (command === 'check-publisher') {
+  await publisherApi()
 } else if (command === 'publish') {
   await publish(source, ...args)
 } else {
-  throw new Error('用法: android-release.mjs prepare [bump] / publish <sha> <version> <apk> <notes>')
+  throw new Error('用法: android-release.mjs prepare [bump] / check-publisher / publish <sha> <version> <apk> <notes>')
 }

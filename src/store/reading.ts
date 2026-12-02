@@ -51,7 +51,9 @@ export function createReading() {
     try {
       if (typeof localStorage !== 'undefined') localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(next))
       readingPersistenceError.value = ''
-    } catch { readingPersistenceError.value = '阅读记录保存失败，请检查磁盘空间' }
+    } catch {
+      readingPersistenceError.value = '阅读记录保存失败，请检查磁盘空间'
+    }
   }
 
   function preserveUnreadableRecord() {
@@ -103,7 +105,10 @@ export function createReading() {
   }
 
   function removeReadingBookmark(id: string) {
-    persistReadingState({ ...readingState.value, bookmarks: readingState.value.bookmarks.filter((item) => item.id !== id) })
+    persistReadingState({
+      ...readingState.value,
+      bookmarks: readingState.value.bookmarks.filter((item) => item.id !== id),
+    })
   }
 
   function continueReading(
@@ -111,10 +116,17 @@ export function createReading() {
     readerToken?: string,
   ) {
     const progress = readingState.value.progress[String(comic.id)]
-    const chapter = comic.chapterInfos.find((item) => item.chapterId === progress?.chapterId && item.isDownloaded)
-      ?? comic.chapterInfos.find((item) => item.isDownloaded)
+    const chapter =
+      comic.chapterInfos.find((item) => item.chapterId === progress?.chapterId && item.isDownloaded) ??
+      comic.chapterInfos.find((item) => item.isDownloaded)
     if (!chapter) return
-    openReader(comic.id, chapter.chapterId, comic.name, chapter.chapterId === progress?.chapterId ? progress.page : 1, readerToken)
+    openReader(
+      comic.id,
+      chapter.chapterId,
+      comic.name,
+      chapter.chapterId === progress?.chapterId ? progress.page : 1,
+      readerToken,
+    )
   }
 
   return {

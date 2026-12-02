@@ -1,8 +1,15 @@
 export interface ReadingProgress {
-  comicId: number; chapterId: number; comicTitle: string; chapterTitle: string
-  page: number; totalPages: number; updatedAt: number
+  comicId: number
+  chapterId: number
+  comicTitle: string
+  chapterTitle: string
+  page: number
+  totalPages: number
+  updatedAt: number
 }
-export interface ReadingBookmark extends ReadingProgress { id: string }
+export interface ReadingBookmark extends ReadingProgress {
+  id: string
+}
 export interface ReadingState {
   version: 1
   progress: Record<string, ReadingProgress>
@@ -16,10 +23,18 @@ export const emptyReadingState = (): ReadingState => ({ version: 1, progress: {}
 
 function validProgress(value: unknown): value is ReadingProgress {
   const item = value as ReadingProgress | null
-  return !!item && Number.isSafeInteger(item.comicId) && Number.isSafeInteger(item.chapterId)
-    && Number.isSafeInteger(item.page) && Number.isSafeInteger(item.totalPages)
-    && item.page >= 1 && item.totalPages >= item.page && typeof item.comicTitle === 'string'
-    && typeof item.chapterTitle === 'string' && Number.isFinite(item.updatedAt)
+  return (
+    !!item &&
+    Number.isSafeInteger(item.comicId) &&
+    Number.isSafeInteger(item.chapterId) &&
+    Number.isSafeInteger(item.page) &&
+    Number.isSafeInteger(item.totalPages) &&
+    item.page >= 1 &&
+    item.totalPages >= item.page &&
+    typeof item.comicTitle === 'string' &&
+    typeof item.chapterTitle === 'string' &&
+    Number.isFinite(item.updatedAt)
+  )
 }
 
 function truncateTitle(title: string) {
@@ -46,8 +61,7 @@ export function sanitizeReadingStateValue(value: unknown): ReadingState | null {
     if (!current || normalized.updatedAt > current.updatedAt) latest.set(normalized.comicId, normalized)
   }
   const progress: ReadingState['progress'] = {}
-  for (const item of [...latest.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROGRESS_ENTRIES)) {
+  for (const item of [...latest.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROGRESS_ENTRIES)) {
     progress[String(item.comicId)] = item
   }
 
@@ -74,8 +88,12 @@ export function parseReadingStateBackup(value: unknown): ReadingState | null {
     if (!validProgress(item) || key !== String(item.comicId)) return null
   }
   const next = sanitizeReadingStateValue(value)
-  if (!next || Object.keys(next.progress).length !== Object.keys(progress).length
-    || next.bookmarks.length !== bookmarks.length) return null
+  if (
+    !next ||
+    Object.keys(next.progress).length !== Object.keys(progress).length ||
+    next.bookmarks.length !== bookmarks.length
+  )
+    return null
   return next
 }
 
@@ -103,7 +121,8 @@ export function bookmarkId(comicId: number, chapterId: number, page: number) {
 export function recordProgress(state: ReadingState, progress: ReadingProgress): ReadingState {
   if (!validProgress(progress)) return state
   const entries = Object.values({ ...state.progress, [String(progress.comicId)]: normalizeProgress(progress) })
-    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROGRESS_ENTRIES)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_PROGRESS_ENTRIES)
   return { ...state, progress: Object.fromEntries(entries.map((item) => [String(item.comicId), item])) }
 }
 

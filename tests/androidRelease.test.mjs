@@ -138,6 +138,9 @@ async function fixture(t) {
         const lines = readFileSync(output, 'utf8').trim().split('\n')
         return Object.fromEntries(lines.map(line => line.split('=')))
       },
+      checkPublisher(token = opts.env.GH_TOKEN) {
+        return exec(execPath, [releaseScript, 'check-publisher'], { ...opts, env: { ...opts.env, GH_TOKEN: token } })
+      },
       publish(plan) {
         return exec(execPath, [releaseScript, 'publish', plan.target, plan.version, apkName, 'notes.md'], opts)
       },
@@ -324,6 +327,19 @@ test('上传失败留下空占位时，只能由原 run 清理其草稿并续传
   assert.deepEqual(f.api.writes.map(([method]) => method), ['POST', 'DELETE', 'PATCH', 'POST', 'PATCH'])
   assert.equal(release.assets[0].digest, digestOf(Buffer.from('rebuilt')))
   assert.equal(release.draft, false)
+})
+
+test('打包前核对发布令牌和维护者身份，检查无需写入权限', async t => {
+  const f = await fixture(t)
+  const run = f.run(1)
+  await assert.rejects(run.checkPublisher(''), /缺少 RELEASE_PUBLISH_TOKEN/)
+  assert.equal(f.api.calls, 0)
+  f.api.user = { login: 'github-actions[bot]', id: 41898282 }
+  await assert.rejects(run.checkPublisher(), /发布令牌必须属于/)
+  f.api.user = publisher
+  await run.checkPublisher()
+  assert.deepEqual(f.api.writes, [])
+  assert.equal(f.git(f.remote, 'rev-parse', main), f.source)
 })
 
 test('发布令牌身份不符时，main、tag 和 Release 均无写入', async t => {

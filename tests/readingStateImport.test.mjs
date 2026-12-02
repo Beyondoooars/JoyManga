@@ -18,7 +18,15 @@ function memoryStorage() {
 const snapshot = {
   version: 1,
   progress: {
-    12: { comicId: 12, chapterId: 25, comicTitle: '测试漫画', chapterTitle: '第一章', page: 8, totalPages: 20, updatedAt: 123 },
+    12: {
+      comicId: 12,
+      chapterId: 25,
+      comicTitle: '测试漫画',
+      chapterTitle: '第一章',
+      page: 8,
+      totalPages: 20,
+      updatedAt: 123,
+    },
   },
   bookmarks: [],
 }
@@ -42,7 +50,9 @@ test('a failed storage write keeps the previous reading state', () => {
   globalThis.localStorage = storage
   try {
     const store = useStore(createPinia())
-    storage.setItem = () => { throw new Error('quota exceeded') }
+    storage.setItem = () => {
+      throw new Error('quota exceeded')
+    }
     assert.equal(store.importReadingStateSnapshot(snapshot), 'write-failed')
     assert.deepEqual(store.readingState.progress, {})
     assert.deepEqual(store.readingState.bookmarks, [])
@@ -66,7 +76,9 @@ test('a corrupt stored record stays intact through normal saves and is preserved
     assert.equal(values.get(READING_STORAGE_KEY), raw)
 
     const write = storage.setItem
-    storage.setItem = () => { throw new Error('quota exceeded') }
+    storage.setItem = () => {
+      throw new Error('quota exceeded')
+    }
     assert.equal(store.importReadingStateSnapshot(snapshot), 'write-failed')
     assert.equal(values.get(READING_STORAGE_KEY), raw)
     storage.setItem = write
@@ -85,7 +97,9 @@ test('an unavailable storage read never permits a blind automatic overwrite', ()
   const { values, storage } = memoryStorage()
   const original = JSON.stringify(snapshot)
   values.set(READING_STORAGE_KEY, original)
-  storage.getItem = () => { throw new Error('unavailable') }
+  storage.getItem = () => {
+    throw new Error('unavailable')
+  }
   globalThis.localStorage = storage
   try {
     const store = useStore(createPinia())

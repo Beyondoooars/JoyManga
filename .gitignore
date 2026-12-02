@@ -42,6 +42,7 @@ docs/handoffs/
 .covers/
 
 # 本机环境采集 / 验证输出
+/cache/
 env-report.txt
 verify-report*.txt
 

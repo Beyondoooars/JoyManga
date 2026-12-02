@@ -28,6 +28,7 @@ jobs:
           node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check:format
       - run: pnpm exec eslint .
       - run: pnpm test
       - run: pnpm build
