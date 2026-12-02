@@ -194,60 +194,66 @@ impl DownloadTask {
         self.total_img_count
             .store(urls_with_block_num.len() as u32, Ordering::Relaxed);
         self.set_stage(TaskStage::Downloading);
-        // 创建并清理临时目录；重下时保留原 CBZ 并将有效页面迁入阻塞线程池，避免占用 Tokio 核心工作线程。
-        let temp_download_dir = {
-            let task = self.clone();
-            let expected_pages = urls_with_block_num.len();
-            match tokio::task::spawn_blocking(move || {
-                let temp_download_dir = task.create_temp_download_dir()?;
-                task.clean_temp_download_dir(&temp_download_dir, expected_pages);
-
-                // 重新下载时保留原CBZ，复用可读取的页面，只请求缺失或损坏页面。
-                if let Some(source) = &task.chapter_info.chapter_download_dir {
-                    task.file_writes
-                        .run(|| {
-                            if source.is_file() {
-                                super::package::ensure_archive_identity(
-                                    source,
-                                    &task.comic,
-                                    &task.chapter_info,
-                                )?;
-                            }
-                            super::image_download::seed_valid_pages(
-                                source,
-                                &temp_download_dir,
-                                expected_pages,
-                            )
-                        })
-                        .map_err(|error| ("复用现有章节图片失败".to_string(), error))?;
-                }
-                Ok::<_, (String, anyhow::Error)>(temp_download_dir)
-            })
-            .await
-            {
-                Ok(Ok(dir)) => dir,
-                Ok(Err((title, error))) => {
-                    self.fail_with_error(title, &error);
-                    return;
-                }
-                Err(error) => {
-                    self.fail_with_error("准备章节下载目录失败".to_string(), &error.into());
-                    return;
-                }
+        let expected_pages = urls_with_block_num.len();
+        let task = self.clone();
+        let preparation = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let temp = task
+                .create_temp_download_dir()
+                .map_err(|(title, error)| error.context(title))?;
+            let pages = super::image_download::index_saved_pages(&temp, expected_pages)?;
+            if let Some(source) = &task.chapter_info.chapter_download_dir {
+                task.file_writes.run(|| {
+                    if source.is_file() {
+                        super::package::ensure_archive_identity(
+                            source,
+                            &task.comic,
+                            &task.chapter_info,
+                        )?;
+                    }
+                    Ok(())
+                })?;
+            }
+            let work: Vec<_> = urls_with_block_num
+                .into_iter()
+                .zip(pages)
+                .enumerate()
+                .map(|(index, ((url, block_num), cached))| {
+                    let cached = cached.and_then(|page| page.for_revalidation(&url, block_num));
+                    (index, (url, block_num, cached))
+                })
+                .collect();
+            Ok((temp, work))
+        })
+        .await;
+        let (temp_download_dir, work) = match preparation
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail_with_error("准备章节下载目录或复用页面失败".to_string(), &error);
+                return;
             }
         };
 
-        // 窗口上限与 buffer_sem 对齐：单张图片归还网络许可进入本地解码/写盘后，
-        // 允许立即派发下一张图片并发拉取网络数据，使网络下载与本地落盘真正重叠。
+        let pages = Arc::new(Mutex::new(vec![None; expected_pages]));
         let window_size = super::buffer_limit(self.app.get_config().read().img_concurrency);
-        if let Err(error) = run_bounded(
-            urls_with_block_num.into_iter().enumerate(),
-            window_size,
-            |(index, (url, block_num))| {
-                DownloadImgTask::new(self, url, index, temp_download_dir.clone(), block_num)
-                    .process()
-            },
-        )
+        if let Err(error) = run_bounded(work, window_size, |(index, (url, block_num, cached))| {
+            let task = DownloadImgTask::new(
+                self,
+                url,
+                index,
+                temp_download_dir.clone(),
+                block_num,
+                cached,
+            );
+            let pages = pages.clone();
+            async move {
+                if let Some(page) = task.process().await {
+                    pages.lock()[index] = Some(page);
+                }
+            }
+        })
         .await
         {
             self.fail_with_error("图片任务异常退出".to_string(), &error);
@@ -286,7 +292,10 @@ impl DownloadTask {
         // 检查此章节的图片是否全部下载成功
         let downloaded_img_count = self.downloaded_img_count.load(Ordering::Relaxed);
         let total_img_count = self.total_img_count.load(Ordering::Relaxed);
-        if downloaded_img_count != total_img_count {
+        let verified_pages = std::mem::take(&mut *pages.lock())
+            .into_iter()
+            .collect::<Option<Vec<_>>>();
+        let Some(verified_pages) = verified_pages else {
             // 此章节的图片未全部下载成功
             let err_title = format!("`{comic_title} - {chapter_title}`下载不完整");
             let err_msg =
@@ -297,7 +306,7 @@ impl DownloadTask {
             self.fail_recorded(format!("{err_msg}。{detail}"));
 
             return;
-        }
+        };
 
         // 图片全部下载并反混淆校验完成，打包为CBZ并清理临时散图目录
         self.set_stage(TaskStage::Archiving);
@@ -313,7 +322,7 @@ impl DownloadTask {
                         &task.app,
                         &task.settings.download_dir,
                         &temp_dir,
-                        total_img_count as usize,
+                        &verified_pages,
                     )
                 })
             })
@@ -446,62 +455,6 @@ impl DownloadTask {
         Some(urls_with_block_num)
     }
 
-    /// 删除临时下载目录中不属于当前页码或不是图片的文件
-    fn clean_temp_download_dir(&self, temp_download_dir: &Path, expected_pages: usize) {
-        let comic_title = &self.comic.name;
-        let chapter_title = &self.chapter_info.chapter_title;
-        let expected_pages = u32::try_from(expected_pages).unwrap_or(u32::MAX);
-
-        let entries = match std::fs::read_dir(temp_download_dir).map_err(anyhow::Error::from) {
-            Ok(entries) => entries,
-            Err(err) => {
-                let err_title = format!(
-                    "`{comic_title}`读取临时下载目录`{}`失败",
-                    temp_download_dir.display()
-                );
-                let string_chain = err.to_string_chain();
-                tracing::error!(err_title, message = string_chain);
-                return;
-            }
-        };
-
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            // 只保留标准 4 位零填充合法页码的图片文件（扩展名随源格式），
-            // 避免 `"1.jpg"` 等非标准命名在打包阶段造成页数重复计数。
-            let should_keep = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|ext| matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif"))
-                && path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .filter(|stem| stem.len() == 4 && stem.chars().all(|c| c.is_ascii_digit()))
-                    .and_then(|stem| stem.parse::<u32>().ok())
-                    .is_some_and(|page| page > 0 && page <= expected_pages);
-            if should_keep {
-                continue;
-            }
-            // 否则删除文件
-            if let Err(err) = self
-                .file_writes
-                .run(|| std::fs::remove_file(&path).map_err(anyhow::Error::from))
-            {
-                let err_title =
-                    format!("`{comic_title}`删除临时下载目录的`{}`失败", path.display());
-                let string_chain = err.to_string_chain();
-                tracing::error!(err_title, message = string_chain);
-            }
-        }
-
-        tracing::trace!(
-            comic_title,
-            chapter_title,
-            "清理临时下载目录`{}`成功",
-            temp_download_dir.display()
-        );
-    }
-
     async fn acquire_chapter_permit(&self, permit: &mut Option<DownloadPermit>) -> ControlFlow<()> {
         let comic_title = &self.comic.name;
         let chapter_title = &self.chapter_info.chapter_title;
@@ -509,6 +462,12 @@ impl DownloadTask {
         tracing::debug!(comic_title, chapter_title, "章节开始排队");
 
         self.emit_download_task_update_event();
+        if cfg!(target_os = "android") {
+            crate::network_state::wait_for_initial_download_network(|| {
+                self.app.get_config().read().download_only_wifi
+            })
+            .await;
+        }
         if permit.is_none() {
             *permit = Some(self.download_manager.chapter_sem.acquire().await);
         }

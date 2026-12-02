@@ -8,7 +8,7 @@ use anyhow::{anyhow, Context};
 use bytes::{Bytes, BytesMut};
 use image::ImageFormat;
 use parking_lot::{Mutex, RwLock};
-use reqwest::StatusCode;
+use reqwest::{header, StatusCode, Url};
 use reqwest_middleware::ClientWithMiddleware;
 use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::{Jitter, RetryTransientMiddleware};
@@ -1458,58 +1458,111 @@ impl JmClient {
         .await
     }
 
-    pub async fn get_img_data_and_format(&self, url: &str) -> anyhow::Result<(Bytes, ImageFormat)> {
-        // 与官方 App 一致的图片请求头，降低被 CDN 拒绝的概率
+    pub(crate) async fn get_img_data_and_format(
+        &self,
+        url: &str,
+        validator: Option<&str>,
+    ) -> anyhow::Result<ImageResponse> {
+        let url = Url::parse(url)?;
         let referer = format!("https://{}", self.app.get_config().read().get_api_domain());
         let build_request = || {
             self.img_client
                 .read()
-                .get(url)
+                .get(url.clone())
                 .header("user-agent", IMAGE_USER_AGENT)
                 .header("accept", IMAGE_ACCEPT)
                 .header("x-requested-with", IMAGE_REQUESTED_WITH)
                 .header("accept-language", IMAGE_ACCEPT_LANGUAGE)
                 .header("referer", referer.clone())
         };
-        let http_resp = build_request().send().await.map_err(image_request_error)?;
 
-        let status = http_resp.status();
-        if status != StatusCode::OK {
-            let text =
-                read_limited_text_body(http_resp, MAX_ERROR_RESPONSE_BYTES, "图片错误响应体")
-                    .await?;
-            let text: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
-            let err = anyhow!("下载图片`{url}`失败，预料之外的状态码`{status}`: {text}");
-            return Err(err);
+        let validator = validator.filter(|etag| is_strong_etag(etag));
+        let mut request = build_request();
+        if let Some(etag) = validator {
+            request = request
+                .header(header::IF_NONE_MATCH, etag)
+                .header(header::CACHE_CONTROL, "no-cache");
         }
-
-        let mut image_data = read_limited_image_body(http_resp).await?;
-
-        if image_data.is_empty() {
-            // 如果图片为空，说明jm那边缓存失效了，带上时间戳再次请求，以避免缓存
-            let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let query = json!({"ts": ts});
-            let request = build_request().query(&query);
-
-            let http_resp = request.send().await.map_err(image_request_error)?;
-            let status = http_resp.status();
-            if status != StatusCode::OK {
-                let text =
-                    read_limited_text_body(http_resp, MAX_ERROR_RESPONSE_BYTES, "图片错误响应体")
-                        .await?;
-                let text: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
-                let err = anyhow!("下载图片`{url}`失败，预料之外的状态码`{status}`: {text}");
-                return Err(err);
+        let mut response = request.send().await.map_err(image_request_error)?;
+        if response.status() == StatusCode::NOT_MODIFIED && validator.is_some() {
+            if confirms_cached_image(&response, &url, validator) {
+                return Ok(ImageResponse::Unchanged);
             }
+            // 没有匹配的强 ETag 时重新请求完整图片。
+            response = build_request().send().await.map_err(image_request_error)?;
+        }
+        let (mut data, mut etag) = decode_image_response(response, &url).await?;
 
-            image_data = read_limited_image_body(http_resp).await?;
+        if data.is_empty() {
+            // 上游偶发返回空缓存。带时间戳重新请求，不复用不同 URL 的 ETag。
+            let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let response = build_request()
+                .query(&[("ts", ts)])
+                .send()
+                .await
+                .map_err(image_request_error)?;
+            (data, _) = decode_image_response(response, &url).await?;
+            etag = None;
         }
 
-        let format = image::guess_format(&image_data)
+        let format = image::guess_format(&data)
             .context("无法从图片数据中猜测出图片格式，可能图片数据不完整或已损坏")?;
-
-        Ok((image_data, format))
+        Ok(ImageResponse::Downloaded { data, format, etag })
     }
+}
+
+pub(crate) enum ImageResponse {
+    Unchanged,
+    Downloaded {
+        data: Bytes,
+        format: ImageFormat,
+        etag: Option<String>,
+    },
+}
+
+pub(crate) fn is_strong_etag(value: &str) -> bool {
+    value.len() <= 512
+        && value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .is_some_and(|opaque| {
+                opaque
+                    .bytes()
+                    .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+            })
+}
+
+fn strong_etag(headers: &header::HeaderMap) -> Option<&str> {
+    let mut tags = headers.get_all(header::ETAG).iter();
+    let value = tags.next()?.to_str().ok()?;
+    (tags.next().is_none() && is_strong_etag(value)).then_some(value)
+}
+
+fn confirms_cached_image(response: &reqwest::Response, url: &Url, expected: Option<&str>) -> bool {
+    response.status() == StatusCode::NOT_MODIFIED
+        && response.url() == url
+        && strong_etag(response.headers()).is_some_and(|etag| Some(etag) == expected)
+}
+
+async fn decode_image_response(
+    response: reqwest::Response,
+    url: &Url,
+) -> anyhow::Result<(Bytes, Option<String>)> {
+    let status = response.status();
+    if status != StatusCode::OK {
+        let text =
+            read_limited_text_body(response, MAX_ERROR_RESPONSE_BYTES, "图片错误响应体").await?;
+        let text: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        return Err(anyhow!(
+            "下载图片 {url} 失败，预料之外的状态码 {status}: {text}"
+        ));
+    }
+    let etag = if response.url() == url {
+        strong_etag(response.headers()).map(str::to_owned)
+    } else {
+        None
+    };
+    Ok((read_limited_image_body(response).await?, etag))
 }
 
 fn image_request_error(error: reqwest_middleware::Error) -> anyhow::Error {
@@ -1977,6 +2030,42 @@ mod tests {
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+
+    #[test]
+    fn cached_image_revalidation_requires_a_matching_strong_etag_on_the_original_url() {
+        use reqwest::ResponseBuilderExt;
+        let url = Url::parse("https://example.test/page.png").unwrap();
+        let make_response = |status, resource, etag: Option<&str>| {
+            let mut response = tauri::http::Response::builder()
+                .status(status)
+                .url(resource);
+            if let Some(tag) = etag {
+                response = response.header(header::ETAG, tag);
+            }
+            reqwest::Response::from(response.body("").unwrap())
+        };
+        let tag = r#""page-v1""#;
+        let expected = Some(tag);
+        let unchanged = make_response(StatusCode::NOT_MODIFIED, url.clone(), expected);
+        assert!(confirms_cached_image(&unchanged, &url, expected));
+        for changed in [
+            make_response(StatusCode::OK, url.clone(), Some(r#""page-v2""#)),
+            make_response(
+                StatusCode::NOT_MODIFIED,
+                url.clone(),
+                Some(r#"W/"page-v1""#),
+            ),
+            make_response(StatusCode::NOT_MODIFIED, url.clone(), None),
+            make_response(
+                StatusCode::NOT_MODIFIED,
+                url.join("other.png").unwrap(),
+                expected,
+            ),
+        ] {
+            assert!(!confirms_cached_image(&changed, &url, expected));
+        }
+    }
+
     #[tokio::test]
     async fn chapter_candidates_require_pages_and_preserve_business_errors() {
         const TS: u64 = 1_700_000_000;

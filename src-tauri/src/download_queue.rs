@@ -111,6 +111,37 @@ struct QueueFile {
     tasks: Vec<StoredDownload>,
 }
 
+impl QueueFile {
+    fn restorable_entries(self) -> anyhow::Result<Vec<StoredDownload>> {
+        ensure!(
+            self.version == QUEUE_FORMAT_VERSION,
+            "下载队列版本 {} 不受支持",
+            self.version
+        );
+        let mut ids = std::collections::HashSet::new();
+        let mut entries = Vec::new();
+        for entry in self.tasks {
+            let entry = normalize_restored_entry(entry);
+            if should_persist(&entry.snapshot) {
+                ensure!(
+                    ids.insert(entry.snapshot.chapter_info.chapter_id),
+                    "下载队列包含重复的章节任务"
+                );
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+}
+
+fn parse_queue(bytes: &[u8]) -> anyhow::Result<Vec<StoredDownload>> {
+    serde_json::from_slice::<QueueFile>(bytes)?.restorable_entries()
+}
+
+fn active_queue_path(path: &Path) -> PathBuf {
+    state_recovery::active_path_with(path, "download-queue", |bytes| parse_queue(bytes).is_ok())
+}
+
 #[derive(Default)]
 struct QueueState {
     revision: u64,
@@ -185,7 +216,7 @@ pub(crate) fn restore_queue_file(
     config_path: &Path,
     value: Option<&serde_json::Value>,
 ) -> anyhow::Result<PathBuf> {
-    let path = state_recovery::existing_path(&queue_path(config_path), "download-queue");
+    let path = active_queue_path(&queue_path(config_path));
     state_recovery::restore_file(&path, "download-queue", value)?;
     Ok(path)
 }
@@ -200,27 +231,13 @@ impl DownloadQueue {
         };
         let file: QueueFile =
             serde_json::from_value(value.clone()).context("解析备份下载队列失败")?;
-        ensure!(
-            file.version == QUEUE_FORMAT_VERSION,
-            "备份下载队列版本不受支持"
-        );
-        let mut ids = std::collections::HashSet::new();
-        let mut entries = Vec::new();
-        for entry in file.tasks {
-            let entry = normalize_restored_entry(entry);
-            if !should_persist(&entry.snapshot) {
-                continue;
-            }
-            ensure!(
-                ids.insert(entry.snapshot.chapter_info.chapter_id),
-                "备份包含重复的章节任务"
-            );
+        let entries = file.restorable_entries()?;
+        for entry in &entries {
             if entry.snapshot.stage != TaskStage::Done {
                 entry
                     .resumed_state(settings)
                     .context("备份队列与备份配置不匹配")?;
             }
-            entries.push(entry);
         }
         Ok(entries)
     }
@@ -256,45 +273,22 @@ impl DownloadQueue {
         app: Option<tauri::AppHandle>,
     ) -> anyhow::Result<(Self, Vec<String>)> {
         let mut notices = Vec::new();
-        let mut path = state_recovery::active_path(&path, "download-queue");
+        let mut path = active_queue_path(&path);
         if let Some(notice) = state_recovery::recover_file_backup(&path)? {
             notices.push(notice);
         }
         let mut state = QueueState::default();
         if path.exists() {
             match std::fs::read(&path) {
-                Ok(bytes) => match serde_json::from_slice::<QueueFile>(&bytes) {
-                    Ok(file) if file.version == QUEUE_FORMAT_VERSION => {
-                        for entry in file.tasks {
-                            let mut entry = normalize_restored_entry(entry);
-                            if !should_persist(&entry.snapshot) {
-                                continue;
-                            }
-                            let id = entry.snapshot.chapter_info.chapter_id;
-                            if state.entries.contains_key(&id) {
-                                let (active, notice) = state_recovery::preserve_or_use_fallback(
-                                    &path,
-                                    "download-queue",
-                                    "下载队列含重复章节，本次未载入",
-                                );
-                                path = active;
-                                notices.push(notice);
-                                state = QueueState::default();
-                                break;
-                            }
+                Ok(bytes) => match parse_queue(&bytes) {
+                    Ok(entries) => {
+                        for mut entry in entries {
                             state.revision += 1;
                             entry.snapshot.revision = state.revision;
-                            state.entries.insert(id, entry);
+                            state
+                                .entries
+                                .insert(entry.snapshot.chapter_info.chapter_id, entry);
                         }
-                    }
-                    Ok(file) => {
-                        let (active, notice) = state_recovery::preserve_or_use_fallback(
-                            &path,
-                            "download-queue",
-                            &format!("下载队列版本 {} 不受支持，本次未载入", file.version),
-                        );
-                        path = active;
-                        notices.push(notice);
                     }
                     Err(error) => {
                         let (active, notice) = state_recovery::preserve_or_use_fallback(
@@ -918,6 +912,43 @@ mod tests {
         assert!(path.with_file_name(".download-queue.runtime.json").exists());
         assert_eq!(primary.entries().len(), 1);
         assert_eq!(primary.entries()[0].snapshot.chapter_info.chapter_id, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn semantic_primary_errors_preserve_and_restore_the_runtime_queue() {
+        let root = std::env::temp_dir().join(format!("jm-queue-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("config.json");
+        let primary = queue_path(&config);
+        let fallback = root.join(".download-queue.runtime.json");
+        let paused = entry(42, DownloadTaskState::Paused);
+        let snapshot = serde_json::json!({ "version": 1, "tasks": [paused] });
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({ "version": 2, "tasks": [] }),
+            serde_json::json!({ "version": 1, "tasks": [paused, paused] }),
+        ] {
+            std::fs::write(&primary, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            std::fs::write(&fallback, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            assert_eq!(
+                restore_queue_file(&config, Some(&snapshot)).unwrap(),
+                fallback
+            );
+            for _ in 0..2 {
+                let restored = DownloadQueue::load(primary.clone()).unwrap();
+                assert_eq!(restored.path(), fallback);
+                let entries = restored.entries();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].snapshot.chapter_info.chapter_id, 42);
+                assert_eq!(entries[0].snapshot.state, DownloadTaskState::Paused);
+            }
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&primary).unwrap())
+                    .unwrap(),
+                invalid
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

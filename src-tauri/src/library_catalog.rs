@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
@@ -399,7 +399,7 @@ fn scan_id_to_dir_map(
     Ok(id_to_dir_map)
 }
 
-fn read_comic_id(path: &Path) -> anyhow::Result<i64> {
+pub(crate) fn read_comic_id(path: &Path) -> anyhow::Result<i64> {
     let metadata_str =
         std::fs::read_to_string(path).context(format!("读取`{}`失败", path.display()))?;
     let comic_json: serde_json::Value = serde_json::from_str(&metadata_str).context(format!(
@@ -417,6 +417,8 @@ pub(crate) struct RegisteredCbz {
     root: String,
     pub id: i64,
     pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<crate::file_fingerprint::FileFingerprint>,
 }
 
 impl RegisteredCbz {
@@ -435,11 +437,20 @@ struct RemovedRecord {
     id: i64,
 }
 
+/// 只撤销本次移除新增的隐藏记录和删除的私有清单。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RemovalCatalogUndo {
+    added_marks: Vec<RemovedRecord>,
+    forgotten_files: BTreeMap<PathBuf, BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct LibraryCatalog {
     version: u8,
     imports: Vec<RegisteredCbz>,
     removed: Vec<RemovedRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    copied_files: BTreeMap<PathBuf, BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>>,
 }
 
 impl Default for LibraryCatalog {
@@ -448,6 +459,7 @@ impl Default for LibraryCatalog {
             version: 1,
             imports: Vec::new(),
             removed: Vec::new(),
+            copied_files: BTreeMap::new(),
         }
     }
 }
@@ -482,6 +494,64 @@ pub(crate) fn restore_comic_in_catalog(app: &AppHandle, root: &Path, comic_id: i
 }
 
 impl LibraryCatalog {
+    pub(crate) fn removal_undo(&self, next: &Self) -> RemovalCatalogUndo {
+        RemovalCatalogUndo {
+            added_marks: next
+                .removed
+                .iter()
+                .filter(|mark| !self.removed.contains(mark))
+                .cloned()
+                .collect(),
+            forgotten_files: self
+                .copied_files
+                .iter()
+                .filter(|(path, _)| !next.copied_files.contains_key(*path))
+                .map(|(path, files)| (path.clone(), files.clone()))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn undo_removal_at(path: &Path, undo: &RemovalCatalogUndo) -> anyhow::Result<()> {
+        let mut current = Self::load_for_scan(path)?;
+        let previous_marks = current.removed.len();
+        current
+            .removed
+            .retain(|mark| !undo.added_marks.contains(mark));
+        let mut changed = current.removed.len() != previous_marks;
+        for (book, files) in &undo.forgotten_files {
+            // 同路径已经重新导入的新清单必须保留。
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                current.copied_files.entry(book.clone())
+            {
+                entry.insert(files.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            current.save(path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_copied_files(
+        &mut self,
+        book: PathBuf,
+        files: BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>,
+    ) {
+        self.copied_files.insert(book, files);
+    }
+
+    pub(crate) fn forget_copied_files(&mut self, path: &Path) {
+        self.copied_files.remove(path);
+    }
+
+    pub(crate) fn copied_files(
+        &self,
+        book: &Path,
+    ) -> Option<&BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>> {
+        self.copied_files.get(book)
+    }
+
     /// 扫描和诊断可以查看单个旧备份，但没有写权限或发现损坏时保留原状。
     pub(crate) fn load_for_scan(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read(path) {
@@ -611,15 +681,32 @@ impl LibraryCatalog {
         }
     }
 
-    pub fn register(&mut self, root: &Path, path: &Path) -> anyhow::Result<(i64, bool)> {
+    #[cfg(test)]
+    pub(crate) fn register(&mut self, root: &Path, path: &Path) -> anyhow::Result<(i64, bool)> {
+        let fingerprint =
+            crate::file_fingerprint::FileFingerprint::read(path)?.context("归档已移除")?;
+        self.register_verified(root, path, fingerprint)
+    }
+
+    pub(crate) fn register_verified(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        fingerprint: crate::file_fingerprint::FileFingerprint,
+    ) -> anyhow::Result<(i64, bool)> {
         let path = std::fs::canonicalize(path)?;
         let key = root_key(root);
-        if let Some(id) = self
+        if let Some(record) = self
             .imports
-            .iter()
+            .iter_mut()
             .find(|record| record.root == key && root_key(&record.path) == root_key(&path))
-            .map(|record| record.id)
         {
+            ensure!(
+                record.fingerprint.is_none_or(|old| old == fingerprint),
+                "原登记路径上的文件内容已改变，请复制导入新书"
+            );
+            record.fingerprint = Some(fingerprint);
+            let id = record.id;
             return Ok((id, self.restore(root, id)));
         }
         let digest = format!("{:x}", md5::compute(root_key(&path)));
@@ -635,6 +722,7 @@ impl LibraryCatalog {
             root: key,
             id,
             path,
+            fingerprint: Some(fingerprint),
         });
         self.restore(root, id);
         Ok((id, true))

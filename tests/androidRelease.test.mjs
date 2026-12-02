@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const releaseScript = fileURLToPath(new URL('../scripts/android-release.mjs', import.meta.url))
+const releaseNotesScript = fileURLToPath(new URL('../scripts/release-notes.mjs', import.meta.url))
 const exec = promisify(execFile)
 const publisher = { login: 'Beyondoooars', id: 101119019 }
 const main = 'refs/heads/main'
@@ -138,6 +139,9 @@ async function fixture(t) {
         const lines = readFileSync(output, 'utf8').trim().split('\n')
         return Object.fromEntries(lines.map(line => line.split('=')))
       },
+      checkPublisher(token = opts.env.GH_TOKEN) {
+        return exec(execPath, [releaseScript, 'check-publisher'], { ...opts, env: { ...opts.env, GH_TOKEN: token } })
+      },
       publish(plan) {
         return exec(execPath, [releaseScript, 'publish', plan.target, plan.version, apkName, 'notes.md'], opts)
       },
@@ -153,6 +157,31 @@ async function fixture(t) {
   }
   return { api, git, seed, remote, source, run, advance }
 }
+
+test('发布说明匹配历史改写后的旧标签，排除较新的无关标签和已发布改动', async t => {
+  const f = await fixture(t)
+  const { git, seed } = f
+  git(seed, 'tag', 'v1.2.2', f.source)
+  writeFileSync(join(seed, 'release-baseline.txt'), 'published\n')
+  git(seed, 'add', 'release-baseline.txt')
+  git(seed, 'commit', '-m', 'fix: 已在旧版发布')
+  const published = git(seed, 'rev-parse', 'HEAD')
+  git(seed, 'tag', '-am', 'old release', 'v1.2.3')
+  git(seed, 'commit', '--amend', '--author=Beyondoooars <101119019+Beyondoooars@users.noreply.github.com>', '--no-edit')
+  const rewritten = git(seed, 'rev-parse', 'HEAD')
+  assert.notEqual(published, rewritten)
+  assert.equal(git(seed, 'rev-parse', `${published}^{tree}`), git(seed, 'rev-parse', `${rewritten}^{tree}`))
+
+  writeFileSync(join(seed, 'next.txt'), 'new\n')
+  git(seed, 'add', 'next.txt')
+  git(seed, 'commit', '-m', 'fix: 本次发布')
+  git(seed, 'tag', 'v1.2.4', 'HEAD')
+  git(seed, 'tag', 'v2.0.0', 'HEAD')
+  const { stdout } = await exec(execPath, [releaseNotesScript, '1.2.4', 'notes.md'], { cwd: seed })
+  assert.match(stdout, /对比 v1\.2\.3/)
+  assert.match(stdout, new RegExp(rewritten.slice(0, 12)))
+  assert.equal(readFileSync(join(seed, 'notes.md'), 'utf8'), '### 修复\n\n* 本次发布\n')
+})
 
 test('main 拒绝同版、降版、非正式版本和已有 tag', async t => {
   const f = await fixture(t)
@@ -171,10 +200,14 @@ test('候选分支沿用事件源码，可指定包版本且没有任何发布�
   const plan = await f.run(1, f.source, 'refs/heads/agent/review').prepare()
   assert.equal(plan.version, '1.2.3')
   assert.equal(plan.target, f.source)
+  assert.equal(plan.buildTree, f.git(f.seed, 'rev-parse', 'HEAD^{tree}'))
   const candidate = f.run(2, f.source, 'refs/heads/milestone/review')
   const bumped = await candidate.prepare('minor')
   assert.equal(bumped.version, '1.3.0')
   assert.equal(f.git(candidate.cwd, 'rev-parse', 'HEAD'), f.source)
+  assert.notEqual(bumped.buildTree, plan.buildTree)
+  assert.equal(bumped.buildTree, f.git(candidate.cwd, 'write-tree'))
+  assert.equal(JSON.parse(f.git(candidate.cwd, 'show', ':package.json')).version, '1.3.0')
   await assert.rejects(candidate.publish(bumped), /打包提交与发版目标不一致/)
   assert.equal(f.api.calls, 0)
 })
@@ -324,6 +357,20 @@ test('上传失败留下空占位时，只能由原 run 清理其草稿并续传
   assert.deepEqual(f.api.writes.map(([method]) => method), ['POST', 'DELETE', 'PATCH', 'POST', 'PATCH'])
   assert.equal(release.assets[0].digest, digestOf(Buffer.from('rebuilt')))
   assert.equal(release.draft, false)
+})
+
+test('打包前核对发布令牌、维护者身份和 Git 推送通道，保持远端不变', async t => {
+  const f = await fixture(t)
+  const run = f.run(1)
+  await assert.rejects(run.checkPublisher(''), /缺少 RELEASE_PUBLISH_TOKEN/)
+  assert.equal(f.api.calls, 0)
+  f.api.user = { login: 'github-actions[bot]', id: 41898282 }
+  await assert.rejects(run.checkPublisher(), /发布令牌必须属于/)
+  f.api.user = publisher
+  const { stdout } = await run.checkPublisher()
+  assert.match(stdout, /已验证 Beyondoooars/)
+  assert.deepEqual(f.api.writes, [])
+  assert.equal(f.git(f.remote, 'rev-parse', main), f.source)
 })
 
 test('发布令牌身份不符时，main、tag 和 Release 均无写入', async t => {

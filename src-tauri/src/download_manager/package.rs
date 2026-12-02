@@ -7,8 +7,8 @@ use tauri::{AppHandle, Manager};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
+use super::image_download::VerifiedPage;
 use crate::atomic_fs;
-use crate::comic_scanner::collect_page_images;
 use crate::library_catalog::{restore_comic_in_catalog, DownloadedLibraryCache};
 use crate::types::{ChapterInfo, Comic, ComicInfo, PageSize};
 
@@ -18,7 +18,7 @@ pub(crate) fn package_chapter_to_cbz(
     app: &AppHandle,
     download_dir: &Path,
     temp_download_dir: &Path,
-    expected_pages: usize,
+    pages: &[VerifiedPage],
 ) -> anyhow::Result<()> {
     let comic_title = &comic.name;
     let chapter_title = &chapter_info.chapter_title;
@@ -27,6 +27,33 @@ pub(crate) fn package_chapter_to_cbz(
         .as_ref()
         .context("`chapter_download_dir`字段为`None`")?;
 
+    write_chapter_archive(comic, chapter_info, chapter_cbz_path, pages)?;
+
+    // 清理散图临时目录
+    let _ = std::fs::remove_dir_all(temp_download_dir);
+
+    restore_comic_in_catalog(app, download_dir, comic.id);
+
+    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
+        cache.invalidate();
+    }
+
+    tracing::info!(
+        comic_title,
+        chapter_title,
+        "章节打包CBZ成功: {}",
+        chapter_cbz_path.display()
+    );
+    Ok(())
+}
+
+fn write_chapter_archive(
+    comic: &Comic,
+    chapter_info: &ChapterInfo,
+    chapter_cbz_path: &Path,
+    pages: &[VerifiedPage],
+) -> anyhow::Result<()> {
+    let chapter_title = &chapter_info.chapter_title;
     if let Some(parent) = chapter_cbz_path.parent() {
         std::fs::create_dir_all(parent).context(format!("创建目录`{}`失败", parent.display()))?;
     }
@@ -46,17 +73,11 @@ pub(crate) fn package_chapter_to_cbz(
     ))?;
     let mut zip_writer = ZipWriter::new(zip_file);
 
-    // 图片列表要提前收集：ComicInfo.xml 的 PageCount 必须在写入条目前确定
-    // （ZIP 条目不可原地修改），且后续校验/打包都复用同一份列表。
-    let image_paths = collect_page_images(temp_download_dir)?;
-    anyhow::ensure!(
-        expected_pages > 0 && image_paths.len() == expected_pages,
-        "打包图片数量与章节页数不一致"
-    );
+    anyhow::ensure!(!pages.is_empty(), "章节缺少可归档的页面");
 
     // 写入 ComicInfo.xml
     let mut comic_info = ComicInfo::from(comic, chapter_info);
-    comic_info.page_count = i64::try_from(image_paths.len()).unwrap_or(0).into();
+    comic_info.page_count = i64::try_from(pages.len()).unwrap_or(0).into();
     let cfg = yaserde::ser::Config {
         perform_indent: true,
         ..Default::default()
@@ -92,28 +113,27 @@ pub(crate) fn package_chapter_to_cbz(
 
     // 写入压缩包
     let mut page_sizes: BTreeMap<String, PageSize> = BTreeMap::new();
-    for (idx, image_path) in image_paths.into_iter().enumerate() {
-        let ext = image_path
+    for (idx, page) in pages.iter().enumerate() {
+        let ext = page
+            .path
             .extension()
             .and_then(|e| e.to_str())
-            .unwrap_or("jpg")
+            .context("已验证页面缺少扩展名")?
             .to_lowercase();
         let entry_name = format!("{:04}.{ext}", idx + 1);
 
-        // 单条目超过 ZIP32 上限会让整章打包失败在半路，先按体积给出可读错误
-        crate::zip_limits::ensure_entry_size(&image_path)?;
-        let mut file = std::fs::File::open(&image_path)
-            .context(format!("打开图片`{}`失败", image_path.display()))?;
-        // 顺手记下尺寸：下载期文件就在手上，读一次文件头比阅读时再解压归档便宜得多。
-        // 同一打开的句柄两用（先读头、复位、再整文件复制），省一对 FUSE 往返。
-        if let Some(size) = crate::page_size::size_from_opened_file(&mut file) {
-            page_sizes.insert(entry_name.clone(), size);
-        }
         zip_writer
             .start_file(&entry_name, crate::zip_limits::image_entry_options())
             .context(format!("在CBZ创建条目`{entry_name}`失败"))?;
-        std::io::copy(&mut file, &mut zip_writer)
-            .context(format!("将图片写入CBZ条目`{entry_name}`失败"))?;
+        let size = page.write_to_archive(&mut zip_writer).with_context(|| {
+            format!(
+                "将已验证页面 `{}` 写入 `{entry_name}` 失败",
+                page.path.display()
+            )
+        })?;
+        if let Some(size) = size {
+            page_sizes.insert(entry_name, size);
+        }
     }
     crate::page_size::write_pages_entry(&mut zip_writer, page_sizes)
         .context("写入`pages.json`失败")?;
@@ -131,21 +151,6 @@ pub(crate) fn package_chapter_to_cbz(
     })
     .context(format!("提交CBZ文件`{}`失败", chapter_cbz_path.display()))?;
 
-    // 清理散图临时目录
-    let _ = std::fs::remove_dir_all(temp_download_dir);
-
-    restore_comic_in_catalog(app, download_dir, comic.id);
-
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        cache.invalidate();
-    }
-
-    tracing::info!(
-        comic_title,
-        chapter_title,
-        "章节打包CBZ成功: {}",
-        chapter_cbz_path.display()
-    );
     Ok(())
 }
 
@@ -195,6 +200,78 @@ pub(crate) fn ensure_archive_identity(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    #[test]
+    fn archive_uses_verified_pages_in_manifest_order_and_preserves_prior_commit_on_change() {
+        use crate::download_manager::image_download::index_saved_pages;
+        use std::io::{Cursor, Read};
+        let root = std::env::temp_dir().join(format!("jm-verified-cbz-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::new(2, 3)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut jpeg = Cursor::new(Vec::new());
+        image::RgbImage::new(3, 2)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let good = root.join("0001.png");
+        std::fs::write(&good, png.get_ref()).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&good)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86400))
+            .unwrap();
+        std::fs::write(root.join("0001.webp"), b"truncated").unwrap();
+        let path = root.join("chapter.cbz");
+        let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, bytes) in [
+            ("0001.jpg", jpeg.get_ref().as_slice()),
+            ("0002.jpg", jpeg.get_ref().as_slice()),
+            ("chapter.json", br#"{"comicId":111,"chapterId":11}"#),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        std::fs::write(root.join("0002.jpg"), jpeg.get_ref()).unwrap();
+        let pages = index_saved_pages(&root, 2)
+            .unwrap()
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .unwrap();
+        let comic = Comic {
+            id: 111,
+            ..Default::default()
+        };
+        let chapter = ChapterInfo {
+            chapter_id: 11,
+            chapter_title: String::from("test"),
+            order: 1,
+            is_downloaded: None,
+            chapter_download_dir: Some(path.clone()),
+        };
+        write_chapter_archive(&comic, &chapter, &path, &pages).unwrap();
+        {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+            assert!(zip.by_name("0001.webp").is_err());
+            for (name, expected) in [("0001.png", png.get_ref()), ("0002.jpg", jpeg.get_ref())] {
+                let mut bytes = Vec::new();
+                zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+                assert_eq!(&bytes, expected);
+                assert!(crate::image_data::decode_image_limited(&bytes).is_ok());
+            }
+        }
+        let previous = std::fs::read(&path).unwrap();
+        let mut changed = png.into_inner();
+        let last = changed.last_mut().unwrap();
+        *last ^= 1;
+        std::fs::write(good, changed).unwrap();
+        assert!(write_chapter_archive(&comic, &chapter, &path, &pages).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), previous);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn archive_from_another_comic_or_chapter_is_never_reused() {
         let path = std::env::temp_dir().join(format!("jm-identity-{}.cbz", uuid::Uuid::new_v4()));

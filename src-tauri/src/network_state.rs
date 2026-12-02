@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 
-/// 当前网络是否按流量计费。默认 false（未知情况放行）。
+/// 首次平台上报之前，METERED 的初始值不代表实际网络。
 static METERED: AtomicBool = AtomicBool::new(false);
-/// 是否已经收到过明确网络状态。未收到时不要拦截，
-/// 否则应用刚启动、事件还没到时会把所有下载挡掉。
+/// 是否已经收到过明确网络状态。Android 的仅 Wi-Fi 任务在此之前保持排队。
 static KNOWN: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_POLICY_CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
 /// 当前默认网络是否由 VPN 承载。
 static VPN: AtomicBool = AtomicBool::new(false);
 /// 平台给出的默认网络标识（Wi-Fi/蜂窝的具体网络）。仅用于识别“换了网络”，
@@ -42,11 +43,25 @@ pub fn set_metered(metered: bool) {
 pub fn set_metered_and(metered: bool, on_metered: impl FnOnce()) {
     with_download_policy(|| {
         METERED.store(metered, Ordering::Relaxed);
-        KNOWN.store(true, Ordering::Relaxed);
+        KNOWN.store(true, Ordering::Release);
         if metered {
             on_metered();
         }
+        notify_download_policy_changed();
     });
+}
+
+pub fn notify_download_policy_changed() {
+    DOWNLOAD_POLICY_CHANGES.send_replace(());
+}
+
+/// 任务保持 Pending，因此手动暂停、取消和计费网络自动暂停仍由原状态机处理。
+pub async fn wait_for_initial_download_network(only_wifi: impl Fn() -> bool) {
+    let mut changes = DOWNLOAD_POLICY_CHANGES.subscribe();
+    // 先订阅再检查。即使首次上报发生在检查和 await 之间也会唤醒。
+    while with_download_state(|| only_wifi() && !is_known()) {
+        changes.changed().await.expect("进程级下载策略通道不会关闭");
+    }
 }
 
 /// 配置提交、网络状态更新与自动暂停共用写锁，避免两侧分别读取旧值。
@@ -74,7 +89,7 @@ pub fn is_metered() -> bool {
 }
 
 pub fn is_known() -> bool {
-    KNOWN.load(Ordering::Relaxed)
+    KNOWN.load(Ordering::Acquire)
 }
 
 /// 更新 VPN 状态，返回是否发生了变化。
@@ -148,17 +163,20 @@ pub fn epoch_is_current(epoch: u64) -> bool {
     network_epoch() == epoch
 }
 
-/// 未知网络与下载许可保持一致：首份平台状态到达后再按计费状态自动暂停。
+/// Android 网络未知时保留队列的 Pending 状态，由章节调度在首份网络状态前等待。
 pub fn should_pause_restored_download(only_wifi: bool) -> bool {
     only_wifi && is_known() && is_metered()
 }
 
 /// 结合用户设置判断此刻是否允许下载。
 /// - 未开启"仅 Wi-Fi"：永远允许；
-/// - 开启但网络状态未知：允许（宁可放行，也不要让用户以为下载功能坏了）；
+/// - 开启但 Android 尚未上报网络状态：新请求暂缓，已恢复的任务留在队列；
 /// - 已知为计费网络：拒绝，并返回可展示的原因。
 pub fn download_allowed(only_wifi: bool) -> Result<(), String> {
-    if !only_wifi || !is_known() || !is_metered() {
+    if only_wifi && cfg!(target_os = "android") && !is_known() {
+        return Err("正在确认网络状态，请稍后重试下载".to_string());
+    }
+    if !only_wifi || !is_metered() {
         return Ok(());
     }
     Err("当前是移动数据/计费网络，已按设置暂停下载。连接 Wi-Fi 后重试，或在设置中关闭「仅 Wi-Fi 下载」".to_string())
@@ -204,6 +222,36 @@ mod tests {
         resumed.join().unwrap().unwrap();
         pause.join().unwrap();
         assert!(download_allowed(true).is_err());
+        set_metered(false);
+    }
+
+    #[test]
+    fn wifi_only_waits_for_first_network_or_disabled_policy() {
+        let _guard = STATE_TEST_LOCK.lock();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for release_via_network in [true, false] {
+                    KNOWN.store(false, Ordering::Relaxed);
+                    let only_wifi = AtomicBool::new(true);
+                    let gate =
+                        wait_for_initial_download_network(|| only_wifi.load(Ordering::Relaxed));
+                    tokio::pin!(gate);
+                    tokio::select! {
+                        biased;
+                        () = &mut gate => panic!("首次上报前不应启动下载"),
+                        () = std::future::ready(()) => {}
+                    }
+                    if release_via_network {
+                        set_metered(false);
+                    } else {
+                        only_wifi.store(false, Ordering::Relaxed);
+                        notify_download_policy_changed();
+                    }
+                    gate.await;
+                }
+            });
         set_metered(false);
     }
 

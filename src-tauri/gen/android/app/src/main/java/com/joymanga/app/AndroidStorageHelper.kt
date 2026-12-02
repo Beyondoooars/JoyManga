@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -29,7 +30,9 @@ internal class AndroidStorageHelper(
     private val webViewProvider: () -> WebView?,
     private val isCurrentActivity: () -> Boolean,
 ) {
-    private class Picker(val receiver: WebView, val id: String, val mode: String, val exportPath: String? = null) {
+    private inner class Picker(val receiver: WebView, val id: String, val mode: String, val exportPath: String? = null) {
+        var pageId: String? = null
+        val transfer = SafTransfer(CancellationSignal()) { copyProgress(this) }
         var delivered = false
     }
 
@@ -39,7 +42,7 @@ internal class AndroidStorageHelper(
     private var readyPageId: String? = null
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var destroyed = false
-    private val stagingFiles = AndroidStagingFiles(activity) { destroyed }
+    private val stagingFiles = AndroidStagingFiles(activity)
 
     fun onCreate(intent: Intent?, savedState: Bundle?) {
         AndroidExternalOpen.onCreate(activity.applicationContext, intent, savedState)
@@ -199,6 +202,12 @@ internal class AndroidStorageHelper(
         if (pageId != null && !validId(pageId)) return
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || webViewProvider() !== webView) return@runOnUiThread
+            if (readyWebView === webView && readyPageId != pageId) {
+                val replaced = importOwners.filterValues { it.receiver === webView }.keys.toList()
+                if (pickerRequests.current?.receiver === webView) pickerRequests.clear()
+                replaced.forEach(::retireImport)
+                if (replaced.isNotEmpty()) showInterruptedPicker()
+            }
             readyWebView = webView
             readyPageId = pageId
             if (isCurrentActivity()) AndroidExternalOpen.ready(activity.applicationContext, webView, pageId)
@@ -225,10 +234,7 @@ internal class AndroidStorageHelper(
                 AndroidExternalOpen.acknowledgeDiscard(activity.applicationContext, webView, id)
             ) return@runOnUiThread
             if (pickerRequests.current?.let { it.id == id && it.receiver === webView } == true) pickerRequests.clear()
-            if (importOwners[id]?.receiver === webView) {
-                importOwners.remove(id)
-                cleanupImport(id)
-            }
+            if (importOwners[id]?.receiver === webView) retireImport(id, acknowledged = true)
         }
     }
 
@@ -238,8 +244,11 @@ internal class AndroidStorageHelper(
         activity.runOnUiThread {
             if (!isCurrentView(webView)) return@runOnUiThread
             if (Build.VERSION.SDK_INT >= 29) {
+                if (importOwners.putIfAbsent(id, picker) != null) return@runOnUiThread
+                picker.pageId = readyPageId
+                copyProgress(picker)
                 if (!submitStorageTask {
-                        try { result(picker, exported = publishDownloads(File(path))) }
+                        try { result(picker, exported = publishDownloads(File(path), picker.transfer)) }
                         catch (error: Exception) { result(picker, error = error.message ?: "导出失败") }
                     }
                 ) {
@@ -283,30 +292,33 @@ internal class AndroidStorageHelper(
             return
         }
         val isStagingPicker = picker.mode != "export-directory"
+        copyProgress(picker)
         val submitted = submitStorageTask {
             if (isStagingPicker) StagingDirectories.markActive(picker.id)
             try {
+                picker.transfer.checkActive()
                 if (picker.mode == "export-directory") {
                     val uri = uris.first()
-                    val count = publishToTree(File(picker.exportPath!!), uri)
+                    val count = publishToTree(File(picker.exportPath!!), uri, picker.transfer)
                     result(picker, exported = count)
                     return@submitStorageTask
                 }
                 require(uris.size <= 100) { "单次最多选择 100 个文件" }
-                val staging = File(stagingFiles.importRoot(), picker.id).apply { mkdirs() }
+                val files = AndroidStagingFiles(activity, picker.transfer)
+                val staging = File(files.importRoot(), picker.id).apply { mkdirs() }
                 val paths = if (picker.mode == "directory") {
                     val source = uris.first()
                     val root = DocumentsContract.buildDocumentUriUsingTree(source, DocumentsContract.getTreeDocumentId(source))
-                    val target = File(staging, safeFileName(stagingFiles.documentName(root))).apply { mkdirs() }
+                    val target = File(staging, safeFileName(files.documentName(root))).apply { mkdirs() }
                     val counter = intArrayOf(0)
-                    copyTree(source, root, target, 0, counter)
+                    copyTree(files, source, root, target, 0, counter)
                     listOf(target.absolutePath)
                 } else uris.map { uri ->
-                    val name = safeFileName(stagingFiles.documentName(uri))
+                    val name = safeFileName(files.documentName(uri))
                     val expected = if (picker.mode == "backup") ".json" else ".cbz"
                     require(name.endsWith(expected, ignoreCase = true)) { "请选择 $expected 文件" }
                     val target = uniqueFile(staging, name)
-                    stagingFiles.copyUri(uri, target, if (picker.mode == "backup") 8 * 1024 * 1024L else 2 * 1024 * 1024 * 1024L)
+                    files.copyUri(uri, target, if (picker.mode == "backup") 8 * 1024 * 1024L else 2 * 1024 * 1024 * 1024L)
                     target.absolutePath
                 }
                 result(picker, paths = paths)
@@ -320,12 +332,31 @@ internal class AndroidStorageHelper(
         }
     }
 
-    private fun retireImport(id: String) {
+    private fun retireImport(id: String, acknowledged: Boolean = false) {
         val picker = importOwners.remove(id) ?: return
-        // A delivered file may still be read by an IPC call from the old page.
-        if (picker.delivered) StagingDirectories.unmarkActive(id)
+        if (!picker.delivered) picker.transfer.cancel()
+        if (picker.mode == "export-directory") return
+        // Keep delivered input for a Rust IPC that can outlive its original page.
+        if (picker.delivered && !acknowledged) StagingDirectories.unmarkActive(id)
         else cleanupImport(id)
     }
+
+    private fun copyProgress(picker: Picker) {
+        activity.runOnUiThread {
+            if (!isCurrentPickerPage(picker) || importOwners[picker.id] !== picker || picker.delivered) return@runOnUiThread
+            val detail = JSONObject().put("requestId", picker.id).put("phase", "copying")
+            try {
+                picker.receiver.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('jm-mobile-result', {detail:$detail}))", null,
+                )
+            } catch (error: RuntimeException) {
+                Log.w("JoyManga", "发送文件复制进度失败", error)
+            }
+        }
+    }
+
+    private fun isCurrentPickerPage(picker: Picker): Boolean =
+        isCurrentView(picker.receiver) && (picker.pageId == null || picker.pageId == readyPageId)
 
     private fun showInterruptedPicker() {
         Toast.makeText(activity.applicationContext, "文件选择未完成：界面已重建，请重新选择", Toast.LENGTH_LONG).show()
@@ -363,7 +394,7 @@ internal class AndroidStorageHelper(
         if (error != null) payload.put("error", error)
         if (exported != null) payload.put("exported", exported)
         activity.runOnUiThread {
-            if (!isCurrentView(picker.receiver)) {
+            if (!isCurrentPickerPage(picker)) {
                 if (importOwners[id] === picker) {
                     retireImport(id)
                     showInterruptedPicker()
@@ -406,7 +437,8 @@ internal class AndroidStorageHelper(
             result(picker, error = "已有文件选择窗口，请先完成或取消")
             return
         }
-        if (picker.mode != "export-directory") importOwners[picker.id] = picker
+        picker.pageId = readyPageId
+        importOwners[picker.id] = picker
         val tree = picker.mode == "directory" || picker.mode == "export-directory"
         val intent = if (tree) Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -439,7 +471,7 @@ internal class AndroidStorageHelper(
         return file
     }
 
-    private fun copyTree(tree: Uri, document: Uri, target: File, depth: Int, counter: IntArray) {
+    private fun copyTree(files: AndroidStagingFiles, tree: Uri, document: Uri, target: File, depth: Int, counter: IntArray) {
         require(depth <= 10) { "目录层级过深" }
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(document))
         val projection = arrayOf(
@@ -448,9 +480,10 @@ internal class AndroidStorageHelper(
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
         )
-        activity.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+        files.transfer.checkActive()
+        activity.contentResolver.query(children, projection, null, null, null, files.transfer.signal)?.use { cursor ->
             while (cursor.moveToNext()) {
-                stagingFiles.checkCopyActive()
+                files.transfer.advanced()
                 require(++counter[0] <= 10000) { "目录中文件过多" }
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
                 val name = safeFileName(cursor.getString(1) ?: "file")
@@ -458,9 +491,9 @@ internal class AndroidStorageHelper(
                 val size = if (!cursor.isNull(3)) cursor.getLong(3) else null
                 if (type == DocumentsContract.Document.MIME_TYPE_DIR) {
                     val directory = uniqueFile(target, name).apply { mkdirs() }
-                    copyTree(tree, uri, directory, depth + 1, counter)
+                    copyTree(files, tree, uri, directory, depth + 1, counter)
                 } else if (name.endsWith(".cbz", true) || listOf(".jpg", ".jpeg", ".png", ".webp", ".gif").any { name.endsWith(it, true) }) {
-                    stagingFiles.copyUri(
+                    files.copyUri(
                         uri,
                         uniqueFile(target, name),
                         if (name.endsWith(".cbz", true)) 2 * 1024 * 1024 * 1024L else 32 * 1024 * 1024L,
@@ -497,10 +530,12 @@ internal class AndroidStorageHelper(
         else -> "application/zip"
     }
 
-    private fun publishDownloads(path: File): Int {
+    private fun publishDownloads(path: File, transfer: SafTransfer): Int {
+        transfer.checkActive()
         val files = exportFiles(path)
         require(files.isNotEmpty()) { "没有可导出的 CBZ/备份文件" }
         for (file in files) {
+            transfer.checkActive()
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime(file))
@@ -510,13 +545,14 @@ internal class AndroidStorageHelper(
             val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("创建公共下载文件失败")
             try {
-                activity.contentResolver.openFileDescriptor(uri, "w").use { descriptor ->
+                activity.contentResolver.openFileDescriptor(uri, "w", transfer.signal).use { descriptor ->
                     require(descriptor != null) { "无法写入公共文件" }
-                    FileOutputStream(descriptor.fileDescriptor).use { output ->
-                        file.inputStream().use { it.copyTo(output) }
+                    transfer.useProviderStream(FileOutputStream(descriptor.fileDescriptor)) { output ->
+                        file.inputStream().use { transfer.copy(it, output) }
                         output.fd.sync()
                     }
                 }
+                transfer.checkActive()
                 require(activity.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1) {
                     "发布公共文件失败"
                 }
@@ -528,18 +564,24 @@ internal class AndroidStorageHelper(
         return files.size
     }
 
-    private fun publishToTree(path: File, tree: Uri): Int {
+    private fun publishToTree(path: File, tree: Uri, transfer: SafTransfer): Int {
+        transfer.checkActive()
         val files = exportFiles(path)
         require(files.isNotEmpty()) { "没有可导出的文件" }
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         for (file in files) {
+            transfer.checkActive()
             val staged = DocumentsContract.createDocument(activity.contentResolver, parent, mime(file), ".part-" + UUID.randomUUID())
                 ?: throw IOException("文件提供器无法创建文件")
             try {
-                activity.contentResolver.openOutputStream(staged, "w").use { output ->
-                    require(output != null)
-                    file.inputStream().use { it.copyTo(output) }
+                val descriptor = activity.contentResolver.openAssetFileDescriptor(staged, "w", transfer.signal)
+                    ?: throw IOException("无法写入所选文件夹")
+                descriptor.use {
+                    transfer.useProviderStream(it.createOutputStream()) { output ->
+                        file.inputStream().use { input -> transfer.copy(input, output) }
+                    }
                 }
+                transfer.checkActive()
                 require(DocumentsContract.renameDocument(activity.contentResolver, staged, file.name) != null) {
                     "此位置不支持完整文件提交，请换一个系统文件夹"
                 }

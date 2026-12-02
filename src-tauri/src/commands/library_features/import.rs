@@ -10,7 +10,8 @@ use crate::config::Config;
 use crate::config_updates::{write_guard, ConfigWriteGuard};
 use crate::errors::{CommandError, CommandResult};
 use crate::events::LibraryImportsCommittedEvent;
-use crate::extensions::{AppHandleExt, PathIsCbz};
+use crate::extensions::{AppHandleExt, PathIsCbz, PathIsImg};
+use crate::file_fingerprint::FileFingerprint;
 use crate::library_catalog::{
     catalog_path, CommittedBookLocation, DownloadedLibraryCache, ExternalReaderLocation,
     LibraryCatalog, CATALOG_LOCK,
@@ -21,6 +22,7 @@ use crate::utils;
 use super::{ImportReport, ImportedReaderTarget};
 
 mod source;
+pub(super) use source::copy_archive_with_content_id;
 pub(crate) use source::recover_interrupted_imports;
 
 const MAX_PAGES: usize = 10_000;
@@ -32,7 +34,7 @@ enum ImportOutcome {
         path: PathBuf,
         book_path: PathBuf,
     },
-    RegisterPath(PathBuf),
+    RegisterPath(PathBuf, FileFingerprint),
     Skipped,
 }
 
@@ -367,6 +369,7 @@ fn commit_imports(
                 .map(|target| {
                     let added = target.is_some();
                     if let Some(publication) = target {
+                        staged.record_file_ownership(&mut catalog);
                         published_ids.insert(staged.id());
                         published.push(publication);
                     }
@@ -394,8 +397,8 @@ fn commit_imports(
                     });
                     Ok((catalog.restore(&root.path, *id), Some(*id)))
                 }),
-            Ok(ImportOutcome::RegisterPath(canonical)) => catalog
-                .register(&root.path, canonical)
+            Ok(ImportOutcome::RegisterPath(canonical, fingerprint)) => catalog
+                .register_verified(&root.path, canonical, *fingerprint)
                 .map(|(id, added)| (added, Some(id))),
             Ok(ImportOutcome::Skipped) => Ok((false, None)),
             Err(error) => {
@@ -527,17 +530,17 @@ fn prepare_imports(
     let mut prepared = Vec::new();
     for path in paths {
         let path = Path::new(path);
-        let files = if path.is_dir() {
-            find_cbz_files(path)
+        let contents = if path.is_dir() {
+            find_folder_contents(path)
         } else {
-            Ok(vec![path.to_path_buf()])
+            Ok((vec![path.to_path_buf()], false))
         };
-        match files {
-            Ok(files) if files.is_empty() => {
-                let result = source::stage_image_folder(path, download_dir);
-                prepared.push((path.to_path_buf(), result));
-            }
-            Ok(files) => {
+        match contents {
+            Ok((files, has_image_pages)) => {
+                if files.is_empty() || has_image_pages {
+                    let result = source::stage_image_folder(path, download_dir);
+                    prepared.push((path.to_path_buf(), result));
+                }
                 for file in files {
                     let result = prepare_cbz(
                         &file,
@@ -602,7 +605,8 @@ fn prepare_cbz(
     }
     if !copy_files {
         source::validate_archive_structure(&canonical)?;
-        return Ok(ImportOutcome::RegisterPath(canonical));
+        let fingerprint = FileFingerprint::read(&canonical)?.context("登记的归档已移除")?;
+        return Ok(ImportOutcome::RegisterPath(canonical, fingerprint));
     }
     if root.is_some_and(|root| canonical.starts_with(root)) {
         source::validate_archive_structure(&canonical)?;
@@ -619,21 +623,24 @@ pub(super) fn validate_batch(paths: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn find_cbz_files(source: &Path) -> anyhow::Result<Vec<PathBuf>> {
+fn find_folder_contents(source: &Path) -> anyhow::Result<(Vec<PathBuf>, bool)> {
     let mut files = Vec::new();
+    let mut has_image_pages = false;
     for entry in walkdir::WalkDir::new(source)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
     {
         let entry = entry.context("读取导入文件夹失败")?;
+        has_image_pages |=
+            entry.depth() <= 2 && entry.file_type().is_file() && entry.path().is_img();
         if entry.file_type().is_file() && entry.path().is_cbz() {
             ensure!(files.len() < MAX_PAGES, "单次最多导入 10000 个 CBZ 文件");
             files.push(entry.into_path());
         }
     }
     files.sort_by(|a, b| utils::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
-    Ok(files)
+    Ok((files, has_image_pages))
 }
 
 #[cfg(test)]
@@ -739,6 +746,73 @@ mod tests {
         chapter_reader_data_from_comic(comic, chapter_id)
             .unwrap()
             .total_images
+    }
+
+    #[test]
+    fn legacy_copied_cbz_deletion_checks_original_bytes_and_all_directory_entries() {
+        use crate::archive_finalize::ArchiveFinalizeState;
+        use crate::archive_intents::ArchiveIntentStore;
+        use crate::types::ChapterInfo;
+
+        let test = TestLibrary::new();
+        let source = test.root.join("book.cbz");
+        write_cbz(&source, "page.png");
+        let id = content_id(&source);
+        // 0.3.25 只记录本地负编号与章信息。归档逐字节复制，内部没有 JM 身份。
+        let directory = test.library.join("本地导入").join(format!("local-{}", -id));
+        std::fs::create_dir_all(&directory).unwrap();
+        let archive = directory.join("第1话 book.cbz");
+        std::fs::copy(&source, &archive).unwrap();
+        let metadata = Comic {
+            id,
+            name: "book".into(),
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: id - 1,
+                order: 1,
+                chapter_title: "第1话 book".into(),
+                is_downloaded: None,
+                chapter_download_dir: None,
+            }],
+            ..Comic::default()
+        };
+        metadata.save_comic_metadata(Some(&directory)).unwrap();
+        std::fs::write(&test.records, br#"{"version":1,"imports":[],"removed":[]}"#).unwrap();
+        let comic = test.comic(id);
+        let config = test.config(&test.library);
+        let tasks = RwLock::default();
+        let finalize = ArchiveFinalizeState::default();
+        let removal = finalize
+            .try_lock_comic_for_removal(&tasks, &config, &test.library, id)
+            .unwrap();
+        let intents = ArchiveIntentStore::load(test.root.join("intents.json")).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        let remove = || {
+            super::super::commit_comic_removal(
+                &removal,
+                &test.records,
+                Some(&comic),
+                &cache,
+                &intents,
+            )
+        };
+        let extra = directory.join("other.cbz");
+        std::fs::copy(&source, &extra).unwrap();
+        assert!(remove().is_err());
+        assert!(extra.is_file() && archive.is_file());
+        std::fs::remove_file(extra).unwrap();
+
+        write_cbz(&archive, "replacement.png");
+        let changed = std::fs::read(&archive).unwrap();
+        assert!(remove().is_err());
+        assert_eq!(std::fs::read(&archive).unwrap(), changed);
+        std::fs::copy(&source, &archive).unwrap();
+        remove().unwrap();
+        assert!(!directory.exists());
+        assert!(source.is_file());
+        assert!(LibraryCatalog::load(&test.records)
+            .unwrap()
+            .removed_ids(&test.library)
+            .contains(&id));
     }
 
     #[test]
@@ -1717,6 +1791,125 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn folder_import_keeps_top_level_pages_nested_chapters_and_separate_archives() {
+        let test = TestLibrary::new();
+        let source = test.root.join("book");
+        for name in ["chapter2", "chapter10"] {
+            let chapter = source.join(name);
+            std::fs::create_dir_all(&chapter).unwrap();
+            std::fs::write(chapter.join("1.png"), png()).unwrap();
+        }
+        std::fs::write(source.join("cover.png"), png()).unwrap();
+        // 模拟旧版本保存的仅含封面的同源作品；它的编号曾包含所有章节文件。
+        let mut old_digest = md5::Context::new();
+        for relative in [
+            Path::new("chapter10").join("1.png"),
+            Path::new("chapter2").join("1.png"),
+            PathBuf::from("cover.png"),
+        ] {
+            old_digest.consume(relative.to_string_lossy().as_bytes());
+            old_digest.consume(png());
+        }
+        let hex = format!("{:x}", old_digest.finalize());
+        let old_id = -i64::from_str_radix(&hex[..13], 16).unwrap().max(1);
+        let old_dir = test
+            .library
+            .join("本地导入")
+            .join(format!("local-{}", -old_id));
+        let old_chapter = crate::types::ChapterInfo {
+            chapter_id: old_id - 1,
+            chapter_title: "第1话 book".into(),
+            order: 1,
+            is_downloaded: None,
+            chapter_download_dir: None,
+        };
+        std::fs::create_dir_all(old_dir.join(&old_chapter.chapter_title)).unwrap();
+        std::fs::write(
+            old_dir.join(&old_chapter.chapter_title).join("0001.png"),
+            png(),
+        )
+        .unwrap();
+        let old_book = Comic {
+            id: old_id,
+            name: "book".into(),
+            chapter_infos: vec![old_chapter],
+            ..Comic::default()
+        };
+        std::fs::write(
+            old_dir.join("元数据.json"),
+            serde_json::to_vec(&old_book).unwrap(),
+        )
+        .unwrap();
+        let archive = source.join("other.cbz");
+        write_cbz(&archive, "archive-page.png");
+        let report = test.import(&[&source]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.imported, 2);
+        let book = test.comic(report.comic_ids[0]);
+        assert_ne!(book.id, old_id);
+        assert_eq!(num_pages(test.comic(old_id)), 1);
+        let chapters: Vec<_> = book
+            .chapter_infos
+            .iter()
+            .map(|chapter| chapter.chapter_title.as_str())
+            .collect();
+        assert_eq!(
+            chapters,
+            ["第1话 book", "第2话 chapter2", "第3话 chapter10"]
+        );
+        for chapter in &book.chapter_infos {
+            assert_eq!(
+                chapter_reader_data_from_comic(book.clone(), chapter.chapter_id)
+                    .unwrap()
+                    .total_images,
+                1
+            );
+        }
+        assert_eq!(report.comic_ids[1], content_id(&archive));
+        let again = test.import(&[&source]);
+        assert_eq!((again.imported, again.skipped), (0, 2));
+        assert_eq!(again.comic_ids, report.comic_ids);
+        let path = book
+            .comic_download_dir
+            .as_ref()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let catalog = LibraryCatalog::load(&test.records).unwrap();
+        let verify =
+            || super::super::verify_delete_ownership(&test.library, &book, &catalog, &path, &path);
+        verify().unwrap();
+        std::fs::write(path.join("user-notes.txt"), b"keep me").unwrap();
+        assert!(verify().is_err());
+        std::fs::remove_file(path.join("user-notes.txt")).unwrap();
+        let page = path.join("第2话 chapter2/0001.png");
+        std::fs::write(&page, b"replacement page").unwrap();
+        assert!(verify().is_err());
+        std::fs::write(page, png()).unwrap();
+        let config = test.config(&test.library);
+        let tasks = RwLock::default();
+        let finalize = crate::archive_finalize::ArchiveFinalizeState::default();
+        let removal = finalize
+            .try_lock_comic_for_removal(&tasks, &config, &test.library, book.id)
+            .unwrap();
+        let intents =
+            crate::archive_intents::ArchiveIntentStore::load(test.root.join("intents.json"))
+                .unwrap();
+        super::super::commit_comic_removal(
+            &removal,
+            &test.records,
+            Some(&book),
+            &DownloadedLibraryCache::new(),
+            &intents,
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(old_dir.join("元数据.json").is_file());
+        assert!(source.join("chapter2/1.png").is_file());
+        assert_eq!(num_pages(test.comic(content_id(&archive))), 1);
     }
 
     #[test]

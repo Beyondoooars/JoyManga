@@ -14,6 +14,7 @@ const { GITHUB_REF: ref, GITHUB_SHA: eventSha, GITHUB_RUN_ID: runId } = process.
 const isMain = ref === MAIN
 const isTag = ref?.startsWith(TAG_PREFIX)
 const shaPattern = /^[0-9a-f]{40}$/
+const gitCredential = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']
 
 function git(args, env = process.env) {
   return execFileSync('git', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
@@ -118,9 +119,12 @@ function prepare(source, input) {
       target = versionCommit(source, version)
       if (mainState(source, target, version) === 'skip') return { build: false }
       git(['checkout', '--detach', target])
+    } else {
+      // 候选的版本文件也属于 APK 输入，记录实际构建树，无需创建候选提交。
+      git(['add', '--', ...VERSION_FILES])
     }
   }
-  return { build: true, version, versionCode: androidVersionCode(version), target }
+  return { build: true, version, versionCode: androidVersionCode(version), target, buildTree: git(['write-tree']) }
 }
 
 function githubApi() {
@@ -160,6 +164,22 @@ async function* list(api, endpoint) {
 
 function isPublisher(user) {
   return user?.login === PUBLISHER && user.id === PUBLISHER_ID
+}
+
+async function publisherApi() {
+  const api = githubApi()
+  if (!isPublisher(await api(`${process.env.GITHUB_API_URL}/user`))) throw new Error(`发布令牌必须属于 ${PUBLISHER}`)
+  return api
+}
+
+async function checkPublisher() {
+  await publisherApi()
+  const main = git(['ls-remote', '--exit-code', 'origin', MAIN]).split('\t')[0]
+  if (!shaPattern.test(main)) throw new Error('无法确定远端 main 提交')
+  git(['fetch', '--no-tags', 'origin', main])
+  // 校验与正式发布相同的认证通道，远端引用不写入。
+  git([...gitCredential, 'push', '--dry-run', '--no-verify', '--no-follow-tags', 'origin', main + ':' + MAIN])
+  console.log('已验证 Beyondoooars 发布身份和 Git 推送通道')
 }
 
 function receipt(target, digest) {
@@ -208,9 +228,8 @@ async function publish(source, target, version, apkPath, notesPath) {
   if (state === 'skip') return
   if (isTag) requireTag(version, target)
 
-  const api = githubApi()
+  const api = await publisherApi()
   const tag = `v${version}`
-  if (!isPublisher(await api(`${process.env.GITHUB_API_URL}/user`))) throw new Error(`发布令牌必须属于 ${PUBLISHER}`)
   const apk = readFileSync(apkPath)
   const name = basename(apkPath)
   const digest = `sha256:${createHash('sha256').update(apk).digest('hex')}`
@@ -257,7 +276,7 @@ async function publish(source, target, version, apkPath, notesPath) {
     }
     // target 直接继承 source。两个 lease 固定 main 的起点，并预留尚不存在的版本 tag。
     const tagRef = `${TAG_PREFIX}${tag}`
-    git(['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--atomic', '--no-follow-tags', `--force-with-lease=${MAIN}:${source}`,
+    git([...gitCredential, 'push', '--atomic', '--no-follow-tags', `--force-with-lease=${MAIN}:${source}`,
       `--force-with-lease=${tagRef}:`, 'origin', `${target}:${MAIN}`, `${target}:${tagRef}`])
   }
   requireTag(version, target)
@@ -300,8 +319,10 @@ const source = git(['rev-parse', `${eventSha}^{commit}`])
 if (command === 'prepare') {
   const plan = prepare(source, args[0])
   appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8')
+} else if (command === 'check-publisher') {
+  await checkPublisher()
 } else if (command === 'publish') {
   await publish(source, ...args)
 } else {
-  throw new Error('用法: android-release.mjs prepare [bump] / publish <sha> <version> <apk> <notes>')
+  throw new Error('用法: android-release.mjs prepare [bump] / check-publisher / publish <sha> <version> <apk> <notes>')
 }

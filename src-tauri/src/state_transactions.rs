@@ -1,7 +1,10 @@
 use crate::atomic_fs;
 use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use crate::file_fingerprint::FileFingerprint;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StateJournal {
@@ -49,8 +52,18 @@ impl StateJournal {
 
 #[derive(Serialize, Deserialize)]
 struct RemovalJournal {
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     previous_catalog: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_undo: Option<crate::library_catalog::RemovalCatalogUndo>,
+    #[serde(default)]
+    catalog_restored: bool,
     moves: Vec<(PathBuf, PathBuf)>,
+    /// 新事务只移动叶文件；旧日志可能隔离过整棵目录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    empty_dirs: Option<Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fingerprints: BTreeMap<PathBuf, FileFingerprint>,
     /// 隔离改名失败、已被直接删除的路径。回滚/恢复时不能把它们的书库记录写回去；
     /// `serde(default)` 兼容旧版本没有该字段的事务日志。
     #[serde(default)]
@@ -62,51 +75,136 @@ fn save_removal(path: &Path, journal: &RemovalJournal) -> anyhow::Result<()> {
     atomic_fs::write(path, serde_json::to_vec(journal)?)
 }
 
-fn restore_moves(moves: &[(PathBuf, PathBuf)]) -> anyhow::Result<()> {
-    for (original, staged) in moves.iter().rev() {
-        ensure!(
-            original.parent() == staged.parent(),
-            "隔离文件的父目录不匹配"
-        );
-        let name = staged
-            .file_name()
-            .context("隔离文件没有文件名")?
-            .to_string_lossy();
-        let suffix = name.rsplit(".trash-").next().context("隔离文件名无效")?;
-        ensure!(
-            name.starts_with('.') && uuid::Uuid::parse_str(suffix).is_ok(),
-            "隔离文件名无效"
-        );
-        if staged.exists() {
+fn validate_move(original: &Path, staged: &Path) -> anyhow::Result<()> {
+    ensure!(original.parent() == staged.parent(), "隔离文件父目录不匹配");
+    let name = staged
+        .file_name()
+        .context("隔离文件没有文件名")?
+        .to_string_lossy();
+    let (prefix, suffix) = name.rsplit_once(".trash-").context("隔离文件名无效")?;
+    ensure!(
+        prefix.starts_with('.') && uuid::Uuid::parse_str(suffix).is_ok(),
+        "隔离文件名无效"
+    );
+    Ok(())
+}
+
+fn optional_metadata(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn restore_moves(journal: &RemovalJournal) -> anyhow::Result<()> {
+    for (original, staged) in journal.moves.iter().rev() {
+        validate_move(original, staged)?;
+        let Some(meta) = optional_metadata(staged)? else {
+            if journal.empty_dirs.is_some() {
+                ensure!(
+                    optional_metadata(original)?.is_some(),
+                    "原文件与隔离件均无法定位，保留恢复日志"
+                );
+            }
+            continue;
+        };
+        if let Some(current) = optional_metadata(original)? {
+            // 老 FUSE 的独占复制可能在读回成功后、删除隔离件前中断。
+            // 原名内容确实完整相同时只回收副本，绝不覆盖原名。
             ensure!(
-                !original.exists(),
+                journal.empty_dirs.is_some()
+                    && meta.is_file()
+                    && current.is_file()
+                    && original.canonicalize()? == *original
+                    && staged.canonicalize()? == *staged,
+                "原路径已出现其他内容，保留双方等待确认"
+            );
+            let original_hash = FileFingerprint::read(original)?.context("原文件已变化")?;
+            ensure!(
+                FileFingerprint::read(staged)? == Some(original_hash),
                 "原路径已出现其他文件，保留隔离文件等待确认"
             );
-            std::fs::rename(staged, original).context("恢复隔离文件失败")?;
+            std::fs::remove_file(staged)?;
+            continue;
+        }
+        if journal.empty_dirs.is_none() {
+            std::fs::rename(staged, original).context("恢复旧隔离文件失败")?;
+        } else {
+            ensure!(
+                meta.is_file() && staged.canonicalize()? == *staged,
+                "隔离文件路径已改变"
+            );
+            match atomic_fs::move_file_no_replace(staged, original) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                    // 旧 FUSE 不支持独占改名：只向独占新建的原路径复制，保留隔离件直到读回成功。
+                    let mut out = std::fs::File::create_new(original)?;
+                    let copied = FileFingerprint::stream(std::fs::File::open(staged)?, &mut out)?;
+                    out.sync_all()?;
+                    drop(out);
+                    ensure!(
+                        FileFingerprint::read(original)? == Some(copied),
+                        "恢复文件读回不一致"
+                    );
+                    std::fs::remove_file(staged)?;
+                }
+                Err(error) => return Err(error).context("恢复隔离文件失败"),
+            }
         }
     }
     Ok(())
 }
 
-fn cleanup_moves(moves: &[(PathBuf, PathBuf)]) -> anyhow::Result<()> {
-    for (original, staged) in moves {
-        ensure!(
-            original.parent() == staged.parent(),
-            "隔离文件父目录不匹配，拒绝清理"
-        );
-        let name = staged
-            .file_name()
-            .context("隔离文件没有文件名")?
-            .to_string_lossy();
-        let id = name.rsplit(".trash-").next().context("隔离文件名无效")?;
-        ensure!(
-            name.starts_with('.') && uuid::Uuid::parse_str(id).is_ok(),
-            "隔离文件名无效，拒绝清理"
-        );
-        if staged.is_dir() {
-            std::fs::remove_dir_all(staged)?;
-        } else if staged.exists() {
+fn cleanup_moves(journal: &RemovalJournal) -> anyhow::Result<()> {
+    for (original, staged) in &journal.moves {
+        validate_move(original, staged)?;
+        let Some(meta) = optional_metadata(staged)? else {
+            continue;
+        };
+        if journal.empty_dirs.is_some() {
+            let expected = journal
+                .fingerprints
+                .get(original)
+                .context("缺少已隔离文件的指纹")?;
+            ensure!(
+                meta.is_file()
+                    && staged.canonicalize()? == *staged
+                    && FileFingerprint::read(staged)? == Some(*expected),
+                "隔离文件已变化，已保留"
+            );
             std::fs::remove_file(staged)?;
+        } else if meta.is_dir() {
+            // 仅旧版本日志的 moves 可指向整目录。
+            std::fs::remove_dir_all(staged)?;
+        } else {
+            std::fs::remove_file(staged)?;
+        }
+    }
+    if let Some(dirs) = &journal.empty_dirs {
+        for dir in dirs {
+            ensure!(
+                journal
+                    .moves
+                    .iter()
+                    .any(|(file, _)| file != dir && file.starts_with(dir)),
+                "目录并非隔离文件的父目录"
+            );
+            let Some(meta) = optional_metadata(dir)? else {
+                continue;
+            };
+            // 目录或其父路径在提交后被替换：保留新内容。
+            if !meta.is_dir() || dir.canonicalize()? != *dir {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir(dir) {
+                if !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                ) {
+                    return Err(error.into());
+                }
+            }
         }
     }
     Ok(())
@@ -115,14 +213,21 @@ fn cleanup_moves(moves: &[(PathBuf, PathBuf)]) -> anyhow::Result<()> {
 pub(crate) fn remove_with_catalog(
     records_path: &Path,
     paths: Vec<PathBuf>,
+    mut empty_dirs: Vec<PathBuf>,
     previous: &crate::library_catalog::LibraryCatalog,
     next: &crate::library_catalog::LibraryCatalog,
+    verify: impl Fn(&Path, &Path) -> anyhow::Result<FileFingerprint>,
 ) -> anyhow::Result<()> {
     let journal_path =
         records_path.with_file_name(format!(".library-delete-{}.json", uuid::Uuid::new_v4()));
+    empty_dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
     let mut journal = RemovalJournal {
-        previous_catalog: serde_json::to_value(previous)?,
+        previous_catalog: serde_json::Value::Null,
+        catalog_undo: Some(previous.removal_undo(next)),
+        catalog_restored: false,
         moves: Vec::new(),
+        empty_dirs: Some(empty_dirs),
+        fingerprints: BTreeMap::new(),
         direct_deletes: Vec::new(),
         committed: false,
     };
@@ -140,39 +245,43 @@ pub(crate) fn remove_with_catalog(
     }
     save_removal(&journal_path, &journal)?;
     let result = (|| -> anyhow::Result<()> {
-        for index in 0..journal.moves.len() {
-            let original = journal.moves[index].0.clone();
-            let staged = journal.moves[index].1.clone();
-            if !original.exists() {
-                continue;
-            }
-            // 阅读器缓存着这个 CBZ 的读句柄时，公共存储（FUSE）会拒绝改名；
-            // 拿替换锁后释放，避免释放与改名之间被重新打开
-            let rename_result = {
-                let _guard = crate::atomic_fs::commit_guard(&original);
-                crate::commands::reader_commands::release_handle_for(&original);
-                std::fs::rename(&original, &staged)
-            };
-            if let Err(rename_error) = rename_result {
-                // Android 公共存储/FUSE 会拒绝改名正被媒体扫描或其它进程打开的文件。
-                // 删除本身不需要改名，改名失败时直接删除，避免整本漫画因此删不掉。
-                tracing::warn!(
-                    path = %original.display(),
-                    error = %rename_error,
-                    "隔离删除目标失败，改为直接删除"
+        for (original, staged) in &journal.moves {
+            ensure!(
+                original.symlink_metadata()?.is_file() && original.canonicalize()? == *original,
+                "待删除文件已改变"
+            );
+            ensure!(
+                optional_metadata(staged)?.is_none(),
+                "隔离位置已存在其他文件"
+            );
+            let _guard = crate::atomic_fs::commit_guard(original);
+            crate::commands::reader_commands::release_handle_for(original);
+            std::fs::rename(original, staged).with_context(|| {
+                format!(
+                    "无法隔离删除目标 {}，请关闭占用文件的应用后重试",
+                    original.display()
+                )
+            })?;
+            // 核验实际隔离的内容，避免同路径文件在扫描后被其他应用替换。
+            let fingerprint = verify(original, staged)?;
+            journal.fingerprints.insert(original.clone(), fingerprint);
+        }
+        // 隔离期间外部应用可能写入新文件。提交前复查，此后也只清理空目录。
+        let allowed: std::collections::HashSet<&Path> = journal
+            .moves
+            .iter()
+            .map(|(_, staged)| staged.as_path())
+            .chain(journal.empty_dirs.iter().flatten().map(PathBuf::as_path))
+            .collect();
+        for dir in journal.empty_dirs.iter().flatten() {
+            ensure!(dir.canonicalize()? == *dir, "待清理目录路径已改变");
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                ensure!(
+                    allowed.contains(path.as_path()),
+                    "目录在隔离期间出现了其他内容：{}",
+                    path.display()
                 );
-                // 先持久化“该路径会被直接删除”，再执行删除：即使删除后进程崩溃，
-                // 恢复事务也不会把已不存在的文件记录写回书库。
-                journal.direct_deletes.push(original.clone());
-                save_removal(&journal_path, &journal)?;
-                let _guard = crate::atomic_fs::commit_guard(&original);
-                crate::commands::reader_commands::release_handle_for(&original);
-                if original.is_dir() {
-                    std::fs::remove_dir_all(&original)
-                } else {
-                    std::fs::remove_file(&original)
-                }
-                .with_context(|| format!("删除目标失败：{}", original.display()))?;
             }
         }
         next.save(records_path)?;
@@ -181,22 +290,14 @@ pub(crate) fn remove_with_catalog(
         Ok(())
     })();
     if let Err(error) = result {
-        let rollback = (|| -> anyhow::Result<()> {
-            // 直接删除的文件已经无法恢复；回滚书库记录时要同步去掉这些条目，
-            // 否则书库会指向不存在的文件。
-            let mut restored = previous.clone();
-            restored.forget_missing_paths(&journal.direct_deletes);
-            restored.save(records_path)?;
-            restore_moves(&journal.moves)?;
-            std::fs::remove_file(&journal_path)?;
-            Ok(())
-        })();
+        journal.committed = false;
+        let rollback = rollback_removal(records_path, &journal_path, &mut journal);
         if let Err(rollback_error) = rollback {
             return Err(error.context(format!("回退尚未完成，已保留恢复记录：{rollback_error:#}")));
         }
         return Err(error);
     }
-    if let Err(error) = cleanup_moves(&journal.moves).and_then(|_| {
+    if let Err(error) = cleanup_moves(&journal).and_then(|_| {
         std::fs::remove_file(&journal_path)?;
         Ok(())
     }) {
@@ -315,24 +416,41 @@ fn recover_removal(records_path: &Path, entry: &std::fs::DirEntry) -> anyhow::Re
     if uuid::Uuid::parse_str(id).is_err() || !entry.file_type()?.is_file() {
         return Ok(());
     }
-    let journal: RemovalJournal = match serde_json::from_slice(&std::fs::read(entry.path())?) {
+    let mut journal: RemovalJournal = match serde_json::from_slice(&std::fs::read(entry.path())?) {
         Ok(journal) => journal,
         Err(error) => {
             quarantine(&entry.path());
             return Err(error).context("书库删除日志损坏，已隔离");
         }
     };
-    if journal.committed {
-        cleanup_moves(&journal.moves)?;
-    } else {
-        let mut previous: crate::library_catalog::LibraryCatalog =
-            serde_json::from_value(journal.previous_catalog)?;
-        // 直接删除的文件无法随回滚恢复，书库记录也不能再保留它们。
-        previous.forget_missing_paths(&journal.direct_deletes);
-        previous.save(records_path)?;
-        restore_moves(&journal.moves)?;
+    if !journal.committed {
+        return rollback_removal(records_path, &entry.path(), &mut journal);
     }
+    cleanup_moves(&journal)?;
     std::fs::remove_file(entry.path())?;
+    Ok(())
+}
+
+fn rollback_removal(
+    records_path: &Path,
+    journal_path: &Path,
+    journal: &mut RemovalJournal,
+) -> anyhow::Result<()> {
+    if !journal.catalog_restored {
+        if let Some(undo) = &journal.catalog_undo {
+            crate::library_catalog::LibraryCatalog::undo_removal_at(records_path, undo)?;
+        } else {
+            // 旧日志只有完整快照，并可能记录无法恢复的直接删除。
+            let mut previous: crate::library_catalog::LibraryCatalog =
+                serde_json::from_value(journal.previous_catalog.clone())?;
+            previous.forget_missing_paths(&journal.direct_deletes);
+            previous.save(records_path)?;
+        }
+        journal.catalog_restored = true;
+        save_removal(journal_path, journal)?;
+    }
+    restore_moves(journal)?;
+    std::fs::remove_file(journal_path)?;
     Ok(())
 }
 
@@ -514,7 +632,11 @@ mod tests {
         previous.save(&records).unwrap();
         let journal = RemovalJournal {
             previous_catalog: serde_json::to_value(&previous).unwrap(),
+            catalog_undo: None,
+            catalog_restored: false,
             moves: vec![(original.clone(), staged.clone())],
+            empty_dirs: None,
+            fingerprints: BTreeMap::new(),
             direct_deletes: Vec::new(),
             committed: false,
         };
@@ -527,6 +649,115 @@ mod tests {
         recover(&root.join("config.json"));
         assert_eq!(std::fs::read(original).unwrap(), b"original");
         assert!(!staged.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_leaf_removal_recovers_partial_moves_without_overwriting_replacements() {
+        let root = std::env::temp_dir().join(format!("jm-leaf-rollback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("book/chapter")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let chapter = root.join("book/chapter");
+        let page = chapter.join("0001.png");
+        let metadata = root.join("book/元数据.json");
+        let staged = chapter.join(format!(".0001.png.trash-{}", uuid::Uuid::new_v4()));
+        let other_stage = root
+            .join("book")
+            .join(format!(".meta.trash-{}", uuid::Uuid::new_v4()));
+        let catalog = crate::library_catalog::LibraryCatalog::default();
+        let records = root.join(".library.json");
+        let mut next = catalog.clone();
+        next.remove(&root, 123);
+        let mut persisted = next.clone();
+        persisted.remove(&root, 456);
+        persisted.save(&records).unwrap();
+        let journal = RemovalJournal {
+            previous_catalog: serde_json::Value::Null,
+            catalog_undo: Some(catalog.removal_undo(&next)),
+            catalog_restored: false,
+            moves: vec![
+                (metadata.clone(), other_stage),
+                (page.clone(), staged.clone()),
+            ],
+            empty_dirs: Some(vec![chapter, root.join("book")]),
+            fingerprints: BTreeMap::new(),
+            direct_deletes: Vec::new(),
+            committed: false,
+        };
+        let path = root.join(format!(".library-delete-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&metadata, b"metadata").unwrap();
+        std::fs::write(&page, b"page").unwrap();
+        save_removal(&path, &journal).unwrap();
+        std::fs::rename(&page, &staged).unwrap();
+        let config = root.join("config.json");
+        // 元数据未移动；隔离后原名出现了部分写入或另一文件，保留双方以及日志。
+        std::fs::write(&page, b"pag").unwrap();
+        recover(&config);
+        assert_eq!(std::fs::read(&page).unwrap(), b"pag");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"page");
+        assert!(path.is_file());
+        let mut current = crate::library_catalog::LibraryCatalog::load(&records).unwrap();
+        assert!(current.removed_ids(&root).contains(&456));
+        assert!(!current.removed_ids(&root).contains(&123));
+        // 两次重启间的用户操作不能被仍在等待恢复文件的旧事务撤销。
+        current.remove(&root, 789);
+        current.remove(&root, 123);
+        current.save(&records).unwrap();
+        recover(&config);
+        let current = crate::library_catalog::LibraryCatalog::load(&records).unwrap();
+        assert!(current.removed_ids(&root).contains(&789));
+        assert!(current.removed_ids(&root).contains(&123));
+        std::fs::remove_file(&page).unwrap();
+        recover(&config);
+        assert!(!path.exists() && !staged.exists());
+        assert_eq!(std::fs::read(&page).unwrap(), b"page");
+        assert_eq!(std::fs::read(&metadata).unwrap(), b"metadata");
+        // 兼容独占复制完成、隔离副本尚未回收的中断。
+        save_removal(&path, &journal).unwrap();
+        std::fs::copy(&page, &staged).unwrap();
+        recover(&config);
+        recover(&config);
+        assert!(!path.exists() && !staged.exists());
+        assert_eq!(std::fs::read(&page).unwrap(), b"page");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn committed_leaf_cleanup_keeps_late_files_and_replaced_quarantine() {
+        let root = std::env::temp_dir().join(format!("jm-leaf-commit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("book/chapter")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let book = root.join("book");
+        let chapter = book.join("chapter");
+        let original = chapter.join("0001.png");
+        let staged = chapter.join(format!(".0001.png.trash-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&staged, b"page").unwrap();
+        let journal = RemovalJournal {
+            previous_catalog: serde_json::Value::Null,
+            catalog_undo: None,
+            catalog_restored: false,
+            fingerprints: BTreeMap::from([(
+                original.clone(),
+                FileFingerprint::read(&staged).unwrap().unwrap(),
+            )]),
+            moves: vec![(original, staged.clone())],
+            empty_dirs: Some(vec![chapter.clone(), book.clone()]),
+            direct_deletes: Vec::new(),
+            committed: true,
+        };
+        let path = root.join(format!(".library-delete-{}.json", uuid::Uuid::new_v4()));
+        save_removal(&path, &journal).unwrap();
+        let user_file = book.join("notes.txt");
+        std::fs::write(&user_file, b"keep").unwrap();
+        std::fs::write(&staged, b"other").unwrap();
+        recover(&root.join("config.json"));
+        assert!(path.is_file());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"other");
+        std::fs::write(&staged, b"page").unwrap();
+        recover(&root.join("config.json"));
+        recover(&root.join("config.json"));
+        assert!(!path.exists() && !chapter.exists());
+        assert_eq!(std::fs::read(user_file).unwrap(), b"keep");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -549,10 +780,14 @@ mod tests {
         std::fs::remove_file(&deleted).unwrap();
         let journal = RemovalJournal {
             previous_catalog: serde_json::to_value(&catalog).unwrap(),
+            catalog_undo: None,
+            catalog_restored: false,
             moves: vec![(
                 deleted.clone(),
                 deleted.with_file_name(format!(".deleted.cbz.trash-{}", uuid::Uuid::new_v4())),
             )],
+            empty_dirs: None,
+            fingerprints: BTreeMap::new(),
             direct_deletes: vec![deleted.clone()],
             committed: false,
         };

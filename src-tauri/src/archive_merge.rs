@@ -247,8 +247,7 @@ fn write_archive(
     let pad_width = if total_chapters > 99 { 3 } else { 2 };
     // 合并包的总页数（各话页数之和），写入 ComicInfo 的 PageCount
     let mut total_pages: i64 = 0;
-    // 再合并时多个话指向同一个整本源归档：仅打开一次并复用条目名、身份与 pages.json，
-    // 务必在 commit_file_checked 前显式 drop，防止 Android FUSE 原位替换触发 ETXTBSY。
+    // 只有整本来源可能被多话复用。单话包读完即关闭，整本来源也只缓存最近一个。
     struct CachedSourceArchive {
         archive: zip::ZipArchive<std::fs::File>,
         all_img_names: Vec<String>,
@@ -258,8 +257,7 @@ fn write_archive(
     }
     let mut merged_page_sizes: std::collections::BTreeMap<String, crate::types::PageSize> =
         std::collections::BTreeMap::new();
-    let mut source_archive_cache: std::collections::HashMap<PathBuf, CachedSourceArchive> =
-        std::collections::HashMap::new();
+    let mut merged_source: Option<(PathBuf, CachedSourceArchive)> = None;
 
     for (chapter_idx, chapter_info) in downloaded_chapter_infos.iter().enumerate() {
         let chapter_download_dir = chapter_info.chapter_download_dir.as_ref().context(format!(
@@ -274,34 +272,56 @@ fn write_archive(
             width = pad_width
         );
 
-        if chapter_download_dir.is_file() {
-            let cached = match source_archive_cache.entry(chapter_download_dir.to_path_buf()) {
-                std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-                std::collections::hash_map::Entry::Vacant(vacant) => {
-                    let file = std::fs::File::open(chapter_download_dir).context(format!(
-                        "打开章节CBZ`{}`失败",
-                        chapter_download_dir.display()
-                    ))?;
-                    let mut archive = zip::ZipArchive::new(file).context(format!(
-                        "解析章节CBZ`{}`失败",
-                        chapter_download_dir.display()
-                    ))?;
-                    let all_img_names = crate::comic_scanner::image_entry_names(&mut archive);
-                    let identity =
-                        crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?;
-                    let archived_orders =
-                        crate::comic_scanner::read_merged_chapter_orders_from_archive(
-                            &mut archive,
-                            comic.id,
-                        );
-                    let pages = crate::page_size::read_pages_entry(&mut archive);
-                    vacant.insert(CachedSourceArchive {
-                        archive,
-                        all_img_names,
-                        identity,
-                        archived_orders,
-                        pages,
-                    })
+        let source_type = std::fs::metadata(chapter_download_dir)
+            .with_context(|| format!("无法读取章节来源 {}", chapter_download_dir.display()))?;
+        if source_type.is_file() {
+            let mut standalone;
+            let cached = if let Some((_, cached)) = merged_source
+                .as_mut()
+                .filter(|(path, _)| path == chapter_download_dir)
+            {
+                cached
+            } else {
+                let file = std::fs::File::open(chapter_download_dir).context(format!(
+                    "打开章节CBZ`{}`失败",
+                    chapter_download_dir.display()
+                ))?;
+                let mut archive = zip::ZipArchive::new(file).context(format!(
+                    "解析章节CBZ`{}`失败",
+                    chapter_download_dir.display()
+                ))?;
+                let mut all_img_names = Vec::new();
+                for name in archive.file_names() {
+                    let name = name?;
+                    if crate::comic_scanner::is_page_image(&name) {
+                        all_img_names.push(name.into_owned());
+                    }
+                }
+                let identity =
+                    crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?;
+                let archived_orders = crate::comic_scanner::read_merged_chapter_orders_from_archive(
+                    &mut archive,
+                    comic.id,
+                );
+                let pages = crate::page_size::read_pages_entry(&mut archive);
+                let opened = CachedSourceArchive {
+                    archive,
+                    all_img_names,
+                    identity,
+                    archived_orders,
+                    pages,
+                };
+                if let Some(identity) = identity {
+                    ensure!(
+                        identity == (comic.id, chapter_info.chapter_id),
+                        "章节来源身份已改变"
+                    );
+                    standalone = opened;
+                    &mut standalone
+                } else {
+                    &mut merged_source
+                        .insert((chapter_download_dir.clone(), opened))
+                        .1
                 }
             };
 
@@ -325,6 +345,11 @@ fn write_archive(
                         )
                     })?
             };
+            ensure!(
+                !img_names.is_empty(),
+                "章节 {} 没有可归档的页面",
+                chapter_info.chapter_title
+            );
             img_names.sort_by(|a, b| utils::natural_cmp(a, b));
             total_pages += i64::try_from(img_names.len()).unwrap_or(0);
 
@@ -358,8 +383,13 @@ fn write_archive(
                 std::io::copy(&mut entry, &mut zip_writer)
                     .context(format!("将图片写入合并CBZ条目`{target_entry_name}`失败"))?;
             }
-        } else if chapter_download_dir.is_dir() {
+        } else if source_type.is_dir() {
             let image_paths = crate::comic_scanner::collect_page_images(chapter_download_dir)?;
+            ensure!(
+                !image_paths.is_empty(),
+                "章节 {} 没有可归档的页面",
+                chapter_info.chapter_title
+            );
             total_pages += i64::try_from(image_paths.len()).unwrap_or(0);
 
             for (page_idx, img_path) in image_paths.into_iter().enumerate() {
@@ -387,12 +417,17 @@ fn write_archive(
                 std::io::copy(&mut file, &mut zip_writer)
                     .context(format!("将图片写入合并CBZ条目`{target_entry_name}`失败"))?;
             }
+        } else {
+            return Err(anyhow!(
+                "不支持的章节来源 {}",
+                chapter_download_dir.display()
+            ));
         }
 
         on_progress(u32::try_from(chapter_idx + 1).unwrap_or(u32::MAX));
     }
     // 必须先释放所有源归档读句柄，否则原位重写时 FUSE 触发 ETXTBSY。
-    drop(source_archive_cache);
+    drop(merged_source);
 
     crate::page_size::write_pages_entry(&mut zip_writer, merged_page_sizes)
         .context("在合并CBZ写入`pages.json`失败")?;
@@ -805,6 +840,7 @@ mod tests {
         };
         let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
         assert_eq!(metadata["chapterInfos"].as_array().unwrap().len(), 3);
+        drop(archive);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -839,6 +875,25 @@ mod tests {
         let merged = root.join("单话本.cbz");
         write_merged_cbz_archive(&comic, &[&ch1], &merged, |_| {}).unwrap();
 
+        let before = std::fs::read(&merged).unwrap();
+        let mut empty = ZipWriter::new(std::fs::File::create(&source).unwrap());
+        empty
+            .start_file("chapter.json", SimpleFileOptions::default())
+            .unwrap();
+        empty
+            .write_all(br#"{"comicId":10,"chapterId":101}"#)
+            .unwrap();
+        drop(empty.finish().unwrap());
+        assert!(write_merged_cbz_archive(&comic, &[&ch1], &merged, |_| {}).is_err());
+        let empty_dir = root.join("empty");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let empty_chapter = ChapterInfo {
+            chapter_download_dir: Some(empty_dir),
+            ..ch1.clone()
+        };
+        assert!(write_merged_cbz_archive(&comic, &[&empty_chapter], &merged, |_| {}).is_err());
+        assert_eq!(std::fs::read(&merged).unwrap(), before);
+
         // 书库扫描后该话指向整本归档，原位再整理一次必须成功
         let in_book = ChapterInfo {
             chapter_download_dir: Some(merged.clone()),
@@ -847,6 +902,7 @@ mod tests {
         write_merged_cbz_archive(&comic, &[&in_book], &merged, |_| {}).unwrap();
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&merged).unwrap()).unwrap();
         assert!(archive.by_name("0001.png").is_ok());
+        drop(archive);
 
         // 其他漫画的同名归档仍不能被覆盖
         let foreign = root.join("foreign.cbz");
@@ -860,6 +916,75 @@ mod tests {
             ..ch1.clone()
         };
         assert!(write_merged_cbz_archive(&comic, &[&foreign_chapter], &foreign, |_| {}).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn standalone_chapter_handles_are_released_as_each_chapter_finishes() {
+        let root = std::env::temp_dir().join(format!("jm-fd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let mut comic = Comic {
+            id: 20,
+            name: "长篇".into(),
+            ..Comic::default()
+        };
+        for order in 1..=16 {
+            let path = root.join(format!("{order}.cbz"));
+            let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("chapter.json", SimpleFileOptions::default())
+                .unwrap();
+            serde_json::to_writer(
+                &mut zip,
+                &serde_json::json!({"comicId":20,"chapterId":order}),
+            )
+            .unwrap();
+            zip.start_file("1.jpg", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page").unwrap();
+            zip.finish().unwrap();
+            comic.chapter_infos.push(ChapterInfo {
+                chapter_id: order,
+                order,
+                chapter_title: order.to_string(),
+                chapter_download_dir: Some(path),
+                is_downloaded: Some(true),
+            });
+        }
+        let target = root.join("book.cbz");
+        let chapters: Vec<_> = comic.chapter_infos.iter().collect();
+        write_merged_cbz_archive(&comic, &chapters, &target, |done| {
+            let path = chapters[done as usize - 1]
+                .chapter_download_dir
+                .as_ref()
+                .unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap();
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let canonical = path.canonicalize().unwrap();
+                assert!(!std::fs::read_dir("/proc/self/fd")
+                    .unwrap()
+                    .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+                    .any(|opened| opened == canonical));
+            }
+            assert!(path.is_file());
+        })
+        .unwrap();
+        assert_eq!(
+            crate::comic_scanner::read_merged_archive_identity(&target)
+                .unwrap()
+                .unwrap()
+                .1
+                .len(),
+            16
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -911,6 +1036,7 @@ mod tests {
         // 归档原样保留，第二话页面还在
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&merged).unwrap()).unwrap();
         assert!(archive.by_name("[02] 二/0001.png").is_ok());
+        drop(archive);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1052,6 +1178,7 @@ mod tests {
         assert_eq!(read_entry(&mut archive, "[01] 零/0001.png"), b"new-ch0-p1");
         assert_eq!(read_entry(&mut archive, "[02] 一/0001.png"), b"old-ch1-p1");
         assert_eq!(read_entry(&mut archive, "[03] 二/0001.png"), b"old-ch2-p1");
+        drop(archive);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

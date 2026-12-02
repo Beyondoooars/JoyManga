@@ -1082,15 +1082,18 @@ fn read_embedded_comic_metadata<R: Read + Seek, T>(
 }
 
 pub fn read_comic_id_from_cbz(path: &Path) -> anyhow::Result<i64> {
+    Ok(read_embedded_comic_id_from_cbz(path)?.unwrap_or_else(|| external_cbz_id(path)))
+}
+
+pub(crate) fn read_embedded_comic_id_from_cbz(path: &Path) -> anyhow::Result<Option<i64>> {
     let file = std::fs::File::open(path)?;
     let mut archive = zip::ZipArchive::new(file)?;
-    let id = read_embedded_comic_metadata(&mut archive, |bytes| {
+    read_embedded_comic_metadata(&mut archive, |bytes| {
         serde_json::from_slice::<serde_json::Value>(bytes)
             .ok()?
             .get("id")?
             .as_i64()
-    })?;
-    Ok(id.unwrap_or_else(|| external_cbz_id(path)))
+    })
 }
 
 /// 外部 CBZ（无本应用元数据）的漫画/章节标识。
@@ -1179,8 +1182,7 @@ pub fn cbz_filename(
 /// 收集章节目录中的有效页面：按自然序排序，并按文件主名去重
 /// （同一页可能残留不同扩展名的旧文件）。
 ///
-/// 同一页有多个扩展名时保留**最近写入**的那个：断点续传的 `find_existing_page`
-/// 也按同样规则挑选可解码的文件，两边保持一致，避免阅读/导出拿到旧的坏页。
+/// 散图书库的同号文件按修改时间取最新。下载任务另行验证页面并保留其确切路径。
 pub fn collect_page_images(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let name_of = |path: &Path| -> String {
         path.file_name()

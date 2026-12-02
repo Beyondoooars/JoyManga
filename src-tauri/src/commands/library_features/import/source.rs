@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 
 use crate::comic_scanner::{collect_page_images, inspect_cbz_chapters, is_page_image};
-use crate::extensions::{PathIsCbz, PathIsImg};
+use crate::extensions::PathIsImg;
 use crate::image_data::MAX_PAGE_BYTES;
 use crate::types::{ChapterInfo, Comic, ComicInfo};
 use crate::utils;
@@ -77,6 +77,20 @@ impl StagedImport {
             .map(|name| self.book_path().join(name))
     }
 
+    pub(super) fn record_file_ownership(
+        &self,
+        catalog: &mut crate::library_catalog::LibraryCatalog,
+    ) {
+        let files = self
+            .files
+            .iter()
+            .cloned()
+            .chain([PathBuf::from("元数据.json")])
+            .zip(self.fingerprints.iter().copied())
+            .collect();
+        catalog.record_copied_files(self.book_path(), files);
+    }
+
     /// 调用方持有配置提交锁和 catalog 锁，且已在锁外完成文件拷贝和校验。
     pub(super) fn publish(
         &self,
@@ -146,14 +160,14 @@ fn fingerprint_to_id(fingerprint: md5::Context) -> anyhow::Result<i64> {
     Ok(-i64::from_str_radix(&key[..13], 16)?.max(1))
 }
 
-fn copy_file_with_md5(source: &Path, dest: &Path) -> anyhow::Result<i64> {
+/// v0.3 复制导入使用原始 CBZ 全文件内容计算本地作品编号。
+pub(in crate::commands::library_features) fn copy_archive_with_content_id(
+    source: &Path,
+    mut dst: impl Write,
+) -> anyhow::Result<i64> {
     let metadata = std::fs::metadata(source)?;
     ensure!(metadata.len() <= MAX_CBZ_IMPORT_BYTES, "归档文件超过 2 GB");
     let mut src = std::fs::File::open(source)?;
-    let mut dst = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)?;
     let mut fingerprint = md5::Context::new();
     let mut buffer = [0_u8; 65536];
     let mut total_written: u64 = 0;
@@ -173,16 +187,19 @@ fn copy_file_with_md5(source: &Path, dest: &Path) -> anyhow::Result<i64> {
 
 fn image_folder_id(source: &Path) -> anyhow::Result<i64> {
     let mut fingerprint = md5::Context::new();
+    let mut has_root_pages = false;
+    let mut has_chapter_pages = false;
     for entry in walkdir::WalkDir::new(source)
         .max_depth(2)
         .follow_links(false)
         .sort_by_file_name()
         .into_iter()
-        .take(MAX_PAGES + 1)
     {
         let entry = entry?;
         ensure!(!entry.file_type().is_symlink(), "源目录包含链接");
-        if entry.file_type().is_file() && (entry.path().is_img() || entry.path().is_cbz()) {
+        if entry.file_type().is_file() && entry.path().is_img() {
+            has_root_pages |= entry.depth() == 1;
+            has_chapter_pages |= entry.depth() == 2;
             let metadata = entry.metadata()?;
             fingerprint.consume(
                 entry
@@ -203,6 +220,10 @@ fn image_folder_id(source: &Path) -> anyhow::Result<i64> {
             }
         }
     }
+    if has_root_pages && has_chapter_pages {
+        // 旧版本也哈希了子目录，却只复制顶层图片。新布局必须能与旧的不完整副本共存。
+        fingerprint.consume(b"\0JoyManga/mixed-image-chapters/v1");
+    }
     fingerprint_to_id(fingerprint)
 }
 
@@ -215,7 +236,8 @@ pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<Im
     // 本地导入分配新 ID，文件名不能沿用源归档的 JM 身份标记。
     let file_title = utils::filename_filter(&title.replace("[JM", "[JM "));
     let staged_cbz = staging.0.join(format!("{file_title}.cbz"));
-    let id = copy_file_with_md5(source, &staged_cbz)?;
+    let dst = std::fs::File::create_new(&staged_cbz)?;
+    let id = copy_archive_with_content_id(source, dst)?;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&staged_cbz)?)?;
     validate_zip_entries(&mut zip)?;
     let summary = extract_comic_summary_from_zip(&mut zip);
@@ -328,17 +350,14 @@ pub(super) fn stage_image_folder(
         ..Comic::default()
     };
     let children = sorted_files(&source)?;
-    let groups = if children.iter().any(|path| path.is_file() && path.is_img()) {
-        vec![source.clone()]
-    } else {
-        children
-            .into_iter()
-            .filter(|path| path.is_dir() || path.is_cbz())
-            .collect()
-    };
+    let mut groups = Vec::new();
+    if children.iter().any(|path| path.is_file() && path.is_img()) {
+        groups.push(source.clone());
+    }
+    groups.extend(children.into_iter().filter(|path| path.is_dir()));
     ensure!(
         !groups.is_empty() && groups.len() <= 1_000,
-        "未找到图片、章节文件夹或 CBZ 文件"
+        "未找到图片或章节文件夹，或章节文件夹超过 1000 个"
     );
     for group in groups {
         let order = i64::try_from(comic.chapter_infos.len() + 1)?;
@@ -346,33 +365,26 @@ pub(super) fn stage_image_folder(
             "第{order}话 {}",
             group.file_stem().unwrap_or_default().to_string_lossy()
         );
-        if group.is_file() {
-            validate_archive_structure(&group)?;
-            let relative = PathBuf::from(format!("{}.cbz", utils::filename_filter(&title)));
-            std::fs::copy(&group, staged.staging.0.join(&relative))?;
+        let images: Vec<_> = sorted_files(&group)?
+            .into_iter()
+            .filter(|path| path.is_file() && path.is_img())
+            .collect();
+        if images.is_empty() {
+            continue;
+        }
+        ensure!(images.len() <= MAX_PAGES, "单章图片过多");
+        let chapter_dir = PathBuf::from(utils::filename_filter(&title));
+        std::fs::create_dir(staged.staging.0.join(&chapter_dir))?;
+        for (index, image) in images.iter().enumerate() {
+            ensure!(
+                std::fs::metadata(image)?.len() <= MAX_PAGE_BYTES,
+                "图片过大：{}",
+                image.display()
+            );
+            let extension = image.extension().unwrap().to_string_lossy();
+            let relative = chapter_dir.join(format!("{:04}.{extension}", index + 1));
+            std::fs::copy(image, staged.staging.0.join(&relative))?;
             staged.files.push(relative);
-        } else {
-            let images: Vec<_> = sorted_files(&group)?
-                .into_iter()
-                .filter(|path| path.is_file() && path.is_img())
-                .collect();
-            if images.is_empty() {
-                continue;
-            }
-            ensure!(images.len() <= MAX_PAGES, "单章图片过多");
-            let chapter_dir = PathBuf::from(utils::filename_filter(&title));
-            std::fs::create_dir(staged.staging.0.join(&chapter_dir))?;
-            for (index, image) in images.iter().enumerate() {
-                ensure!(
-                    std::fs::metadata(image)?.len() <= MAX_PAGE_BYTES,
-                    "图片过大：{}",
-                    image.display()
-                );
-                let extension = image.extension().unwrap().to_string_lossy();
-                let relative = chapter_dir.join(format!("{:04}.{extension}", index + 1));
-                std::fs::copy(image, staged.staging.0.join(&relative))?;
-                staged.files.push(relative);
-            }
         }
         comic.chapter_infos.push(ChapterInfo {
             chapter_id: id - order,
