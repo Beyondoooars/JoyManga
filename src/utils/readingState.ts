@@ -79,13 +79,21 @@ export function parseReadingStateBackup(value: unknown): ReadingState | null {
   return next
 }
 
-export function parseReadingState(raw: string | null): ReadingState {
-  if (!raw) return emptyReadingState()
+export function readStoredReadingState(raw: string | null): { state: ReadingState; corrupt: boolean } {
+  if (raw === null) return { state: emptyReadingState(), corrupt: false }
+  let value: unknown
   try {
-    return sanitizeReadingStateValue(JSON.parse(raw)) ?? emptyReadingState()
+    value = JSON.parse(raw)
   } catch {
-    return emptyReadingState()
+    return { state: emptyReadingState(), corrupt: true }
   }
+  const valid = parseReadingStateBackup(value)
+  if (valid) return { state: valid, corrupt: false }
+  return { state: sanitizeReadingStateValue(value) ?? emptyReadingState(), corrupt: true }
+}
+
+export function parseReadingState(raw: string | null): ReadingState {
+  return readStoredReadingState(raw).state
 }
 
 export function bookmarkId(comicId: number, chapterId: number, page: number) {
@@ -94,8 +102,8 @@ export function bookmarkId(comicId: number, chapterId: number, page: number) {
 
 export function recordProgress(state: ReadingState, progress: ReadingProgress): ReadingState {
   if (!validProgress(progress)) return state
-  const entries = Object.values({ ...state.progress, [String(progress.comicId)]: progress })
-    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 1_000)
+  const entries = Object.values({ ...state.progress, [String(progress.comicId)]: normalizeProgress(progress) })
+    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROGRESS_ENTRIES)
   return { ...state, progress: Object.fromEntries(entries.map((item) => [String(item.comicId), item])) }
 }
 
@@ -104,6 +112,6 @@ export function toggleBookmark(state: ReadingState, progress: ReadingProgress): 
   const id = bookmarkId(progress.comicId, progress.chapterId, progress.page)
   const bookmarks = state.bookmarks.some((item) => item.id === id)
     ? state.bookmarks.filter((item) => item.id !== id)
-    : [{ ...progress, id }, ...state.bookmarks].slice(0, 500)
+    : [{ ...normalizeProgress(progress), id }, ...state.bookmarks].slice(0, MAX_BOOKMARKS)
   return { ...state, bookmarks }
 }

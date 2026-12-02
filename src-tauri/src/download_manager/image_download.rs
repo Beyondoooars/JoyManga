@@ -18,13 +18,12 @@ use crate::errors::classify_failure;
 use crate::extensions::{AnyhowErrorToStringChain, AppHandleExt};
 use crate::file_fingerprint::FileFingerprint;
 use crate::image_data::{self, decode_image_limited, MAX_PAGE_BYTES};
+use crate::jm_client::{is_strong_etag, ImageResponse};
 use crate::types::TaskStage;
 
 use super::download_task::{DownloadTask, TaskFileWrites};
 use super::scramble::stitch_img;
 use super::{DownloadManager, DownloadTaskState};
-
-const MAX_PAGES: usize = 10_000;
 
 /// 单张图片的网络请求与缓冲许可状态。
 ///
@@ -46,6 +45,7 @@ pub(crate) struct DownloadImgTask {
     index: usize,
     temp_download_path: PathBuf,
     block_num: u32,
+    cached: Option<CachedPage>,
     /// 全局图片许可与请求阶段。暂停/取消时由 `process` 立即归还许可；
     /// 若请求已经发出，还会重建下载 future，确保恢复后重新获取许可。
     network_request: Mutex<NetworkRequestState>,
@@ -58,6 +58,7 @@ impl DownloadImgTask {
         index: usize,
         temp_download_path: PathBuf,
         block_num: u32,
+        cached: Option<CachedPage>,
     ) -> Self {
         Self {
             app: download_task.app.clone(),
@@ -67,6 +68,7 @@ impl DownloadImgTask {
             index,
             temp_download_path,
             block_num,
+            cached,
             network_request: Mutex::new(NetworkRequestState::default()),
         }
     }
@@ -128,7 +130,7 @@ impl DownloadImgTask {
         // 断流发生在读取阶段，图片客户端自身的中间件重试覆盖不到，这里补一次
         // 整请求重试：单页失败会让整章停在“下载不完整”，重试成本远低于让用户手动重下。
         let mut attempt = 0;
-        let (img_data, format) = loop {
+        let response = loop {
             // 全局图片并发只限制网络请求：拿到响应后立刻归还许可，
             // 后续解码、反混淆、编码与落盘不再占用其他章节的下载名额。
             let permit = self.download_manager.img_sem.acquire().await;
@@ -139,7 +141,12 @@ impl DownloadImgTask {
             }
 
             let request_started = Instant::now();
-            let result = self.app.get_jm_client().get_img_data_and_format(url).await;
+            let validator = self.cached.as_ref().map(|cached| cached.etag.as_str());
+            let result = self
+                .app
+                .get_jm_client()
+                .get_img_data_and_format(url, validator)
+                .await;
             self.download_task
                 .transfer_network_nanos
                 .fetch_add(elapsed_nanos(request_started), Ordering::Relaxed);
@@ -186,6 +193,17 @@ impl DownloadImgTask {
         // 暂停导致已完成页面被重建重复计数；缓冲许可保留在 `network_request` 中，
         // 无论正常写完还是写盘期间被暂停都能立即释放，绝不阻塞其他章节。
         self.network_request.lock().in_request = false;
+        let ImageResponse::Downloaded {
+            data: img_data,
+            format,
+            etag,
+        } = response
+        else {
+            self.network_request.lock().buffer_permit = None;
+            let page = self.cached.as_ref()?.page.clone();
+            self.record_page_download();
+            return Some(page);
+        };
         let img_data_len = img_data.len() as u64;
 
         tracing::trace!(url, comic_title, chapter_title, "图片成功下载到内存");
@@ -201,6 +219,10 @@ impl DownloadImgTask {
             img_data,
             format,
             self.download_task.file_writes.clone(),
+            etag.map(|etag| PageValidator {
+                source: source_id(url, block_num),
+                etag,
+            }),
         )
         .await;
         self.network_request.lock().buffer_permit = None;
@@ -244,12 +266,15 @@ impl DownloadImgTask {
             .byte_per_sec
             .fetch_add(img_data_len, Ordering::Relaxed);
 
+        self.record_page_download();
+        Some(page)
+    }
+
+    fn record_page_download(&self) {
         self.download_task
             .downloaded_img_count
             .fetch_add(1, Ordering::Relaxed);
-
         self.download_task.emit_download_task_update_event();
-        Some(page)
     }
 
     fn handle_state_change(
@@ -375,12 +400,13 @@ fn elapsed_nanos(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-pub(crate) async fn save_img(
+pub(super) async fn save_img(
     save_path: &Path,
     block_num: u32,
     src_img_data: Bytes,
     src_format: ImageFormat,
     file_writes: Arc<TaskFileWrites>,
+    validator: Option<PageValidator>,
 ) -> anyhow::Result<SavedImage> {
     let path = save_path.to_path_buf();
     let process_img = move || -> anyhow::Result<SavedImage> {
@@ -403,7 +429,16 @@ pub(crate) async fn save_img(
         let processing_nanos = elapsed_nanos(started);
         let started = Instant::now();
         file_writes
-            .run(|| atomic_fs::write(&path, output))
+            .run(|| {
+                atomic_fs::write(&path, output)?;
+                if let Some(validator) = validator {
+                    let receipt = PageReceipt { validator, fingerprint: page.fingerprint };
+                    if let Err(error) = receipt.write(&path) {
+                        tracing::warn!(error = %error, "无法保存图片续传凭据，下次重试将重新下载该页");
+                    }
+                }
+                Ok(())
+            })
             .with_context(|| format!("保存图片`{}`失败", path.display()))?;
         Ok(SavedImage {
             page,
@@ -505,118 +540,96 @@ pub(crate) fn index_saved_pages(
         .collect())
 }
 
-/// 从最终章节中只复用可完整解码的页面；页面编号保持与服务器一致。
-pub(crate) fn seed_valid_pages(
-    source: &Path,
-    temp: &Path,
-    pages: &mut [Option<VerifiedPage>],
-) -> anyhow::Result<()> {
-    if !source.is_file() {
-        return Ok(());
-    }
-    let Ok(mut zip) = zip::ZipArchive::new(std::fs::File::open(source)?) else {
-        return Ok(());
-    };
-    for index in 0..zip.len().min(MAX_PAGES) {
-        let Ok(entry) = zip.by_index(index) else {
-            continue;
-        };
-        let name = entry.name()?.into_owned();
-        let path = Path::new(&name);
-        let Some(ext) = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-        else {
-            continue;
-        };
-        // 只复用图片格式的页面（扩展名随源格式，统一小写后落盘）
-        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") {
-            continue;
-        }
-        let Ok(page) = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .parse::<usize>()
-        else {
-            continue;
-        };
-        if page == 0 || page > pages.len() || pages[page - 1].is_some() {
-            continue;
-        }
-        let target = temp.join(format!("{page:04}.{ext}"));
-        let size = entry.size();
-        if let Ok(bytes) = image_data::read_limited(entry, size, MAX_PAGE_BYTES) {
-            if let Ok(verified) = verify_page(&target, &bytes) {
-                atomic_fs::write(&target, bytes)?;
-                pages[page - 1] = Some(verified);
-            }
-        }
-    }
-    Ok(())
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct PageValidator {
+    source: [u8; 32],
+    etag: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PageReceipt {
+    validator: PageValidator,
+    fingerprint: FileFingerprint,
+}
 
-    fn png() -> Vec<u8> {
-        let mut bytes = Cursor::new(Vec::new());
-        image::RgbImage::new(2, 2)
-            .write_to(&mut bytes, ImageFormat::Png)
-            .unwrap();
-        bytes.into_inner()
+pub(crate) struct CachedPage {
+    page: VerifiedPage,
+    etag: String,
+}
+
+impl PageReceipt {
+    fn write(&self, path: &Path) -> anyhow::Result<()> {
+        atomic_fs::write(
+            &path.with_extension("resume.json"),
+            serde_json::to_vec(self)?,
+        )
     }
+}
 
-    #[test]
-    fn retry_reuses_valid_pages_without_copying_corruption() {
-        let root = std::env::temp_dir().join(format!("jm-download-reuse-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let source = root.join("chapter.cbz");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
-        for (name, bytes) in [("0001.png", png()), ("0003.png", b"broken".to_vec())] {
-            zip.start_file(name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(&bytes).unwrap();
-        }
-        zip.finish().unwrap();
-        let mut pages = vec![None; 4];
-        seed_valid_pages(&source, &root.join("temp"), &mut pages).unwrap();
-        assert!(pages[0].is_some() && pages[1..].iter().all(Option::is_none));
-        assert!(root.join("temp/0001.png").exists());
-        assert!(!root.join("temp/0003.png").exists());
-        assert!(source.exists());
-        std::fs::remove_dir_all(root).unwrap();
+fn source_id(url: &str, block_num: u32) -> [u8; 32] {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(&block_num.to_be_bytes());
+    hash.update(url.as_bytes());
+    let mut digest = [0; 32];
+    digest.copy_from_slice(hash.finish().as_ref());
+    digest
+}
+
+impl VerifiedPage {
+    pub(crate) fn for_revalidation(self, url: &str, block_num: u32) -> Option<CachedPage> {
+        // 无可信标记的旧页或损坏的回执只会降低复用率，仍可从原线路完整下载。
+        let receipt = std::fs::File::open(self.path.with_extension("resume.json")).ok()?;
+        let receipt: PageReceipt = serde_json::from_reader(receipt.take(4096)).ok()?;
+        let PageReceipt {
+            validator,
+            fingerprint,
+        } = receipt;
+        (fingerprint == self.fingerprint
+            && validator.source == source_id(url, block_num)
+            && is_strong_etag(&validator.etag))
+        .then_some(CachedPage {
+            page: self,
+            etag: validator.etag,
+        })
     }
 }
 
 #[cfg(test)]
 mod page_reuse_tests {
     use super::*;
-    use std::io::Write;
+
     #[test]
-    fn old_archive_is_preserved_and_reused_page_keeps_its_source_extension() {
-        let root = std::env::temp_dir().join(format!("jm-page-reuse-{}", uuid::Uuid::new_v4()));
+    fn revalidation_requires_same_page_source_scrambling_and_bytes() {
+        let root = std::env::temp_dir().join(format!("jm-page-validator-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let source = root.join("old.cbz");
-        let mut jpeg = Cursor::new(Vec::new());
-        image::RgbImage::new(2, 2)
-            .write_to(&mut jpeg, ImageFormat::Jpeg)
-            .unwrap();
-        let mut archive = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
-        archive
-            .start_file("0001.jpg", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        archive.write_all(&jpeg.into_inner()).unwrap();
-        archive.finish().unwrap();
-        let original = std::fs::read(&source).unwrap();
-        seed_valid_pages(&source, &root.join("stage"), &mut [None]).unwrap();
-        // 扩展名随源格式，不做格式转换
-        let page = std::fs::read(root.join("stage/0001.jpg")).unwrap();
-        assert_eq!(image::guess_format(&page).unwrap(), ImageFormat::Jpeg);
-        assert_eq!(std::fs::read(source).unwrap(), original);
+        let path = root.join("0002.png");
+        let url = "https://example.test/old-page.png";
+        let page = VerifiedPage::from_encoded(path.clone(), b"saved").unwrap();
+        assert!(page.clone().for_revalidation(url, 4).is_none());
+
+        let mut receipt = PageReceipt {
+            validator: PageValidator {
+                source: source_id(url, 4),
+                etag: r#""old-bytes""#.into(),
+            },
+            fingerprint: page.fingerprint,
+        };
+        receipt.write(&path).unwrap();
+
+        assert!(page
+            .clone()
+            .for_revalidation("https://example.test/inserted.png", 4)
+            .is_none());
+        assert!(page.clone().for_revalidation(url, 5).is_none());
+        let changed = VerifiedPage::from_encoded(path.clone(), b"changed").unwrap();
+        assert!(changed.for_revalidation(url, 4).is_none());
+        assert_eq!(
+            page.clone().for_revalidation(url, 4).unwrap().etag,
+            r#""old-bytes""#
+        );
+        receipt.validator.etag = r#"W/"old-bytes""#.into();
+        receipt.write(&path).unwrap();
+        assert!(page.for_revalidation(url, 4).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -752,6 +765,7 @@ mod animated_page_tests {
             Bytes::from(gif),
             ImageFormat::Gif,
             Arc::new(TaskFileWrites::default()),
+            None,
         )
         .await
         .unwrap();
@@ -764,7 +778,8 @@ mod animated_page_tests {
             20,
             Bytes::from(truncated),
             ImageFormat::Gif,
-            Arc::default()
+            Arc::default(),
+            None,
         )
         .await
         .is_err());
@@ -789,6 +804,7 @@ mod output_boundary_tests {
             Bytes::from(oversized),
             ImageFormat::Png,
             Arc::default(),
+            None,
         )
         .await
         .unwrap_err();
@@ -797,7 +813,7 @@ mod output_boundary_tests {
         let truncated = Bytes::from_static(b"\x89PNG\r\n\x1a\n");
         assert!(image::guess_format(&truncated).is_ok());
         assert!(
-            save_img(&path, 0, truncated, ImageFormat::Png, Arc::default())
+            save_img(&path, 0, truncated, ImageFormat::Png, Arc::default(), None)
                 .await
                 .is_err()
         );
@@ -822,6 +838,7 @@ mod save_metrics_tests {
             Bytes::from(source.into_inner()),
             ImageFormat::Png,
             Arc::default(),
+            None,
         )
         .await
         .unwrap();

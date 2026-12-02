@@ -297,26 +297,84 @@ fn validate_reading_state_section(value: &Option<serde_json::Value>) -> anyhow::
     };
     let object = value.as_object().context("阅读记录格式无效")?;
     ensure!(
-        object.get("version").and_then(serde_json::Value::as_u64) == Some(1),
+        object.get("version").and_then(serde_json::Value::as_f64) == Some(1.0),
         "阅读记录版本不受支持"
     );
+    let progress = object
+        .get("progress")
+        .and_then(serde_json::Value::as_object)
+        .context("阅读记录进度格式无效")?;
+    let bookmarks = object
+        .get("bookmarks")
+        .and_then(serde_json::Value::as_array)
+        .context("阅读记录书签格式无效")?;
     ensure!(
-        object
-            .get("progress")
-            .is_some_and(serde_json::Value::is_object),
-        "阅读记录进度格式无效"
-    );
-    ensure!(
-        object
-            .get("bookmarks")
-            .is_some_and(serde_json::Value::is_array),
-        "阅读记录书签格式无效"
+        progress.len() <= 1_000 && bookmarks.len() <= 500,
+        "阅读记录条目过多"
     );
     let size = serde_json::to_vec(value)
         .context("序列化阅读记录失败")?
         .len();
     ensure!(size <= MAX_READING_STATE_BYTES, "阅读记录超过 2MB");
+
+    for (key, entry) in progress {
+        let (comic, _, _) = reading_position(entry).context("阅读进度条目无效")?;
+        ensure!(*key == comic.to_string(), "阅读进度与漫画编号不匹配");
+    }
+
+    let mut seen = std::collections::HashSet::with_capacity(bookmarks.len());
+    for entry in bookmarks {
+        let (comic, chapter, page) = reading_position(entry).context("阅读书签条目无效")?;
+        let id = entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .context("缺少阅读书签编号")?;
+        ensure!(
+            id == format!("{comic}:{chapter}:{page}"),
+            "阅读书签与页面位置不匹配"
+        );
+        ensure!(seen.insert(id), "阅读记录包含重复书签");
+    }
     Ok(())
+}
+
+// 与 WebView 阅读状态契约一致：ID 与页码必须能由 JavaScript 无损表示。
+fn reading_position(entry: &serde_json::Value) -> anyhow::Result<(i64, i64, i64)> {
+    const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+    let integer = |key| -> anyhow::Result<i64> {
+        let value = entry
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .with_context(|| format!("缺少整数 {key}"))?;
+        ensure!(
+            value.fract() == 0.0 && value.abs() <= MAX_SAFE_JS_INTEGER,
+            "整数 {key} 超出可表示范围"
+        );
+        Ok(value as i64)
+    };
+
+    let comic = integer("comicId")?;
+    let chapter = integer("chapterId")?;
+    let page = integer("page")?;
+    ensure!(
+        page >= 1 && integer("totalPages")? >= page,
+        "阅读页码超出范围"
+    );
+    ensure!(
+        entry
+            .get("comicTitle")
+            .is_some_and(serde_json::Value::is_string)
+            && entry
+                .get("chapterTitle")
+                .is_some_and(serde_json::Value::is_string)
+            && entry
+                .get("updatedAt")
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(f64::is_finite),
+        "阅读记录的标题或时间无效"
+    );
+    Ok((comic, chapter, page))
 }
 
 fn parse_backup_document(backup_value: &serde_json::Value) -> anyhow::Result<ParsedBackup> {
@@ -740,6 +798,49 @@ mod tests {
         );
         backup["backupVersion"] = serde_json::json!(3);
         assert!(parse_backup_document(&backup).is_err());
+    }
+
+    #[test]
+    fn backup_parser_validates_each_reading_item_before_restore() {
+        use serde_json::json;
+        let config = Config::default(std::path::Path::new("app-data"));
+        let progress = json!({
+            "comicId": 12, "chapterId": 25, "comicTitle": "测试漫画",
+            "chapterTitle": "第一章", "page": 8, "totalPages": 20, "updatedAt": 123
+        });
+        let mut bookmark = progress.clone();
+        bookmark["id"] = json!("12:25:8");
+        let build = |state| {
+            build_backup_data(
+                &config,
+                empty_queue(),
+                IntentFile::default(),
+                Some(state),
+                "test",
+                1,
+            )
+        };
+        let valid =
+            json!({ "version": 1, "progress": { "12": progress }, "bookmarks": [bookmark] });
+        assert!(parse_backup_document(&build(valid.clone())).is_ok());
+        let replacements = [
+            ("page", json!(21)),
+            ("chapterId", json!(9007199254740992_i64)),
+            ("comicId", json!(13)),
+            ("chapterTitle", json!(null)),
+            ("updatedAt", json!("123")),
+        ];
+        for (key, value) in replacements {
+            let mut invalid = valid.clone();
+            invalid["progress"]["12"][key] = value;
+            assert!(parse_backup_document(&build(invalid)).is_err(), "{key}");
+        }
+        let mut invalid = valid.clone();
+        invalid["bookmarks"][0]["id"] = json!("12:25:9");
+        assert!(parse_backup_document(&build(invalid)).is_err());
+        let mut invalid = valid.clone();
+        invalid["bookmarks"].as_array_mut().unwrap().push(bookmark);
+        assert!(parse_backup_document(&build(invalid)).is_err());
     }
 
     #[test]

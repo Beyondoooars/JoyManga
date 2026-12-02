@@ -2,8 +2,8 @@ import { ref } from 'vue'
 import type { ChapterInfo, Comic } from '../bindings.ts'
 import {
   emptyReadingState,
-  parseReadingState,
   parseReadingStateBackup,
+  readStoredReadingState,
   recordProgress,
   toggleBookmark,
   READING_STORAGE_KEY,
@@ -30,16 +30,43 @@ export function createReading() {
 
   const readingPersistenceError = ref('')
   const readingState = ref<ReadingState>(emptyReadingState())
+  let blockedByLoadFailure = false
   try {
-    if (typeof localStorage !== 'undefined') readingState.value = parseReadingState(localStorage.getItem(READING_STORAGE_KEY))
-  } catch { readingPersistenceError.value = '无法读取阅读记录，当前记录仅保存在本次会话' }
+    if (typeof localStorage !== 'undefined') {
+      const { state, corrupt } = readStoredReadingState(localStorage.getItem(READING_STORAGE_KEY))
+      readingState.value = state
+      if (corrupt) {
+        blockedByLoadFailure = true
+        readingPersistenceError.value = '阅读记录已损坏，原记录已保留。新记录仅保存在本次会话，可通过备份恢复。'
+      }
+    }
+  } catch {
+    blockedByLoadFailure = true
+    readingPersistenceError.value = '无法读取阅读记录，新记录仅保存在本次会话。'
+  }
 
   function persistReadingState(next: ReadingState) {
     readingState.value = next
+    if (blockedByLoadFailure) return
     try {
       if (typeof localStorage !== 'undefined') localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(next))
       readingPersistenceError.value = ''
     } catch { readingPersistenceError.value = '阅读记录保存失败，请检查磁盘空间' }
+  }
+
+  function preserveUnreadableRecord() {
+    const raw = localStorage.getItem(READING_STORAGE_KEY)
+    if (raw === null) return
+    const prefix = READING_STORAGE_KEY + '.recovery-' + Date.now()
+    for (let index = 0; ; index++) {
+      const key = prefix + '-' + index
+      const existing = localStorage.getItem(key)
+      if (existing === raw) return
+      if (existing === null) {
+        localStorage.setItem(key, raw)
+        return
+      }
+    }
   }
 
   /** 恢复备份时整批导入：先成功写入本地存储，再替换内存状态，失败时保留原记录。 */
@@ -47,12 +74,14 @@ export function createReading() {
     const next = parseReadingStateBackup(value)
     if (!next) return 'invalid'
     try {
+      if (blockedByLoadFailure) preserveUnreadableRecord()
       localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(next))
       readingState.value = next
+      blockedByLoadFailure = false
       readingPersistenceError.value = ''
       return 'applied'
     } catch {
-      readingPersistenceError.value = '阅读记录保存失败，请检查磁盘空间'
+      readingPersistenceError.value = '阅读记录保存失败，已保留原记录，请检查存储后重试。'
       return 'write-failed'
     }
   }

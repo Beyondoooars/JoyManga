@@ -792,10 +792,10 @@ mod regression_tests {
         let writes = Arc::new(TaskFileWrites::default());
         writes.cancel();
         let source = Bytes::from(source.into_inner());
-        let result = save_img(&path, 0, source.clone(), ImageFormat::Png, writes).await;
+        let result = save_img(&path, 0, source.clone(), ImageFormat::Png, writes, None).await;
         assert!(result.unwrap_err().to_string().contains("保存图片"));
         assert!(!root.exists());
-        save_img(&path, 0, source, ImageFormat::Png, Arc::default())
+        save_img(&path, 0, source, ImageFormat::Png, Arc::default(), None)
             .await
             .unwrap();
         assert!(verified_file(&path).is_ok());

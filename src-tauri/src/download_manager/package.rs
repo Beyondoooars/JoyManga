@@ -202,7 +202,7 @@ mod identity_tests {
     use super::*;
     #[test]
     fn archive_uses_verified_pages_in_manifest_order_and_preserves_prior_commit_on_change() {
-        use crate::download_manager::image_download::{index_saved_pages, seed_valid_pages};
+        use crate::download_manager::image_download::index_saved_pages;
         use std::io::{Cursor, Read};
         let root = std::env::temp_dir().join(format!("jm-verified-cbz-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -234,9 +234,12 @@ mod identity_tests {
             zip.write_all(bytes).unwrap();
         }
         drop(zip.finish().unwrap());
-        let mut pages = index_saved_pages(&root, 2).unwrap();
-        seed_valid_pages(&path, &root, &mut pages).unwrap();
-        let pages = pages.into_iter().collect::<Option<Vec<_>>>().unwrap();
+        std::fs::write(root.join("0002.jpg"), jpeg.get_ref()).unwrap();
+        let pages = index_saved_pages(&root, 2)
+            .unwrap()
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .unwrap();
         let comic = Comic {
             id: 111,
             ..Default::default()

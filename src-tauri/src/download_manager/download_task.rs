@@ -200,7 +200,7 @@ impl DownloadTask {
             let temp = task
                 .create_temp_download_dir()
                 .map_err(|(title, error)| error.context(title))?;
-            let mut pages = super::image_download::index_saved_pages(&temp, expected_pages)?;
+            let pages = super::image_download::index_saved_pages(&temp, expected_pages)?;
             if let Some(source) = &task.chapter_info.chapter_download_dir {
                 task.file_writes.run(|| {
                     if source.is_file() {
@@ -209,15 +209,23 @@ impl DownloadTask {
                             &task.comic,
                             &task.chapter_info,
                         )?;
-                        super::image_download::seed_valid_pages(source, &temp, &mut pages)?;
                     }
                     Ok(())
                 })?;
             }
-            Ok((temp, pages))
+            let work: Vec<_> = urls_with_block_num
+                .into_iter()
+                .zip(pages)
+                .enumerate()
+                .map(|(index, ((url, block_num), cached))| {
+                    let cached = cached.and_then(|page| page.for_revalidation(&url, block_num));
+                    (index, (url, block_num, cached))
+                })
+                .collect();
+            Ok((temp, work))
         })
         .await;
-        let (temp_download_dir, pages) = match preparation
+        let (temp_download_dir, work) = match preparation
             .map_err(anyhow::Error::from)
             .and_then(|result| result)
         {
@@ -228,20 +236,17 @@ impl DownloadTask {
             }
         };
 
-        let missing = urls_with_block_num
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| pages[*index].is_none())
-            .collect::<Vec<_>>();
-        self.downloaded_img_count.store(
-            u32::try_from(expected_pages - missing.len()).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
-        self.emit_download_task_update_event();
-        let pages = Arc::new(Mutex::new(pages));
+        let pages = Arc::new(Mutex::new(vec![None; expected_pages]));
         let window_size = super::buffer_limit(self.app.get_config().read().img_concurrency);
-        if let Err(error) = run_bounded(missing, window_size, |(index, (url, block_num))| {
-            let task = DownloadImgTask::new(self, url, index, temp_download_dir.clone(), block_num);
+        if let Err(error) = run_bounded(work, window_size, |(index, (url, block_num, cached))| {
+            let task = DownloadImgTask::new(
+                self,
+                url,
+                index,
+                temp_download_dir.clone(),
+                block_num,
+                cached,
+            );
             let pages = pages.clone();
             async move {
                 if let Some(page) = task.process().await {
