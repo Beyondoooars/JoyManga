@@ -1563,7 +1563,7 @@ mod new_storage_tests {
             zip.write_all(b"page").unwrap();
             zip.finish().unwrap();
         }
-        let books = crate::commands::library_commands::scan_downloaded_comics(&root)
+        let books = crate::library_sources::scan_downloaded_comics(&root)
             .unwrap()
             .comics;
         assert_eq!(books.len(), 1);

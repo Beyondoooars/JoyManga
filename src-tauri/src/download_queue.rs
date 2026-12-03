@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -38,16 +39,16 @@ use crate::{
     types::{ChapterInfo, Comic, FailureCount, TaskFailure, TaskStage},
 };
 
-pub const QUEUE_FORMAT_VERSION: u32 = 1;
+pub const QUEUE_FORMAT_VERSION: u32 = 2;
 const MAX_FINISHED_HISTORY: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct DownloadTaskSnapshot {
+pub struct DownloadTaskSnapshot<C = Arc<Comic>> {
     pub task_id: String,
     pub revision: u64,
     pub state: DownloadTaskState,
-    pub comic: Box<Comic>,
+    pub comic: C,
     pub chapter_info: Box<ChapterInfo>,
     pub downloaded_img_count: u32,
     pub total_img_count: u32,
@@ -90,8 +91,10 @@ impl DownloadSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredDownload {
-    pub snapshot: DownloadTaskSnapshot,
+pub struct StoredDownload<C = Arc<Comic>> {
+    pub snapshot: DownloadTaskSnapshot<C>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archive_on_completion: bool,
     pub settings: DownloadSettings,
 }
 
@@ -113,29 +116,32 @@ struct QueueFile {
 
 impl QueueFile {
     fn restorable_entries(self) -> anyhow::Result<Vec<StoredDownload>> {
-        ensure!(
-            self.version == QUEUE_FORMAT_VERSION,
-            "下载队列版本 {} 不受支持",
-            self.version
-        );
-        let mut ids = std::collections::HashSet::new();
-        let mut entries = Vec::new();
-        for entry in self.tasks {
-            let entry = normalize_restored_entry(entry);
-            if should_persist(&entry.snapshot) {
-                ensure!(
-                    ids.insert(entry.snapshot.chapter_info.chapter_id),
-                    "下载队列包含重复的章节任务"
-                );
-                entries.push(entry);
-            }
-        }
-        Ok(entries)
+        ensure!(self.version == 1, "下载队列版本 {} 不受支持", self.version);
+        validate_entries(self.tasks)
     }
 }
 
+fn validate_entries(tasks: Vec<StoredDownload>) -> anyhow::Result<Vec<StoredDownload>> {
+    let mut ids = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for entry in tasks {
+        let entry = normalize_restored_entry(entry);
+        if should_persist(&entry.snapshot) {
+            ensure!(
+                ids.insert(entry.snapshot.chapter_info.chapter_id),
+                "下载队列包含重复的章节任务"
+            );
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
+
+mod format;
+use format::{build_queue_file, CompactQueue, QueueDocument};
+
 fn parse_queue(bytes: &[u8]) -> anyhow::Result<Vec<StoredDownload>> {
-    serde_json::from_slice::<QueueFile>(bytes)?.restorable_entries()
+    serde_json::from_slice::<QueueDocument>(bytes)?.entries()
 }
 
 fn active_queue_path(path: &Path) -> PathBuf {
@@ -175,13 +181,13 @@ fn compact_finished(mut entry: StoredDownload) -> StoredDownload {
         entry.snapshot.chapter_info.chapter_download_dir = None;
         // 完成历史只需要漫画身份、显示名称、所在位置和当前章节。
         // 保留目录供完成列表“打开所在位置”使用，其他网络元数据不必反复写盘。
-        let comic = std::mem::take(&mut *entry.snapshot.comic);
-        entry.snapshot.comic = Box::new(crate::types::Comic {
+        let comic = &entry.snapshot.comic;
+        entry.snapshot.comic = Arc::new(crate::types::Comic {
             id: comic.id,
-            name: comic.name,
+            name: comic.name.clone(),
             chapter_infos: vec![(*entry.snapshot.chapter_info).clone()],
             is_downloaded: Some(true),
-            comic_download_dir: comic.comic_download_dir,
+            comic_download_dir: comic.comic_download_dir.clone(),
             ..crate::types::Comic::default()
         });
     }
@@ -224,22 +230,15 @@ pub(crate) fn restore_queue_file(
 impl DownloadQueue {
     pub fn parse_backup_entries(
         value: Option<&serde_json::Value>,
-        settings: &DownloadSettings,
+        backup_version: u32,
     ) -> anyhow::Result<Vec<StoredDownload>> {
         let Some(value) = value.filter(|value| !value.is_null()) else {
+            ensure!(backup_version == 1, "备份缺少下载队列");
             return Ok(Vec::new());
         };
-        let file: QueueFile =
-            serde_json::from_value(value.clone()).context("解析备份下载队列失败")?;
-        let entries = file.restorable_entries()?;
-        for entry in &entries {
-            if entry.snapshot.stage != TaskStage::Done {
-                entry
-                    .resumed_state(settings)
-                    .context("备份队列与备份配置不匹配")?;
-            }
-        }
-        Ok(entries)
+        serde_json::from_value::<QueueDocument>(value.clone())
+            .context("解析备份下载队列失败")?
+            .entries()
     }
 
     /// 先完整写入候选队列，再替换内存状态，写入失败时保留原队列。
@@ -326,22 +325,24 @@ impl DownloadQueue {
         &self.path
     }
 
+    pub(crate) fn foreign_unfinished(&self, chapter_id: i64, settings: &DownloadSettings) -> bool {
+        self.state
+            .lock()
+            .entries
+            .get(&chapter_id)
+            .is_some_and(|entry| {
+                entry.settings != *settings && should_restore(entry.snapshot.state)
+            })
+    }
+
     pub fn entries(&self) -> Vec<StoredDownload> {
         self.state.lock().entries.values().cloned().collect()
     }
 
     /// 备份包含完成历史，使恢复后仍可按归档意图补跑。
     pub fn backup_snapshot(&self) -> serde_json::Value {
-        let tasks: Vec<_> = self
-            .state
-            .lock()
-            .entries
-            .values()
-            .filter(|entry| should_persist(&entry.snapshot))
-            .cloned()
-            .map(compact_finished)
-            .collect();
-        serde_json::json!({ "version": QUEUE_FORMAT_VERSION, "tasks": tasks })
+        let file = build_queue_file(&self.state.lock().entries);
+        serde_json::json!(file)
     }
 
     /// 同一批次只落盘一次。失败时整批恢复，不留下半批任务。
@@ -411,41 +412,32 @@ impl DownloadQueue {
         Ok(snapshots)
     }
 
-    /// 撤销同一批刚创建、尚未启动的任务；写盘失败时保留内存并报告错误。
-    pub fn remove_many(&self, entries: &[StoredDownload]) -> anyhow::Result<()> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let _persist = self.persist_lock.lock();
-        let (base_seq, candidate_entries, file) = {
-            let state = self.state.lock();
-            let base_seq = state.mutation_seq;
-            let mut candidate_entries = state.entries.clone();
-            remove_matching_entries(&mut candidate_entries, entries);
-            let file = build_queue_file(&candidate_entries);
-            (base_seq, candidate_entries, file)
-        };
-        self.write_queue_file(&file)?;
-        let need_follow_up_flush = {
+    /// 归档文件与清理回执已提交，只有当前书库已经完成的任务可以结算。
+    pub(crate) fn settle_archived(&self, root: &Path, comic_id: i64) {
+        let changed = {
             let mut state = self.state.lock();
-            if state.mutation_seq == base_seq {
-                state.entries = candidate_entries;
-                state.mutation_seq += 1;
-                state.persisted_seq = state.mutation_seq;
-                state.dirty = false;
-                false
-            } else if remove_matching_entries(&mut state.entries, entries) {
+            let mut changed = false;
+            for entry in state.entries.values_mut() {
+                if entry.archive_on_completion
+                    && entry.settings.download_dir == root
+                    && entry.snapshot.comic.id == comic_id
+                    && entry.snapshot.state == DownloadTaskState::Completed
+                    && entry.snapshot.stage == TaskStage::Done
+                {
+                    entry.archive_on_completion = false;
+                    changed = true;
+                }
+            }
+            if changed {
                 state.mutation_seq += 1;
                 state.dirty = true;
-                true
-            } else {
-                state.dirty
+                self.trim_finished(&mut state);
             }
+            changed
         };
-        if need_follow_up_flush {
-            self.flush_with_persist_guard();
+        if changed {
+            self.persist_dirty();
         }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -570,7 +562,7 @@ impl DownloadQueue {
         updated
     }
 
-    fn write_queue_file(&self, file: &QueueFile) -> anyhow::Result<()> {
+    fn write_queue_file(&self, file: &CompactQueue) -> anyhow::Result<()> {
         #[cfg(test)]
         self.save_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -582,7 +574,11 @@ fn trim_finished_entries(entries: &mut IndexMap<i64, StoredDownload>) -> bool {
     // 未完成和失败任务始终保留；限制本次运行的完成历史大小。
     let finished: Vec<_> = entries
         .iter()
-        .filter(|(_, entry)| !should_restore(entry.snapshot.state))
+        .filter(|(_, entry)| {
+            !should_restore(entry.snapshot.state)
+                && !(entry.archive_on_completion
+                    && entry.snapshot.state == DownloadTaskState::Completed)
+        })
         .map(|(id, _)| *id)
         .collect();
     let mut removed = false;
@@ -595,46 +591,18 @@ fn trim_finished_entries(entries: &mut IndexMap<i64, StoredDownload>) -> bool {
     removed
 }
 
-fn remove_matching_entries(
-    entries: &mut IndexMap<i64, StoredDownload>,
-    to_remove: &[StoredDownload],
-) -> bool {
-    let mut removed = false;
-    for entry in to_remove {
-        let id = entry.snapshot.chapter_info.chapter_id;
-        if entries
-            .get(&id)
-            .is_some_and(|current| current.snapshot.task_id == entry.snapshot.task_id)
-        {
-            removed |= entries.shift_remove(&id).is_some();
-        }
-    }
-    removed
-}
-
-fn build_queue_file(entries: &IndexMap<i64, StoredDownload>) -> QueueFile {
-    QueueFile {
-        version: QUEUE_FORMAT_VERSION,
-        tasks: entries
-            .values()
-            .filter(|entry| should_persist(&entry.snapshot))
-            .cloned()
-            .map(compact_finished)
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn entry(id: i64, state: DownloadTaskState) -> StoredDownload {
         StoredDownload {
+            archive_on_completion: false,
             snapshot: DownloadTaskSnapshot {
                 task_id: uuid::Uuid::new_v4().to_string(),
                 revision: 0,
                 state,
-                comic: Box::default(),
+                comic: Arc::default(),
                 chapter_info: Box::new(ChapterInfo {
                     chapter_id: id,
                     chapter_title: "测试章节".into(),
@@ -709,6 +677,64 @@ mod tests {
     }
 
     #[test]
+    fn shared_book_round_trips_large_and_mixed_root_queues() {
+        let root = std::env::temp_dir().join(format!("jm-queue-{}", uuid::Uuid::new_v4()));
+        let queue = DownloadQueue::load(root.join("queue.json")).unwrap();
+        let mut tasks: Vec<_> = (1..=200)
+            .map(|id| entry(id, DownloadTaskState::Paused))
+            .collect();
+        let comic = Arc::new(Comic {
+            id: 23,
+            name: "长篇".into(),
+            chapter_infos: tasks
+                .iter()
+                .map(|e| (*e.snapshot.chapter_info).clone())
+                .collect(),
+            ..Comic::default()
+        });
+        for task in &mut tasks {
+            task.snapshot.comic = comic.clone();
+            task.archive_on_completion = true;
+        }
+        tasks.last_mut().unwrap().settings.download_dir = root.join("other");
+        queue.replace_entries(tasks).unwrap();
+        let mut backup = queue.backup_snapshot();
+        assert_eq!(backup["books"].as_array().unwrap().len(), 2);
+        assert!(serde_json::to_vec_pretty(&backup).unwrap().len() < 512 * 1024);
+        let restored = DownloadQueue::parse_backup_entries(Some(&backup), 2).unwrap();
+        assert_eq!(restored.len(), 200);
+        assert!(Arc::ptr_eq(
+            &restored[0].snapshot.comic,
+            &restored[198].snapshot.comic
+        ));
+        assert_eq!(restored[199].settings.download_dir, root.join("other"));
+        assert!(restored[199].archive_on_completion);
+        backup["tasks"][0]["snapshot"]["comic"] = serde_json::json!(1);
+        assert!(DownloadQueue::parse_backup_entries(Some(&backup), 2).is_err());
+        backup["tasks"][0]["snapshot"]["comic"] = serde_json::json!(1000);
+        assert!(DownloadQueue::parse_backup_entries(Some(&backup), 2).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn auto_archive_is_committed_with_task_and_settled_only_for_its_root() {
+        let root = std::env::temp_dir().join(format!("jm-admit-{}", uuid::Uuid::new_v4()));
+        let path = root.join("queue.json");
+        let queue = DownloadQueue::load(path.clone()).unwrap();
+        let mut completed = entry(1, DownloadTaskState::Completed);
+        completed.snapshot.stage = TaskStage::Done;
+        completed.archive_on_completion = true;
+        let mut other = completed.clone();
+        other.snapshot.chapter_info.chapter_id = 2;
+        other.settings.download_dir = root.join("other");
+        queue.insert_many(vec![completed, other], true).unwrap();
+        queue.settle_archived(Path::new("downloads"), 0);
+        let loaded = DownloadQueue::load(path).unwrap().entries();
+        assert!(!loaded[0].archive_on_completion && loaded[1].archive_on_completion);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn backup_snapshot_contains_restorable_tasks_and_done_history() {
         let root = std::env::temp_dir().join(format!("jm-queue-{}", uuid::Uuid::new_v4()));
         let queue = DownloadQueue::load(root.join("queue.json")).unwrap();
@@ -720,11 +746,12 @@ mod tests {
             .insert(entry(3, DownloadTaskState::Cancelled))
             .unwrap();
 
-        let backup: QueueFile = serde_json::from_value(queue.backup_snapshot()).unwrap();
-        assert_eq!(backup.version, 1);
-        assert_eq!(backup.tasks.len(), 2);
-        assert_eq!(backup.tasks[0].snapshot.chapter_info.chapter_id, 1);
-        assert_eq!(backup.tasks[1].snapshot.chapter_info.chapter_id, 2);
+        let value = queue.backup_snapshot();
+        assert_eq!(value["version"], 2);
+        let backup = DownloadQueue::parse_backup_entries(Some(&value), 2).unwrap();
+        assert_eq!(backup.len(), 2);
+        assert_eq!(backup[0].snapshot.chapter_info.chapter_id, 1);
+        assert_eq!(backup[1].snapshot.chapter_info.chapter_id, 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -743,6 +770,32 @@ mod tests {
         assert_eq!(restored[0].snapshot.task_id, snapshot.task_id);
         assert_eq!(restored[0].snapshot.state, DownloadTaskState::Paused);
         assert!(!backup.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_retry_admission_keeps_stored_failure_on_disk_and_in_memory() {
+        let root = std::env::temp_dir().join(format!("jm-retry-{}", uuid::Uuid::new_v4()));
+        let path = root.join("queue.json");
+        let mut queue = DownloadQueue::load(path.clone()).unwrap();
+        let mut old = entry(1, DownloadTaskState::Failed);
+        old.snapshot.error_message = Some("original".into());
+        let original = queue.insert(old).unwrap();
+        let mut retry = entry(1, DownloadTaskState::Pending);
+        retry.archive_on_completion = true;
+        queue.path = path.join("cannot-write");
+        assert!(queue.insert_many(vec![retry], true).is_err());
+        for stored in [
+            queue.entries(),
+            DownloadQueue::load(path).unwrap().entries(),
+        ] {
+            assert_eq!(stored[0].snapshot.task_id, original.task_id);
+            assert_eq!(
+                stored[0].snapshot.error_message.as_deref(),
+                Some("original")
+            );
+            assert!(!stored[0].archive_on_completion);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -903,7 +956,7 @@ mod tests {
 
         // 原件恢复可读后必须重新使用原件；未确认可清理前保留备用副本。
         let primary_file = QueueFile {
-            version: QUEUE_FORMAT_VERSION,
+            version: 1,
             tasks: vec![entry(1, DownloadTaskState::Paused)],
         };
         std::fs::write(&path, serde_json::to_vec_pretty(&primary_file).unwrap()).unwrap();
@@ -1023,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_queue_validation_rejects_duplicates_and_changed_settings() {
+    fn backups_reject_duplicate_chapters_and_keep_original_roots() {
         let download = entry(1, DownloadTaskState::Paused);
         let settings = download.settings.clone();
         let duplicate = serde_json::to_value(QueueFile {
@@ -1031,21 +1084,24 @@ mod tests {
             tasks: vec![download.clone(), download.clone()],
         })
         .unwrap();
-        assert!(DownloadQueue::parse_backup_entries(Some(&duplicate), &settings).is_err());
+        assert!(DownloadQueue::parse_backup_entries(Some(&duplicate), 2).is_err());
         let valid = serde_json::to_value(QueueFile {
             version: 1,
             tasks: vec![download],
         })
         .unwrap();
         assert_eq!(
-            DownloadQueue::parse_backup_entries(Some(&valid), &settings)
+            DownloadQueue::parse_backup_entries(Some(&valid), 2)
                 .unwrap()
                 .len(),
             1
         );
         let mut changed = settings;
         changed.download_dir = PathBuf::from("other");
-        assert!(DownloadQueue::parse_backup_entries(Some(&valid), &changed).is_err());
+        let entries = DownloadQueue::parse_backup_entries(Some(&valid), 2).unwrap();
+        assert!(entries[0].resumed_state(&changed).is_err());
+        assert!(DownloadQueue::parse_backup_entries(None, 2).is_err());
+        assert!(DownloadQueue::parse_backup_entries(Some(&serde_json::Value::Null), 2).is_err());
     }
 
     #[test]
@@ -1110,12 +1166,13 @@ mod resumed_state_tests {
         let current = DownloadSettings::from(&Config::default(std::path::Path::new("library")));
         let old = current.clone();
         let stored = StoredDownload {
+            archive_on_completion: false,
             settings: old,
             snapshot: DownloadTaskSnapshot {
                 task_id: "old".into(),
                 revision: 0,
                 state: DownloadTaskState::Paused,
-                comic: Box::new(Comic::default()),
+                comic: Arc::new(Comic::default()),
                 chapter_info: Box::new(ChapterInfo {
                     chapter_id: 1,
                     chapter_title: "第1话".into(),

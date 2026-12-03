@@ -35,6 +35,7 @@ mod file_fingerprint;
 mod image_data;
 mod jm_client;
 mod library_catalog;
+mod library_sources;
 mod logger;
 mod network_check;
 mod network_state;
@@ -86,6 +87,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             daily_check_in,
             create_download_task,
             get_download_tasks,
+            get_archive_snapshot,
             get_startup_notices,
             promote_comic_archive,
             pause_download_task,

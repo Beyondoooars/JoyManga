@@ -85,8 +85,21 @@ pub struct LibraryImportsCommittedEvent {
 
 /// 下载完成后的 CBZ 自动整合（合并为单文件 / 逐话命名）过程事件。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ComicArchiveEvent {
+    pub root: PathBuf,
+    pub revision: u64,
+    pub change: ArchiveChange,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct ComicArchiveSnapshot {
+    pub revision: u64,
+    pub events: Vec<ComicArchiveEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
-pub enum ComicArchiveEvent {
+pub enum ArchiveChange {
     #[serde(rename_all = "camelCase")]
     Start {
         comic_id: i64,

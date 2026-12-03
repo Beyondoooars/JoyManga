@@ -67,6 +67,14 @@ pub fn get_startup_notices(app: AppHandle) -> Vec<String> {
         .messages()
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn get_archive_snapshot(
+    state: tauri::State<'_, crate::archive_finalize::ArchiveFinalizeState>,
+) -> crate::events::ComicArchiveSnapshot {
+    state.snapshot()
+}
+
 /// 对已下载的漫画登记手动整本 CBZ 整理。
 /// 供书库的手动「整理为整本」入口使用；下载完成后的自动整理由任务管线触发。
 #[tauri::command(async)]

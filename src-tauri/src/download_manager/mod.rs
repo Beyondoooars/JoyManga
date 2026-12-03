@@ -214,7 +214,7 @@ impl DownloadManager {
                 crate::network_state::should_pause_restored_download(config.download_only_wifi),
             )
         };
-        let recoverable_archives = if only_comic.is_none() {
+        let mut recoverable_archives = if only_comic.is_none() {
             self.app
                 .state::<crate::archive_intents::ArchiveIntentStore>()
                 .recoverable_ids(
@@ -232,6 +232,20 @@ impl DownloadManager {
         } else {
             indexmap::IndexSet::new()
         };
+        if only_comic.is_none() {
+            recoverable_archives.extend(
+                entries
+                    .iter()
+                    .filter(|e| {
+                        e.archive_on_completion
+                            && e.settings == settings
+                            && e.snapshot.state == DownloadTaskState::Completed
+                            && e.snapshot.stage == TaskStage::Done
+                    })
+                    .map(|e| e.snapshot.comic.id),
+            );
+        }
+        let mut prepared = HashMap::new();
         let mut pending = Vec::new();
         let mut failed = Vec::new();
         let mut deferred_comics = HashSet::new();
@@ -248,6 +262,17 @@ impl DownloadManager {
                     | DownloadTaskState::Cancelled
             ) || tasks.contains_key(&entry.snapshot.chapter_info.chapter_id)
             {
+                continue;
+            }
+            if entry.settings != settings {
+                if matches!(
+                    entry.snapshot.state,
+                    DownloadTaskState::Downloading | DownloadTaskState::Pending
+                ) {
+                    let mut snapshot = entry.snapshot;
+                    snapshot.state = DownloadTaskState::Paused;
+                    failed.push(snapshot);
+                }
                 continue;
             }
             if self
@@ -269,10 +294,19 @@ impl DownloadManager {
                 if pause_for_metered && resumed_state == DownloadTaskState::Pending {
                     resumed_state = DownloadTaskState::Paused;
                 }
+                let book = match prepared.entry(Arc::as_ptr(&entry.snapshot.comic)) {
+                    std::collections::hash_map::Entry::Occupied(book) => Arc::clone(book.get()),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        let mut book = (*entry.snapshot.comic).clone();
+                        book.apply_download_dir(&settings)?;
+                        Arc::clone(slot.insert(Arc::new(book)))
+                    }
+                };
                 let mut task = DownloadTask::new(
                     self.app.clone(),
-                    *entry.snapshot.comic.clone(),
+                    book,
                     entry.snapshot.chapter_info.chapter_id,
+                    settings.clone(),
                 )?;
                 // 重建时沿用持久化身份，保存失败也不会留下无法写回队列的新任务。
                 task.task_id = task_id;
@@ -316,6 +350,7 @@ impl DownloadManager {
             .iter()
             .map(|task| StoredDownload {
                 snapshot: task.snapshot(),
+                archive_on_completion: true,
                 settings: task.settings.clone(),
             })
             .collect();
@@ -335,7 +370,9 @@ impl DownloadManager {
                 .state::<crate::download_queue::StartupNotices>()
                 .extend([format!("{title}：{error:#}")]);
         }
-        self.queue.update_many(failed);
+        for snapshot in self.queue.update_many(failed) {
+            let _ = DownloadTaskEvent::Create(snapshot).emit(&self.app);
+        }
         if !deferred_comics.is_empty() {
             self.app
                 .state::<crate::download_queue::StartupNotices>()
@@ -419,6 +456,18 @@ impl DownloadManager {
             state.ensure_download_allowed(comic.id)?;
         }
         let mut pending = Vec::new();
+        let settings = DownloadSettings::from(&*self.app.get_config().read());
+        anyhow::ensure!(
+            settings
+                .download_dir
+                .metadata()
+                .context("无法访问下载任务的书库目录")?
+                .is_dir(),
+            "下载任务的书库位置不是目录"
+        );
+        let mut comic = comic;
+        comic.apply_download_dir(&settings)?;
+        let comic = Arc::new(comic);
         let mut seen = std::collections::HashSet::new();
         for &chapter_id in chapter_ids {
             if !seen.insert(chapter_id)
@@ -429,7 +478,19 @@ impl DownloadManager {
                 result.skipped += 1;
                 continue;
             }
-            match DownloadTask::new(self.app.clone(), comic.clone(), chapter_id) {
+            if self.queue.foreign_unfinished(chapter_id, &settings) {
+                result.failed.push((
+                    chapter_id,
+                    "任务属于另一书库，请切回原目录或先取消原任务".to_owned(),
+                ));
+                continue;
+            }
+            match DownloadTask::new(
+                self.app.clone(),
+                comic.clone(),
+                chapter_id,
+                settings.clone(),
+            ) {
                 Ok(task) => pending.push(task),
                 Err(error) => result
                     .failed
@@ -443,6 +504,7 @@ impl DownloadManager {
             .iter()
             .map(|task| StoredDownload {
                 snapshot: task.snapshot(),
+                archive_on_completion: true,
                 settings: task.settings.clone(),
             })
             .collect();
@@ -452,7 +514,7 @@ impl DownloadManager {
             .as_ref()
             .map(|(client, identity)| client.guard_current_session(identity, "下载收藏夹"))
             .transpose()?;
-        if let Err(error) = self.queue.insert_many(entries.clone(), true) {
+        if let Err(error) = self.queue.insert_many(entries, true) {
             result.failed.extend(
                 pending
                     .iter()
@@ -460,23 +522,7 @@ impl DownloadManager {
             );
             return Ok(result);
         }
-        // 所有模式都已统一为整本合并，已有同根意图无需重复写盘。
-        if let Err(error) = self
-            .app
-            .state::<crate::archive_intents::ArchiveIntentStore>()
-            .set_auto(comic.id, &pending[0].settings.download_dir)
-        {
-            self.queue
-                .remove_many(&entries)
-                .with_context(|| format!("保存归档设置失败：{error:#}；撤销本批下载任务也失败"))?;
-            result.failed.extend(pending.iter().map(|task| {
-                (
-                    task.chapter_info.chapter_id,
-                    format!("保存归档设置失败：{error:#}"),
-                )
-            }));
-            return Ok(result);
-        }
+        // 自动归档意图与新任务同文件提交，失败时旧任务仍在。
         for task in &pending {
             result.created += 1;
             tasks.insert(task.chapter_info.chapter_id, task.clone());
@@ -564,6 +610,11 @@ impl DownloadManager {
                 .map_err(anyhow::Error::msg)?;
             let tasks = self.download_tasks.write();
             let Some(task) = tasks.get(&chapter_id) else {
+                let settings = DownloadSettings::from(&*self.app.get_config().read());
+                anyhow::ensure!(
+                    !self.queue.foreign_unfinished(chapter_id, &settings),
+                    "任务属于另一书库，请切回原目录后继续"
+                );
                 return Err(anyhow!("未找到章节ID为`{chapter_id}`的下载任务"));
             };
             task.settings

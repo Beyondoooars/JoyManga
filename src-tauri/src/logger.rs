@@ -10,7 +10,7 @@ use tracing_appender::{
 };
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
-    fmt::{layer, time::LocalTime, MakeWriter},
+    fmt::{layer, time::LocalTime, writer::BoxMakeWriter, MakeWriter},
     layer::SubscriberExt,
     registry::LookupSpan,
     util::SubscriberInitExt,
@@ -184,8 +184,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
         crate::crash::set_dir(&dir);
     }
     // 输出到文件
-    let (file_layer, guard) = create_file_layer(app, level)?;
-    let (reloadable_file_layer, reload_handle) = tracing_subscriber::reload::Layer::new(file_layer);
+    let (writer, guard) = create_file_writer(app, level)?;
+    let (reloadable_file_layer, install) = reloadable_file_output(writer, level_filter(level));
     // 输出到控制台（显式限级，避免 Off/Info 下仍格式化 TRACE）
     let console_level = if cfg!(debug_assertions) {
         LevelFilter::DEBUG
@@ -222,19 +222,16 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
             // 若交错执行，会把当前层的 guard 换成另一层的，丢弃后写入线程被关闭，
             // 文件日志会静默停止。
             let _reload_guard = RELOAD_LOCK.lock();
+            let guard_cell = GUARD.get().context("GUARD未初始化")?;
+            #[cfg(windows)]
             if level != LogLevel::Off {
-                // 先切到空层并释放旧句柄：Windows 上若旧文件刚被删除（DELETE_PENDING），
-                // 旧 WorkerGuard 未释放前重开同名文件会报拒绝访问。
-                if let Ok((off_layer, _)) = create_file_layer(&app, LogLevel::Off) {
-                    let _ = reload_handle.reload(off_layer);
-                }
-                if let Some(guard_cell) = GUARD.get() {
-                    *guard_cell.lock() = None;
-                }
+                // Windows DELETE_PENDING 文件必须释放旧线程的句柄才能重新打开。
+                install(BoxMakeWriter::new(std::io::sink), LevelFilter::OFF)?;
+                *guard_cell.lock() = None;
             }
-            let (file_layer, guard) = create_file_layer(&app, level)?;
-            reload_handle.reload(file_layer).context("reload失败")?;
-            *GUARD.get().context("GUARD未初始化")?.lock() = guard;
+            let (writer, guard) = create_file_writer(&app, level)?;
+            install(writer, level_filter(level))?;
+            *guard_cell.lock() = guard;
             Ok(())
         })
     });
@@ -245,7 +242,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     }
     tauri::async_runtime::spawn(auto_cleanup_logs_task(app.clone()));
     // 启动时清理一次过期日志，避免 Off 期间堆积的崩溃报告长期占位。
-    // 这是启动阶段唯一的清理入口（create_file_layer 已不再顺带清理）。
+    // 这是启动阶段唯一的清理入口（创建日志写入器时不进行清理）。
     if let Ok(dir) = logs_dir(app) {
         cleanup_managed_logs(
             &dir,
@@ -306,25 +303,41 @@ fn level_filter(level: LogLevel) -> LevelFilter {
     }
 }
 
-fn create_file_layer<S>(
+/// 注册后的过滤层持有订阅器分配的 FilterId。切换目录仅替换输出及其等级。
+fn reloadable_file_output<S>(
+    writer: BoxMakeWriter,
+    filter: LevelFilter,
+) -> (
+    impl Layer<S>,
+    impl Fn(BoxMakeWriter, LevelFilter) -> anyhow::Result<()> + Send + Sync,
+)
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    let output = layer()
+        .with_writer(writer)
+        .with_timer(LocalTime::rfc_3339())
+        .with_ansi(false)
+        .with_file(true)
+        .with_line_number(true)
+        .with_filter(filter);
+    let (output, handle) = tracing_subscriber::reload::Layer::new(output);
+    (output, move |writer, filter| {
+        handle
+            .modify(|layer| {
+                *layer.inner_mut().writer_mut() = writer;
+                *layer.filter_mut() = filter;
+            })
+            .context("更新文件日志输出失败")
+    })
+}
+
+fn create_file_writer(
     app: &AppHandle,
     level: LogLevel,
-) -> anyhow::Result<(Box<dyn Layer<S> + Send + Sync>, Option<WorkerGuard>)>
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-{
-    // 关闭收集时返回占位用的sink layer，不创建也不输出日志文件。
-    // 必须带上 OFF 过滤：全局 target 过滤放行 TRACE，否则每条 trace/debug 仍会
-    // 完整格式化（含时区转换）后再丢进 io::sink，关闭日志并不能省下 CPU。
+) -> anyhow::Result<(BoxMakeWriter, Option<WorkerGuard>)> {
     if level == LogLevel::Off {
-        let sink_layer = layer()
-            .with_writer(std::io::sink)
-            .with_timer(LocalTime::rfc_3339())
-            .with_ansi(false)
-            .with_file(true)
-            .with_line_number(true)
-            .with_filter(LevelFilter::OFF);
-        return Ok((Box::new(sink_layer), None));
+        return Ok((BoxMakeWriter::new(std::io::sink), None));
     }
     // 注意：这里不做日志清理。清理只发生在启动（init）、定时任务与用户手动清理时；
     // 若放在这里，watcher 每次收到文件删除事件都会触发一次全量扫描并顺带删掉
@@ -337,14 +350,7 @@ where
         .build(&logs_dir)
         .context("创建RollingFileAppender失败")?;
     let (non_blocking_appender, guard) = tracing_appender::non_blocking(file_appender);
-    let file_layer = layer()
-        .with_writer(non_blocking_appender)
-        .with_timer(LocalTime::rfc_3339())
-        .with_ansi(false)
-        .with_file(true)
-        .with_line_number(true)
-        .with_filter(level_filter(level));
-    Ok((Box::new(file_layer), Some(guard)))
+    Ok((BoxMakeWriter::new(non_blocking_appender), Some(guard)))
 }
 
 async fn file_log_watcher(app: AppHandle) {
@@ -638,6 +644,32 @@ fn resolve_logs_dir(app: &AppHandle) -> anyhow::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_output_keeps_the_registered_filter_and_updates_its_threshold() {
+        let dir = std::env::temp_dir().join(format!("jm-log-switch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("first.log");
+        let second = dir.join("second.log");
+        let writer = |path| BoxMakeWriter::new(std::fs::File::create(path).unwrap());
+        let (layer, install) = reloadable_file_output(writer(&first), LevelFilter::INFO);
+        tracing::subscriber::with_default(Registry::default().with(layer), || {
+            tracing::info!("before switch");
+            install(writer(&second), LevelFilter::WARN).unwrap();
+            tracing::info!("below threshold");
+            tracing::warn!("after switch");
+            install(BoxMakeWriter::new(std::io::sink), LevelFilter::OFF).unwrap();
+            tracing::error!("logging off");
+        });
+        assert!(std::fs::read_to_string(first)
+            .unwrap()
+            .contains("before switch"));
+        let second = std::fs::read_to_string(second).unwrap();
+        assert!(second.contains("after switch"));
+        assert!(!second.contains("below threshold") && !second.contains("logging off"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use std::fs::File;
     use std::io::Write;
 

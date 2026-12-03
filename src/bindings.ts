@@ -60,6 +60,7 @@ export const commands = {
   createDownloadTask: (comic: Comic, chapterId: number, cbzMode: CbzMode | null) =>
     typedError<null, CommandError>(__TAURI_INVOKE('create_download_task', { comic, chapterId, cbzMode })),
   getDownloadTasks: () => __TAURI_INVOKE<DownloadTaskSnapshot[]>('get_download_tasks'),
+  getArchiveSnapshot: () => __TAURI_INVOKE<ComicArchiveSnapshot>('get_archive_snapshot'),
   getStartupNotices: () => __TAURI_INVOKE<string[]>('get_startup_notices'),
   /**
    *  对已下载的漫画登记手动整本 CBZ 整理。
@@ -151,6 +152,48 @@ export type ApiDomainPreset = {
   label: string
   domain: string
 }
+
+export type ArchiveChange =
+  | {
+      event: 'Start'
+      data: {
+        comicId: number
+        comicTitle: string
+        mode: CbzMode
+        runId: number
+        total: number
+      }
+    }
+  | {
+      event: 'Progress'
+      data: {
+        comicId: number
+        runId: number
+        stage: ArchiveStage
+        current: number
+        total: number
+      }
+    }
+  | {
+      event: 'End'
+      data: {
+        comicId: number
+        comicTitle: string
+        mode: CbzMode
+        archivePath: string
+        runId: number
+      }
+    }
+  | {
+      event: 'Error'
+      data: {
+        comicId: number
+        comicTitle: string
+        message: string
+        runId: number
+        failure: TaskFailure
+      }
+    }
 
 /**  归档整合的子阶段。 */
 export type ArchiveStage = 'collecting' | 'sorting' | 'packing' | 'finalizing' | 'cleaning'
@@ -250,47 +293,16 @@ export type Comic = {
 }
 
 /**  下载完成后的 CBZ 自动整合（合并为单文件 / 逐话命名）过程事件。 */
-export type ComicArchiveEvent =
-  | {
-      event: 'Start'
-      data: {
-        comicId: number
-        comicTitle: string
-        mode: CbzMode
-        runId: number
-        total: number
-      }
-    }
-  | {
-      event: 'Progress'
-      data: {
-        comicId: number
-        runId: number
-        stage: ArchiveStage
-        current: number
-        total: number
-      }
-    }
-  | {
-      event: 'End'
-      data: {
-        comicId: number
-        comicTitle: string
-        mode: CbzMode
-        archivePath: string
-        runId: number
-      }
-    }
-  | {
-      event: 'Error'
-      data: {
-        comicId: number
-        comicTitle: string
-        message: string
-        runId: number
-        failure: TaskFailure
-      }
-    }
+export type ComicArchiveEvent = {
+  root: string
+  revision: number
+  change: ArchiveChange
+}
+
+export type ComicArchiveSnapshot = {
+  revision: number
+  events: ComicArchiveEvent[]
+}
 
 export type ComicInFavorite = {
   id: number
@@ -502,11 +514,34 @@ export type DownloadTaskEvent =
       }
     }
 
-export type DownloadTaskSnapshot = {
+export type DownloadTaskSnapshot<
+  C = {
+    id: number
+    name: string
+    addtime: string
+    description: string
+    total_views: string
+    likes: string
+    chapterInfos: ChapterInfo[]
+    series_id: string
+    comment_total: string
+    author: string[]
+    tags: string[]
+    works: string[]
+    actors: string[]
+    related_list: RelatedListRespData[]
+    liked: boolean
+    is_favorite: boolean
+    is_aids: boolean
+    isDownloaded?: boolean | null
+    comicDownloadDir?: string | null
+    localCoverData?: string | null
+  },
+> = {
   taskId: string
   revision: number
   state: DownloadTaskState
-  comic: Comic
+  comic: C
   chapterInfo: ChapterInfo
   downloadedImgCount: number
   totalImgCount: number

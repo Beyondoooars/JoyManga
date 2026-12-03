@@ -397,6 +397,7 @@ impl ArchiveIntentStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn set_auto(&self, comic_id: i64, root: &Path) -> anyhow::Result<()> {
         let canonical = root
             .canonicalize()

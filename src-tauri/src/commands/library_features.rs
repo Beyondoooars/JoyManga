@@ -16,7 +16,6 @@ use crate::types::Comic;
 use crate::utils;
 
 mod import;
-pub(super) use import::read_committed_book;
 pub(crate) use import::read_external_comic;
 pub(crate) use import::recover_interrupted_imports;
 
@@ -131,7 +130,7 @@ fn remove_library_comic_blocking(
     let comic = if delete_files {
         manager.cancel_downloads_for_removal(&removal);
         Some(
-            super::library_commands::find_local_comic_at(app, removal.root(), comic_id, true)
+            crate::library_sources::find_local_comic_at(app, removal.root(), comic_id, true)
                 .map_err(|err| CommandError::from("读取本地漫画失败", err))?
                 .0,
         )
@@ -147,6 +146,7 @@ fn remove_library_comic_blocking(
         &app.state::<ArchiveIntentStore>(),
     )
     .map_err(|err| CommandError::from("移除漫画失败", err))?;
+    manager.queue.settle_archived(removal.root(), comic_id);
     tracing::info!(comic_id, delete_files, "移除书库记录成功");
     Ok(())
 }

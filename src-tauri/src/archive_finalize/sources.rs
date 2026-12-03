@@ -238,24 +238,7 @@ fn archive_pages_equal(old: impl std::io::Read, new: impl std::io::Read) -> std:
 
 /// 解析整本合并的目标路径：优先 `<本子名>.cbz`，被其他漫画占用时回退 `[JM{id}]` 后缀。
 pub(super) fn resolve_merged_target(root: &Path, comic: &Comic) -> anyhow::Result<PathBuf> {
-    const MAX_TOTAL_BYTES: usize = 180;
-    let title = utils::filename_filter(&comic.name);
-    let title = if title.is_empty() {
-        format!("comic-{}", comic.id)
-    } else {
-        title
-    };
-
-    let plain = root.join(format!(
-        "{}.cbz",
-        utils::truncate_utf8_by_bytes(&title, MAX_TOTAL_BYTES.saturating_sub(".cbz".len()))
-    ));
-    let id_suffix = format!(" [JM{}].cbz", comic.id);
-    let with_id = root.join(format!(
-        "{}{}",
-        utils::truncate_utf8_by_bytes(&title, MAX_TOTAL_BYTES.saturating_sub(id_suffix.len())),
-        id_suffix
-    ));
+    let [plain, with_id] = crate::library_sources::merged_archive_paths(root, comic);
     if available_archive_target(&plain, comic.id)? {
         return Ok(plain);
     }
@@ -627,7 +610,7 @@ mod tests {
 
     #[test]
     fn archive_scan_waits_for_an_unreadable_wider_target_and_rescans_the_same_path() {
-        use crate::commands::library_commands::scan_downloaded_comics;
+        use crate::library_sources::scan_downloaded_comics;
 
         let scratch =
             std::env::temp_dir().join(format!("jm-archive-scan-{}", uuid::Uuid::new_v4()));
@@ -665,20 +648,27 @@ mod tests {
                 .unwrap();
             let partial = scan_downloaded_comics(&root).unwrap();
             assert!(partial.io_gap.is_some());
-            assert!(partial.require_archive_completeness().is_err());
+            assert!(partial.require_archive_completeness(&root, 8).is_err());
             assert!(resolve_merged_target(&root, &comic).is_err());
             drop(locked);
             assert_eq!(std::fs::read(&target).unwrap(), original);
             scan_downloaded_comics(&root)
                 .unwrap()
-                .require_archive_completeness()
+                .require_archive_completeness(&root, 8)
                 .unwrap();
         }
 
+        let unrelated = root.join("unrelated.cbz");
+        std::fs::write(&unrelated, b"not a zip").unwrap();
+        scan_downloaded_comics(&root)
+            .unwrap()
+            .require_archive_completeness(&root, 8)
+            .unwrap();
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"not a zip");
         std::fs::write(&target, b"unreadable during scan").unwrap();
         let partial = scan_downloaded_comics(&root).unwrap();
         assert_eq!(partial.comics[0].chapter_infos[0].chapter_id, 802);
-        assert!(partial.require_archive_completeness().is_err());
+        assert!(partial.require_archive_completeness(&root, 8).is_err());
         assert!(resolve_merged_target(&root, &comic).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"unreadable during scan");
         assert!(loose.is_file());
@@ -692,7 +682,7 @@ mod tests {
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();
         let scanned = scan_downloaded_comics(&root).unwrap();
-        scanned.require_archive_completeness().unwrap();
+        scanned.require_archive_completeness(&root, 8).unwrap();
         let comic = scanned
             .comics
             .into_iter()

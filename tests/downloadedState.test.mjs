@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ref } from 'vue'
+import { createLibrary } from '../src/store/library.ts'
 import { createPinia } from 'pinia'
 import { commands, events } from '../src/bindings.ts'
 import { useStore } from '../src/store.ts'
@@ -330,4 +332,29 @@ test('diagnosis failure preserves the last diagnosis and can be retried', async 
   await previous
   assert.equal(store.libraryDiagnosis, null)
   assert.equal(store.libraryDiagnosisError, '')
+})
+
+test('archive progress survives missed start and snapshots and late events respect the library root', () => {
+  const selected = ref({ id: 23, isDownloaded: false, comicDownloadDir: null, chapterInfos: [] })
+  const root = ref('A')
+  const library = createLibrary(selected, () => root.value)
+  const event = (root, revision, name, fields) => ({
+    root, revision, change: { event: name, data: { comicId: 23, runId: 1, ...fields } },
+  })
+  const progress = event('A', 4, 'Progress', { stage: 'packing', current: 1, total: 2 })
+  library.handleArchiveSnapshot({ revision: 4, events: [progress] })
+  assert.equal(library.isArchiving(23), true)
+  root.value = 'B'
+  assert.equal(library.isArchiving(23), false)
+  library.handleArchiveEvent(event('A', 5, 'End', { archivePath: '/A/23.cbz' }))
+  assert.equal(selected.value.comicDownloadDir, null)
+  assert.equal(library.isComicDownloaded(23), false)
+  const error = event('B', 8, 'Error', { failure: { message: 'B error' } })
+  library.handleArchiveEvent(error)
+  library.handleArchiveSnapshot({ revision: 7, events: [] })
+  assert.equal(library.archiveFailure(23).message, 'B error')
+  library.handleArchiveEvent(event('B', 6, 'End', { archivePath: '/B/old.cbz' }))
+  assert.equal(library.archiveFailure(23).message, 'B error')
+  library.handleArchiveSnapshot({ revision: 9, events: [] })
+  assert.equal(library.archiveFailure(23), undefined)
 })
