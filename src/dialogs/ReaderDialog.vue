@@ -2,15 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { commands, type ChapterReaderData, type ChapterNavInfo, type ReadingDirection, type ReadingMode } from '../bindings.ts'
 import { useStore } from '../store.ts'
+import ReaderPageGrid from './ReaderPageGrid.vue'
 import { getErrorMessage } from '../utils/errors.ts'
 import { imageUrlFor } from '../utils/imageCache.ts'
-import { bookmarkId, type ReadingBookmark, type ReadingProgress } from '../utils/readingState.ts'
+import { bookmarkId, type BookViewer, type ReadingBookmark, type ReadingProgress } from '../utils/readingState.ts'
 import {
   PhX,
   PhCaretLeft,
   PhCaretRight,
-  PhArrowsHorizontal,
-  PhArrowsVertical,
+  PhSlidersHorizontal,
   PhBookmarkSimple,
   PhListBullets,
   PhCornersOut,
@@ -49,12 +49,13 @@ function toggleFullscreen() {
 }
 
 function toggleHud() {
+  if (panel.value) { panel.value = null; return }
   hudVisible.value = !hudVisible.value
 }
 
 useBackHandler(() => {
-  if (bookmarksShowing.value) {
-    bookmarksShowing.value = false
+  if (panel.value) {
+    panel.value = null
     return true
   }
   store.closeReader()
@@ -69,15 +70,26 @@ const imageErrors = ref<Map<string, string>>(new Map())
 // 阅读进度写入防抖（见 saveProgress / flushProgress）
 let progressSaveTimer: ReturnType<typeof setTimeout> | undefined
 let pendingProgress: ReadingProgress | undefined
-const bookmarksShowing = ref(false)
+const panel = ref<'bookmarks' | 'settings' | 'pages' | null>(null)
+
+function togglePanel(next: NonNullable<typeof panel.value>) {
+  panel.value = panel.value === next ? null : next
+}
 let chapterGeneration = 0
 
 const currentPage = ref(1)
 
-// 阅读排版：单页翻页 / 上下滚动。偏好来自设置，可在阅读器头部临时切换。
-const readingMode = ref<ReadingMode>(store.config?.readingMode ?? 'Paginated')
-/// 阅读方向与翻页决策集中在 utils/readerNav.ts，这里只做状态绑定。
-const readingDirection = computed<ReadingDirection>(() => store.config?.readingDirection ?? 'RightToLeft')
+const bookViewer = computed<BookViewer | 'default'>({
+  get: () => store.readingState.bookViewers?.[String(store.activeReaderTarget?.comicId)] ?? 'default',
+  set: (mode) => {
+    const id = store.activeReaderTarget?.comicId
+    if (id !== undefined) store.setBookViewer(id, mode === 'default' ? null : mode)
+  },
+})
+const readingMode = computed<ReadingMode>(() => bookViewer.value === 'default'
+  ? store.config?.readingMode ?? 'Paginated' : bookViewer.value === 'Scroll' ? 'Scroll' : 'Paginated')
+const readingDirection = computed<ReadingDirection>(() => bookViewer.value === 'RightToLeft' || bookViewer.value === 'LeftToRight'
+  ? bookViewer.value : store.config?.readingDirection ?? 'RightToLeft')
 
 const readerWindow = useTemplateRef<HTMLElement>('readerWindow')
 let previousFocus: HTMLElement | null = null
@@ -123,7 +135,6 @@ const {
   isSwipingAnim,
   justSwiped,
   resetZoom,
-  cycleFitMode,
   onViewerDoubleClick,
   resetGestureState,
   onTouchStart,
@@ -139,25 +150,11 @@ const {
   onToggleHud: toggleHud,
 })
 
-// 设置页改动阅读方式后立刻同步（阅读器可能还开着）
-watch(
-  () => store.config?.readingMode,
-  (mode) => {
-    if (mode && mode !== readingMode.value) {
-      readingMode.value = mode
-      if (mode === 'Scroll') enterScrollMode()
-      else leaveScrollMode()
-    }
-  },
-)
-
-function toggleReadingMode() {
-  readingMode.value = readingMode.value === 'Paginated' ? 'Scroll' : 'Paginated'
-  if (store.config) store.config.readingMode = readingMode.value
+watch(readingMode, mode => {
   resetZoom()
-  if (readingMode.value === 'Scroll') enterScrollMode()
+  if (mode === 'Scroll') enterScrollMode()
   else leaveScrollMode()
-}
+})
 
 const currentImagePath = computed(() => {
   if (!chapterData.value) return null
@@ -276,7 +273,7 @@ async function loadChapter(target: NonNullable<typeof store.activeReaderTarget>)
   error.value = null
   // 换章时上一章的纠偏目标、观察器与手势状态已失效，统一清理
   resetScrollState(true)
-  bookmarksShowing.value = false
+  panel.value = null
   resetZoom()
   resetGestureState()
   currentPage.value = 1
@@ -336,7 +333,7 @@ function goToPage(page: number) {
 }
 
 function jumpToBookmark(bookmark: ReadingBookmark) {
-  bookmarksShowing.value = false
+  panel.value = null
   if (
     chapterData.value &&
     chapterData.value.comicId === bookmark.comicId &&
@@ -348,6 +345,12 @@ function jumpToBookmark(bookmark: ReadingBookmark) {
   const target = store.activeReaderTarget
   const token = target?.comicId === bookmark.comicId ? target.readerToken : undefined
   store.openReader(bookmark.comicId, bookmark.chapterId, bookmark.comicTitle, bookmark.page, token)
+}
+
+function selectPreview(page: number) {
+  goToPage(page)
+  panel.value = null
+  focusReader()
 }
 
 function onSliderUpdate(page: number) {
@@ -384,6 +387,7 @@ let volumeKeyWatch: (() => void) | undefined
 let unsubscribeVolumeKeys: (() => void) | undefined
 
 function runPageAction(action: PageAction): void {
+  if (panel.value) return
   // 滚动模式下「上一页/下一页」是滚动一屏，而不是切换单页显示
   if (readingMode.value === 'Scroll') {
     scrollByViewport(action === 'next' ? 1 : -1)
@@ -430,6 +434,13 @@ watch(loading, (isLoading) => {
 }, { flush: 'post' })
 
 function handleKeyDown(e: KeyboardEvent) {
+  if (panel.value && e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    panel.value = null
+    focusReader()
+    return
+  }
   if (!store.activeReaderTarget || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
   const target = e.target as HTMLElement | null
   if (usesOwnPageKeys(target) || (e.key === ' ' && target?.closest?.('button, [role="button"], summary'))) return
@@ -449,7 +460,7 @@ watch(
       flushProgress()
       chapterGeneration++
       resetScrollState(true)
-      bookmarksShowing.value = false
+      panel.value = null
       resetZoom()
       resetGestureState()
       imageErrors.value.clear()
@@ -536,25 +547,11 @@ onUnmounted(() => {
             :title="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'" @click="toggleCurrentBookmark">
             <PhBookmarkSimple :size="18" :weight="currentIsBookmarked ? 'fill' : 'regular'" />
           </button>
-          <button type="button" :class="['action-btn', { active: bookmarksShowing }]"
-            title="查看本书书签" @click="bookmarksShowing = !bookmarksShowing"><PhListBullets :size="18" /></button>
+          <button type="button" :class="['action-btn', { active: panel === 'bookmarks' }]"
+            title="查看本书书签" @click="togglePanel('bookmarks')"><PhListBullets :size="18" /></button>
 
-          <button
-            v-if="readingMode === 'Paginated'"
-            type="button"
-            :class="['action-btn', { active: fitMode !== 'width' }]"
-            :title="`适配：${FIT_MODE_LABELS[fitMode]}（点击切换）`"
-            @click="cycleFitMode">
-            <PhArrowsHorizontal :size="18" />
-          </button>
-
-          <button
-            type="button"
-            :class="['action-btn', { active: readingMode === 'Scroll' }]"
-            :title="readingMode === 'Scroll' ? '切换到单页翻页' : '切换到上下滚动'"
-            @click="toggleReadingMode">
-            <PhArrowsVertical :size="18" />
-          </button>
+          <button type="button" :class="['action-btn', { active: panel === 'settings' }]" title="阅读设置" aria-label="阅读设置"
+            :aria-expanded="panel === 'settings'" @click="togglePanel('settings')"><PhSlidersHorizontal :size="18" /></button>
 
           <button
             type="button"
@@ -576,7 +573,7 @@ onUnmounted(() => {
 
       <!-- Viewer Body -->
       <div v-if="store.readingPersistenceError" class="reading-notice" role="alert">{{ store.readingPersistenceError }}</div>
-      <aside v-if="bookmarksShowing" class="reader-bookmarks">
+      <aside v-if="panel === 'bookmarks'" class="reader-bookmarks">
         <div class="bookmark-heading">本书书签 <span>{{ comicBookmarks.length }} 个</span></div>
         <p v-if="!comicBookmarks.length">点击顶部书签按钮保存当前页。</p>
         <div v-for="bookmark in comicBookmarks" :key="bookmark.id" class="bookmark-row">
@@ -585,6 +582,21 @@ onUnmounted(() => {
           </button>
           <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)"><PhX :size="14" /></button>
         </div>
+      </aside>
+      <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
+        <label>本书阅读方式
+          <select v-model="bookViewer">
+            <option value="default">跟随全局设置</option>
+            <option value="RightToLeft">单页 · 从右往左</option>
+            <option value="LeftToRight">单页 · 从左往右</option>
+            <option value="Scroll">上下滚动</option>
+          </select>
+        </label>
+        <label v-if="readingMode === 'Paginated'">图片适配
+          <select v-model="fitMode" @change="resetZoom">
+            <option v-for="(label, mode) in FIT_MODE_LABELS" :key="mode" :value="mode">{{ label }}</option>
+          </select>
+        </label>
       </aside>
       <main class="reader-body">
         <div v-if="loading" class="reader-loading">
@@ -690,6 +702,9 @@ onUnmounted(() => {
         </template>
       </main>
 
+      <ReaderPageGrid v-if="panel === 'pages' && chapterData" :key="chapterData.chapterId"
+        :paths="chapterData.imagePaths" :page="currentPage" @close="panel = null" @select="selectPreview" />
+
       <!-- Window Footer -->
       <footer
         v-show="hudVisible"
@@ -705,9 +720,10 @@ onUnmounted(() => {
               :format-tooltip="(val: number) => `第 ${val} / ${chapterData?.totalImages || 0} 页`"
               class="page-slider"
               @update-value="onSliderUpdate" />
-            <span class="page-indicator">
+            <button type="button" class="page-indicator" title="本章页面" aria-label="打开本章页面缩略图"
+              :aria-expanded="panel === 'pages'" @click="togglePanel('pages')">
               <strong>{{ currentPage }}</strong> / {{ chapterData.totalImages }}
-            </span>
+            </button>
           </div>
         </div>
       </footer>
@@ -716,6 +732,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.page-indicator { background: transparent; border: 0; min-height: 40px; padding: 0 6px; cursor: pointer; }
+.reader-settings { display: grid; gap: 14px; }
+.reader-settings label { display: grid; gap: 6px; color: #e4e6ed; font-size: 13px; }
+.reader-settings select { background: #303645; color: #fff; border: 1px solid #586073; border-radius: 6px; min-height: 40px; font: inherit; padding: 4px 8px; }
 .reader-bookmarks { position: absolute; top: 60px; right: 18px; width: min(320px, 85vw); max-height: 50vh; overflow: auto; padding: 18px; background: #252934; border: 1px solid #3c4250; border-radius: 14px; z-index: 20; box-shadow: 0 16px 40px #0006; }
 .bookmark-heading { display: flex; justify-content: space-between; font-weight: 700; }
 .bookmark-heading span, .reader-bookmarks p { color: #a9afbf; font-size: 12px; }
@@ -832,6 +852,8 @@ onUnmounted(() => {
   flex: 1 1 0;
   min-height: 0;
   position: relative;
+  /* 翻页热区只在正文内叠放，不能拦截浮层控件的点击。 */
+  z-index: 0;
   overflow: hidden;
   display: flex;
   align-items: center;

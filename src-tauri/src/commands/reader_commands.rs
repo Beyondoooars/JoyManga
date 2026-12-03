@@ -495,14 +495,32 @@ pub fn serve_image(
             );
         }
     };
-    match read_page_bytes(app, &file_path) {
+    let thumbnail = url
+        .query_pairs()
+        .any(|(key, value)| key == "thumb" && value == "1");
+    let result = if thumbnail {
+        // 同时只读取和解码一张预览原图，浏览器和协议响应只接收缩小后的 JPEG。
+        static THUMBNAIL_DECODE: Mutex<()> = Mutex::new(());
+        let _guard = THUMBNAIL_DECODE.lock();
+        read_page_bytes(app, &file_path).and_then(|(bytes, _)| {
+            let image = crate::image_data::decode_image_limited(&bytes)?;
+            Ok((crate::image_data::encode_thumbnail(&image)?, "image/jpeg"))
+        })
+    } else {
+        read_page_bytes(app, &file_path)
+    };
+    match result {
         Ok((bytes, mime)) => {
-            clear_image_error(&file_path);
+            if !thumbnail {
+                clear_image_error(&file_path);
+            }
             respond(200, mime, None, bytes)
         }
         Err(error) => {
             let (status, code, user_message) = classify_image_error(&error);
-            record_image_error(&file_path, &user_message);
+            if !thumbnail {
+                record_image_error(&file_path, &user_message);
+            }
             tracing::warn!(status, code, error = %error, "读取阅读器图片失败");
             respond(
                 status,

@@ -526,6 +526,7 @@ window.__uiFixtureInvoke = async (command, args) => {
       rawIds: rawComics.map((comic) => comic.id), ids: lastScannedIds })
     return { comics: structuredClone(visible), complete: true, root: config.downloadDir, revision: libraryRevision }
   }
+  if (command === 'get_archive_snapshot') return { revision: 0, events: [] }
   if (command === 'get_download_tasks') return structuredClone(tasks)
   if (command === 'save_config') {
     const previousRoot = config.downloadDir

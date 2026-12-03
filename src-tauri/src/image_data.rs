@@ -161,9 +161,33 @@ pub fn decode_image_limited(bytes: &[u8]) -> anyhow::Result<image::DynamicImage>
     reader.decode().context("解码图片失败")
 }
 
+pub(crate) fn encode_thumbnail(image: &image::DynamicImage) -> anyhow::Result<Vec<u8>> {
+    let mut output = Cursor::new(Vec::new());
+    image
+        .thumbnail(240, 320)
+        .write_to(&mut output, image::ImageFormat::Jpeg)?;
+    Ok(output.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_preview_is_a_bounded_jpeg_for_tall_and_wide_pages() {
+        use image::GenericImageView;
+        for (w, h) in [(720, 3600), (2048, 512)] {
+            let page = image::DynamicImage::new_rgb8(w, h);
+            let thumbnail = encode_thumbnail(&page).unwrap();
+            assert_eq!(
+                image::guess_format(&thumbnail).unwrap(),
+                image::ImageFormat::Jpeg
+            );
+            let (width, height) = image::load_from_memory(&thumbnail).unwrap().dimensions();
+            assert!(width <= 240 && height <= 320);
+            assert_eq!(width * h, height * w);
+        }
+    }
 
     fn minimal_png_header(width: u32, height: u32) -> Vec<u8> {
         use image::ImageEncoder;

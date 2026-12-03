@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ProgressData } from '../../../types.ts'
+import { groupTransfers } from '../../../utils/transferGroups.ts'
+import TransferGroupRow from './TransferGroupRow.vue'
 import { ref, watch, computed } from 'vue'
 import { commands, DownloadTaskState } from '../../../bindings.ts'
 import { ProgressProps, useDialog, useMessage } from 'naive-ui'
@@ -30,27 +31,18 @@ const pendingActions = ref(new Set<number>())
 const selectedIds = ref<Set<number>>(new Set())
 const selectionMode = ref(false)
 
-const stateOrder: Record<DownloadTaskState, number> = {
-  Downloading: 0,
-  Pending: 1,
-  Paused: 2,
-  Failed: 3,
-  Completed: 4,
-  Cancelled: 5,
-}
+const onlyFailed = ref(false)
+const groups = computed(() => groupTransfers(store.progresses, 'uncompleted'))
+const visibleGroups = computed(() => onlyFailed.value ? groups.value.filter(group => group.failed > 0) : groups.value)
+const uncompletedProgresses = computed(() => groups.value.flatMap(group => group.entries))
+const visibleTasks = computed(() => onlyFailed.value
+  ? uncompletedProgresses.value.filter(([, task]) => task.state === 'Failed')
+  : uncompletedProgresses.value)
 
-const uncompletedProgresses = computed<[number, ProgressData][]>(() =>
-  Array.from(store.progresses.entries())
-    .filter(([, { state }]) => state !== 'Completed' && state !== 'Cancelled')
-    .sort(
-      (a, b) =>
-        (stateOrder[a[1].state] ?? 9) - (stateOrder[b[1].state] ?? 9) ||
-        (a[1].createdSeq ?? 0) - (b[1].createdSeq ?? 0) ||
-        a[0] - b[0],
-    ),
-)
+watch(onlyFailed, clearSelection)
+watch(() => uncompletedProgresses.value.length, count => { if (!count) onlyFailed.value = false })
 
-watch(uncompletedProgresses, (list) => {
+watch(visibleTasks, (list) => {
   if (list.length === 0) {
     if (selectedIds.value.size > 0) selectedIds.value.clear()
     selectionMode.value = false
@@ -82,7 +74,7 @@ function toggleSelect(chapterId: number) {
 }
 
 const allSelected = computed(
-  () => uncompletedProgresses.value.length > 0 && selectedIds.value.size >= uncompletedProgresses.value.length,
+  () => visibleTasks.value.length > 0 && selectedIds.value.size >= visibleTasks.value.length,
 )
 
 function toggleSelectAll() {
@@ -90,7 +82,7 @@ function toggleSelectAll() {
   if (allSelected.value) {
     selectedIds.value.clear()
   } else {
-    selectedIds.value = new Set(uncompletedProgresses.value.map(([chapterId]) => chapterId))
+    selectedIds.value = new Set(visibleTasks.value.map(([chapterId]) => chapterId))
   }
 }
 
@@ -331,11 +323,11 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
           </button>
         </template>
         <template v-else>
-          <button v-if="hasActiveTasks" type="button" class="batch-btn" :disabled="batchOperating" @click="pauseAll">
+          <button v-if="hasActiveTasks && !onlyFailed" type="button" class="batch-btn" :disabled="batchOperating" @click="pauseAll">
             <PhPause :size="13" weight="bold" />
             全部暂停
           </button>
-          <button v-if="hasPausedTasks" type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeAll">
+          <button v-if="hasPausedTasks && !onlyFailed" type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeAll">
             <PhCaretRight :size="13" weight="bold" />
             全部继续
           </button>
@@ -343,74 +335,79 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             <PhArrowClockwise :size="13" weight="bold" />
             重试失败
           </button>
-          <button type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="cancelAll">全部取消</button>
+          <button v-if="hasFailedTasks || onlyFailed" type="button" class="batch-btn" :aria-pressed="onlyFailed" @click="onlyFailed = !onlyFailed">{{ onlyFailed ? '显示全部' : '只看失败' }}</button>
+          <button v-if="!onlyFailed" type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="cancelAll">全部取消</button>
         </template>
       </div>
 
       <div class="task-list">
-        <div
-          v-for="[chapterId, { state, comic, chapterInfo, percentage, indicator, failure, errorMessage }] in uncompletedProgresses"
-          :key="chapterId"
-          class="task-card"
-          :class="{ 'is-selected': selectedIds.has(chapterId), 'is-failed': state === 'Failed' }"
-          :aria-selected="selectionMode ? selectedIds.has(chapterId) : undefined"
-          @click="(event) => handleCardClick(event, chapterId)"
-          @dblclick="() => handleProgressDoubleClick(state, chapterId)"
-          @pointerdown="(event) => startPress(event, chapterId)"
-          @pointermove="movePress"
-          @pointerup="endPress"
-          @pointerleave="endPress"
-          @pointercancel="endPress">
-          <div class="task-head">
-            <span class="task-state-icon" :data-state="state">
-              <PhCloudArrowDown v-if="state === 'Downloading'" :size="14" weight="bold" />
-              <PhClock v-else-if="state === 'Pending'" :size="14" weight="bold" />
-              <PhPause v-else-if="state === 'Paused'" :size="14" weight="bold" />
-              <PhWarningCircle v-else-if="state === 'Failed'" :size="14" weight="bold" />
-            </span>
-            <div class="task-titles">
-              <strong :title="comic.name">{{ comic.name }}</strong>
-              <span :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</span>
-            </div>
-            <span v-if="selectionMode" class="task-check" :class="{ 'is-on': selectedIds.has(chapterId) }" aria-hidden="true"></span>
-            <span class="task-indicator">{{ indicator }}</span>
-            <button
-              v-if="!selectionMode"
-              type="button"
-              class="task-action-btn"
-              :class="{ 'is-failed': state === 'Failed', 'is-paused': state === 'Paused' }"
-              :disabled="pendingActions.has(chapterId)"
-              :title="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
-              :aria-label="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
-              @click.stop="handleProgressDoubleClick(state, chapterId)">
-              <PhPause v-if="state === 'Downloading' || state === 'Pending'" :size="13" weight="bold" />
-              <PhCaretRight v-else-if="state === 'Paused'" :size="13" weight="fill" />
-              <PhArrowClockwise v-else-if="state === 'Failed'" :size="13" weight="bold" />
-            </button>
-          </div>
+        <p v-if="onlyFailed && !visibleGroups.length" role="status">当前没有失败章节。</p>
+        <TransferGroupRow v-for="group in visibleGroups" :key="group.comicId" :group="group" :only-failed="onlyFailed">
+          <template #default="{ entries }">
+            <div
+              v-for="[chapterId, { state, chapterInfo, percentage, indicator, failure, errorMessage }] in entries"
+              :key="chapterId"
+              class="task-card"
+              :class="{ 'is-selected': selectedIds.has(chapterId), 'is-failed': state === 'Failed' }"
+              :aria-selected="selectionMode ? selectedIds.has(chapterId) : undefined"
+              @click="(event) => handleCardClick(event, chapterId)"
+              @dblclick="() => handleProgressDoubleClick(state, chapterId)"
+              @pointerdown="(event) => startPress(event, chapterId)"
+              @pointermove="movePress"
+              @pointerup="endPress"
+              @pointerleave="endPress"
+              @pointercancel="endPress">
+              <div class="task-head">
+                <span class="task-state-icon" :data-state="state">
+                  <PhCloudArrowDown v-if="state === 'Downloading'" :size="14" weight="bold" />
+                  <PhClock v-else-if="state === 'Pending'" :size="14" weight="bold" />
+                  <PhPause v-else-if="state === 'Paused'" :size="14" weight="bold" />
+                  <PhWarningCircle v-else-if="state === 'Failed'" :size="14" weight="bold" />
+                </span>
+                <div class="task-titles">
+                  <strong :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</strong>
+                </div>
+                <span v-if="selectionMode" class="task-check" :class="{ 'is-on': selectedIds.has(chapterId) }" aria-hidden="true"></span>
+                <span class="task-indicator">{{ indicator }}</span>
+                <button
+                  v-if="!selectionMode"
+                  type="button"
+                  class="task-action-btn"
+                  :class="{ 'is-failed': state === 'Failed', 'is-paused': state === 'Paused' }"
+                  :disabled="pendingActions.has(chapterId)"
+                  :title="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
+                  :aria-label="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
+                  @click.stop="handleProgressDoubleClick(state, chapterId)">
+                  <PhPause v-if="state === 'Downloading' || state === 'Pending'" :size="13" weight="bold" />
+                  <PhCaretRight v-else-if="state === 'Paused'" :size="13" weight="fill" />
+                  <PhArrowClockwise v-else-if="state === 'Failed'" :size="13" weight="bold" />
+                </button>
+              </div>
 
-          <n-progress
-            v-if="!isNaN(percentage)"
-            class="task-progress"
-            :status="stateToStatus(state)"
-            :percentage="percentage"
-            :processing="state === 'Downloading'"
-            :show-indicator="false"
-            :height="4" />
+              <n-progress
+                v-if="!isNaN(percentage)"
+                class="task-progress"
+                :status="stateToStatus(state)"
+                :percentage="percentage"
+                :processing="state === 'Downloading'"
+                :show-indicator="false"
+                :height="4" />
 
-          <div v-if="state === 'Failed'" class="task-error" @dblclick.stop @mousedown.stop @pointerdown.stop>
-            <div v-if="failure" class="task-failure-meta">{{ describeFailure(failure) }}</div>
-            <div role="status">{{ failure?.message || errorMessage || '下载失败，请重试或查看日志' }}</div>
-            <div class="task-error-actions">
-              <button type="button" class="tiny-btn" :disabled="pendingActions.has(chapterId)" @click.stop="handleProgressDoubleClick(state, chapterId)">
-                {{ pendingActions.has(chapterId) ? '正在重试…' : '重试 / 补全' }}
-              </button>
-              <button type="button" class="tiny-btn is-ghost" :disabled="pendingActions.has(chapterId)" @click.stop="removeFailedTask(chapterId)">
-                移除任务
-              </button>
+              <div v-if="state === 'Failed'" class="task-error" @dblclick.stop @mousedown.stop @pointerdown.stop>
+                <div v-if="failure" class="task-failure-meta">{{ describeFailure(failure) }}</div>
+                <div role="status">{{ failure?.message || errorMessage || '下载失败，请重试或查看日志' }}</div>
+                <div class="task-error-actions">
+                  <button type="button" class="tiny-btn" :disabled="pendingActions.has(chapterId)" @click.stop="handleProgressDoubleClick(state, chapterId)">
+                    {{ pendingActions.has(chapterId) ? '正在重试…' : '重试 / 补全' }}
+                  </button>
+                  <button type="button" class="tiny-btn is-ghost" :disabled="pendingActions.has(chapterId)" @click.stop="removeFailedTask(chapterId)">
+                    移除任务
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          </template>
+        </TransferGroupRow>
       </div>
     </template>
   </div>

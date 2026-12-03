@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { type ProgressData } from '../../../types.ts'
+import { groupTransfers } from '../../../utils/transferGroups.ts'
+import TransferGroupRow from './TransferGroupRow.vue'
 import { computed } from 'vue'
 import { useStore } from '../../../store.ts'
 import { type Comic } from '../../../bindings.ts'
@@ -10,11 +11,8 @@ import { useMessage } from 'naive-ui'
 const store = useStore()
 const message = useMessage()
 
-const completedProgresses = computed<[number, ProgressData][]>(() =>
-  Array.from(store.progresses.entries())
-    .filter(([, { state }]) => state === 'Completed')
-    .sort((a, b) => (b[1].updatedSeq ?? 0) - (a[1].updatedSeq ?? 0) || b[0] - a[0]),
-)
+const groups = computed(() => groupTransfers(store.progresses, 'completed'))
+const chapterCount = computed(() => groups.value.reduce((sum, group) => sum + group.completed, 0))
 
 function clearCompleted() {
   store.clearCompletedProgresses()
@@ -38,7 +36,7 @@ async function showComicDir(comic: Comic) {
 
 <template>
   <div class="completed-pane">
-    <div v-if="completedProgresses.length === 0" class="jm-empty transfer-empty">
+    <div v-if="chapterCount === 0" class="jm-empty transfer-empty">
       <div class="jm-empty-icon is-muted"><PhCheckCircle :size="28" weight="duotone" /></div>
       <strong>暂无已完成任务</strong>
       <p>下载完成的章节会保留在这里，方便回看。</p>
@@ -46,7 +44,7 @@ async function showComicDir(comic: Comic) {
 
     <template v-else>
       <div class="completed-head">
-        <span>共 {{ completedProgresses.length }} 个已完成章节</span>
+        <span>共 {{ chapterCount }} 个已完成章节</span>
         <button type="button" class="clear-btn" @click="clearCompleted">
           <PhTrash :size="13" />
           清空记录
@@ -54,29 +52,32 @@ async function showComicDir(comic: Comic) {
       </div>
 
       <div class="completed-list">
-        <div
-          v-for="[chapterId, { comic, chapterInfo }] in completedProgresses"
-          :key="chapterId"
-          class="completed-card">
-          <div class="completed-copy">
-            <strong :title="comic.name">{{ comic.name }}</strong>
-            <span :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</span>
-          </div>
-          <div class="completed-actions">
-            <button type="button" class="row-action is-brand" :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`" @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
-              <PhBookOpen :size="17" />
-            </button>
-            <button
-              v-if="comic.comicDownloadDir"
-              type="button"
-              class="row-action"
-              aria-label="复制下载目录"
-              title="复制下载目录"
-              @click="showComicDir(comic)">
-              <PhFolderOpen :size="17" />
-            </button>
-          </div>
-        </div>
+        <TransferGroupRow v-for="group in groups" :key="group.comicId" :group="group" completed-tab>
+          <template #default="{ entries }">
+            <div
+              v-for="[chapterId, { comic, chapterInfo }] in entries"
+              :key="chapterId"
+              class="completed-card">
+              <div class="completed-copy">
+                <strong :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</strong>
+              </div>
+              <div class="completed-actions">
+                <button type="button" class="row-action is-brand" :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`" @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
+                  <PhBookOpen :size="17" />
+                </button>
+                <button
+                  v-if="comic.comicDownloadDir"
+                  type="button"
+                  class="row-action"
+                  aria-label="复制下载目录"
+                  title="复制下载目录"
+                  @click="showComicDir(comic)">
+                  <PhFolderOpen :size="17" />
+                </button>
+              </div>
+            </div>
+          </template>
+        </TransferGroupRow>
       </div>
     </template>
   </div>

@@ -15,6 +15,7 @@ declare module 'vue' {
     DailyCheckInCard: typeof import('./components/DailyCheckInCard.vue')['default']
     DownloadAllFavoriteButton: typeof import('./components/DownloadAllFavoriteButton.vue')['default']
     FavoriteButton: typeof import('./components/FavoriteButton.vue')['default']
+    FavoriteUpdates: typeof import('./components/FavoriteUpdates.vue')['default']
     FloatLabelInput: typeof import('./components/FloatLabelInput.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
     NAvatar: typeof import('naive-ui')['NAvatar']

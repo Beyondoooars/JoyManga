@@ -434,6 +434,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   cursor: pointer;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  min-height: 2.7em;
 }
 
 .library-tile.is-selected .tile-title {

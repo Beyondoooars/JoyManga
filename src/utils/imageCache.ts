@@ -18,3 +18,7 @@ const IMAGE_HOST = 'http://jmimg.localhost'
 export function imageUrlFor(filePath: string, retryToken = 0): string {
   return `${IMAGE_HOST}/${encodeURIComponent(filePath)}${retryToken > 0 ? `?retry=${retryToken}` : ''}`
 }
+
+export function thumbnailUrlFor(filePath: string): string {
+  return imageUrlFor(filePath) + '?thumb=1'
+}

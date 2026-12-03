@@ -5,6 +5,7 @@ import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'
+import FavoriteUpdates from '../components/FavoriteUpdates.vue'
 import { PhArrowsClockwise, PhFolderSimple, PhHeart, PhSignIn, PhWarningCircle } from '@phosphor-icons/vue'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 
@@ -264,7 +265,11 @@ function pickFolder(folderId: number) {
             {{ option.label }}
           </button>
         </div>
-        <DownloadAllFavoriteButton :folder-id="folderIdSelected" />
+        <div class="favorite-download-actions">
+          <FavoriteUpdates v-if="store.userProfile?.uid" :key="JSON.stringify([store.userProfile.uid, store.sessionEpoch, folderIdSelected])"
+            :uid="store.userProfile.uid" :folder-id="folderIdSelected" :label="activeFolderLabel" :epoch="store.sessionEpoch" :disabled="loading || syncing" />
+          <DownloadAllFavoriteButton :folder-id="folderIdSelected" />
+        </div>
       </div>
 
       <div class="jm-scroll favorite-scroll">
@@ -356,6 +361,8 @@ function pickFolder(folderId: number) {
 </template>
 
 <style scoped>
+.favorite-download-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.favorite-actions { flex-wrap: wrap; }
 .favorite-page {
   display: flex;
   height: 100%;
