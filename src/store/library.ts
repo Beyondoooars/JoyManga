@@ -1,5 +1,5 @@
 import { computed, ref, type Ref } from 'vue'
-import { commands, type ArchiveStage, type Comic, type ComicArchiveEvent, type LibraryDiagnosis, type TaskFailure } from '../bindings.ts'
+import { commands, type ArchiveStage, type Comic, type ComicArchiveEvent, type ComicArchiveSnapshot, type LibraryDiagnosis, type TaskFailure } from '../bindings.ts'
 import type { ProgressData } from '../types.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 
@@ -153,95 +153,89 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     invalidateDownloadedLibrary()
   }
 
-  // 正在执行 CBZ 自动整合（合并/命名整理）的漫画：下载完成前不可阅读打开的窗口期。
-  // runId 用来隔离重试：旧运行迟到的进度/结束事件不能覆盖新运行。
-  const archivingComics = ref(
-    new Map<number, { runId: number; stage: ArchiveStage; current: number; total: number }>(),
-  )
-  // 最近一次整合失败按漫画保留，成功或下一次开始后清除；只在本次会话内有效。
-  const archiveFailures = ref(new Map<number, TaskFailure>())
+  const archiveStates = ref(new Map<string, ComicArchiveEvent>())
+  const lastArchiveRevision = new Map<string, number>()
+  let archiveSnapshotRevision = 0
+  const archiveKey = (event: ComicArchiveEvent) => JSON.stringify([event.root, event.change.data.comicId])
 
-  function isArchiving(comicId: number) {
-    return archivingComics.value.has(comicId)
-  }
-
-  function archiveFailure(comicId: number) {
-    return archiveFailures.value.get(comicId)
-  }
-
-  function handleArchiveEvent(payload: ComicArchiveEvent) {
-    const { comicId } = payload.data
-    switch (payload.event) {
-      case 'Start':
-        archiveFailures.value.delete(comicId)
-        archivingComics.value.set(comicId, {
-          runId: payload.data.runId,
-          stage: 'collecting',
-          current: 0,
-          total: payload.data.total,
+  const archivingComics = computed(() => {
+    const active = new Map<number, { runId: number; stage: ArchiveStage; current: number; total: number }>()
+    for (const { root, change } of archiveStates.value.values()) {
+      if (root !== getLibraryRoot()) continue
+      if (change.event === 'Start' || change.event === 'Progress') {
+        active.set(change.data.comicId, {
+          runId: change.data.runId, total: change.data.total,
+          stage: change.event === 'Start' ? 'collecting' : change.data.stage,
+          current: change.event === 'Start' ? 0 : change.data.current,
         })
-        break
-      case 'Progress': {
-        const state = archivingComics.value.get(comicId)
-        if (!state || state.runId !== payload.data.runId) break
-        state.stage = payload.data.stage
-        state.current = payload.data.current
-        state.total = payload.data.total
-        break
-      }
-      case 'End': {
-        const state = archivingComics.value.get(comicId)
-        if (state && state.runId !== payload.data.runId) break
-        archivingComics.value.delete(comicId)
-        archiveFailures.value.delete(comicId)
-        markComicDownloaded(comicId)
-        if (pickedComic.value?.id === comicId && payload.data.archivePath) {
-          pickedComic.value.isDownloaded = true
-          pickedComic.value.comicDownloadDir = payload.data.archivePath
-          for (const chapter of pickedComic.value.chapterInfos) {
-            if (chapter.isDownloaded) chapter.chapterDownloadDir = payload.data.archivePath
-          }
-        }
-        // 整合会重写书库文件（合并成整本 CBZ 或改名），列表必须重新扫描；
-        // 不在书库页时只做陈旧标记，由可见页的单一调度入口扫描。
-        invalidateDownloadedLibrary()
-        break
-      }
-      case 'Error': {
-        const state = archivingComics.value.get(comicId)
-        if (state && state.runId !== payload.data.runId) break
-        archivingComics.value.delete(comicId)
-        archiveFailures.value.set(comicId, payload.data.failure)
-        console.error('整合失败', payload.data.message, payload.data.failure)
-        break
       }
     }
+    return active
+  })
+  function isArchiving(comicId: number) { return archivingComics.value.has(comicId) }
+
+  function archiveFailure(comicId: number): TaskFailure | undefined {
+    const change = archiveStates.value.get(JSON.stringify([getLibraryRoot(), comicId]))?.change
+    return change?.event === 'Error' ? change.data.failure : undefined
+  }
+
+  function handleArchiveSnapshot(snapshot: ComicArchiveSnapshot) {
+    if (snapshot.revision < archiveSnapshotRevision) return
+    archiveSnapshotRevision = snapshot.revision
+    for (const [key, event] of archiveStates.value) {
+      if (event.revision <= snapshot.revision) archiveStates.value.delete(key)
+    }
+    for (const [key, revision] of lastArchiveRevision) {
+      if (revision <= snapshot.revision) {
+        lastArchiveRevision.delete(key)
+      }
+    }
+    for (const event of snapshot.events) {
+      const key = archiveKey(event)
+      if (!lastArchiveRevision.has(key)) archiveStates.value.set(key, event)
+    }
+  }
+
+  function handleArchiveEvent(event: ComicArchiveEvent) {
+    const key = archiveKey(event)
+    if (event.revision <= Math.max(archiveSnapshotRevision, lastArchiveRevision.get(key) ?? 0)) return
+    lastArchiveRevision.set(key, event.revision)
+    const change = event.change
+    if (change.event !== 'End') {
+      archiveStates.value.set(key, event)
+      return
+    }
+    archiveStates.value.delete(key)
+    if (event.root !== getLibraryRoot()) return
+    const { comicId, archivePath } = change.data
+    markComicDownloaded(comicId)
+    if (pickedComic.value?.id === comicId) {
+      pickedComic.value.isDownloaded = true
+      pickedComic.value.comicDownloadDir = archivePath
+      for (const chapter of pickedComic.value.chapterInfos) {
+        if (chapter.isDownloaded) chapter.chapterDownloadDir = archivePath
+      }
+    }
+    invalidateDownloadedLibrary()
   }
 
   function applyCompletedDownload(progressData: ProgressData, libraryChanged = true) {
     const comicId = progressData.comic.id
     const comicDownloadDir = progressData.comic.comicDownloadDir
+    const root = getLibraryRoot()
+    if (!libraryChanged || (root !== undefined && root !== comicDownloadDir)) return
 
     if (pickedComic.value?.id === comicId) {
-      if (libraryChanged) {
-        pickedComic.value.isDownloaded = true
-      }
-      if (comicDownloadDir !== undefined && comicDownloadDir !== null) {
-        pickedComic.value.comicDownloadDir = comicDownloadDir
-      }
+      pickedComic.value.isDownloaded = true
+      if (comicDownloadDir != null) pickedComic.value.comicDownloadDir = comicDownloadDir
       const chapter = pickedComic.value.chapterInfos.find(
         ({ chapterId }) => chapterId === progressData.chapterInfo.chapterId,
       )
-      if (chapter !== undefined) {
-        Object.assign(chapter, progressData.chapterInfo, { isDownloaded: true })
-      }
+      if (chapter) Object.assign(chapter, progressData.chapterInfo, { isDownloaded: true })
     }
 
-    // 只在实时完成时更新会话入库标记与刷新标脏；冷启动历史队列还原不代表文件仍在磁盘上。
-    if (libraryChanged) {
-      markComicDownloaded(comicId)
-      invalidateDownloadedLibrary()
-    }
+    markComicDownloaded(comicId)
+    invalidateDownloadedLibrary()
   }
 
   return {
@@ -263,7 +257,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     refreshLibraryDiagnosis,
     archivingComics,
     isArchiving,
-    archiveFailures,
+    handleArchiveSnapshot,
     archiveFailure,
     handleArchiveEvent,
     handleImportsCommitted,

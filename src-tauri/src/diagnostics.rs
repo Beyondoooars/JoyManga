@@ -195,22 +195,26 @@ pub fn build_report(
     frontend_logs: Option<Vec<String>>,
 ) -> anyhow::Result<DiagnosticsReport> {
     let config = app.get_config().read().clone();
-    let queue = app
-        .get_download_manager()
-        .snapshots()
-        .into_iter()
-        .map(QueueTaskInfo::from)
+    let entries = app.get_download_manager().queue.entries();
+    let mut intent_ids: std::collections::BTreeSet<_> = entries
+        .iter()
+        .filter(|e| e.archive_on_completion && e.snapshot.state != DownloadTaskState::Cancelled)
+        .map(|e| e.snapshot.comic.id)
         .collect();
-    let archive_intents = app
-        .try_state::<ArchiveIntentStore>()
-        .map(|store| {
-            store
-                .entries()
-                .into_iter()
-                .map(|(comic_id, mode)| ArchiveIntentInfo { comic_id, mode })
-                .collect()
+    if let Some(store) = app.try_state::<ArchiveIntentStore>() {
+        intent_ids.extend(store.entries().into_iter().map(|(id, _)| id));
+    }
+    let archive_intents = intent_ids
+        .into_iter()
+        .map(|comic_id| ArchiveIntentInfo {
+            comic_id,
+            mode: CbzMode::Merge,
         })
-        .unwrap_or_default();
+        .collect();
+    let queue = entries
+        .into_iter()
+        .map(|entry| QueueTaskInfo::from(entry.snapshot))
+        .collect();
     let mut notes = Vec::new();
     if let Some(startup) = app.try_state::<crate::download_queue::StartupNotices>() {
         notes.extend(startup.messages());

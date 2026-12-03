@@ -92,12 +92,12 @@ pub(crate) struct DownloadTask {
 }
 
 impl DownloadTask {
-    pub(crate) fn new(app: AppHandle, mut comic: Comic, chapter_id: i64) -> anyhow::Result<Self> {
-        let settings = DownloadSettings::from(&*app.get_config().read());
-        comic
-            .apply_download_dir(&settings)
-            .context(format!("漫画`{}`更新`download_dir`字段失败", comic.name))?;
-
+    pub(crate) fn new(
+        app: AppHandle,
+        comic: Arc<Comic>,
+        chapter_id: i64,
+        settings: DownloadSettings,
+    ) -> anyhow::Result<Self> {
         let chapter_info = comic
             .chapter_infos
             .iter()
@@ -112,7 +112,7 @@ impl DownloadTask {
             task_id: uuid::Uuid::new_v4(),
             app: app.clone(),
             download_manager,
-            comic: Arc::new(comic),
+            comic,
             chapter_info: Arc::new(chapter_info),
             state_sender,
             downloaded_img_count: Arc::new(AtomicU32::new(0)),
@@ -666,7 +666,7 @@ impl DownloadTask {
             task_id: self.task_id.to_string(),
             revision: 0,
             state: *self.state_sender.borrow(),
-            comic: Box::new(self.comic.as_ref().clone()),
+            comic: self.comic.clone(),
             chapter_info: Box::new(self.chapter_info.as_ref().clone()),
             downloaded_img_count: self.downloaded_img_count.load(Ordering::Relaxed),
             total_img_count: self.total_img_count.load(Ordering::Relaxed),

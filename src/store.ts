@@ -13,7 +13,7 @@ export const useStore = defineStore('store', () => {
     openAccount: navigation.openAccount,
     getLibraryResetEpoch: (): number => library.downloadedLibraryResetEpoch.value,
   })
-  const { handleArchiveEvent, handleImportsCommitted, applyCompletedDownload, ...library } = createLibrary(
+  const { handleArchiveSnapshot, handleArchiveEvent, handleImportsCommitted, applyCompletedDownload, ...library } = createLibrary(
     session.pickedComic,
     (): string | undefined => configuration.authoritativeConfig.value?.downloadDir,
   )
@@ -45,6 +45,7 @@ export const useStore = defineStore('store', () => {
       stateUnlisteners.push(await events.sessionChangedEvent.listen(({ payload }) => session.applySession(payload)))
       stateUnlisteners.push(await events.comicArchiveEvent.listen(({ payload }) => handleArchiveEvent(payload)))
       stateUnlisteners.push(await events.favoriteChangedEvent.listen(({ payload }) => session.handleFavoriteChangedEvent(payload)))
+      handleArchiveSnapshot(await commands.getArchiveSnapshot())
       session.applySession(await commands.getSession())
       configuration.apiDomainPresets.value = await commands.getApiDomainPresets()
     })().catch((error) => {

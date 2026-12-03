@@ -19,7 +19,7 @@ pub(crate) use publication::recover_interrupted_imports;
 use publication::Fingerprint;
 pub(super) use publication::Publication;
 
-const MAX_CBZ_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(super) const MAX_CBZ_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 struct StagingDir(PathBuf, RefCell<Option<PathBuf>>);
 

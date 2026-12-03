@@ -10,7 +10,7 @@ use tauri_specta::Event;
 
 use crate::archive_intents::{ArchiveCleanupPlan, ArchiveIntentStore};
 use crate::errors::classify_failure;
-use crate::events::ComicArchiveEvent;
+use crate::events::{ArchiveChange, ComicArchiveEvent, ComicArchiveSnapshot};
 use crate::extensions::AppHandleExt;
 use crate::library_catalog::{
     catalog_path, DownloadedLibraryCache, LibraryCatalog, LibraryScanTicket, CATALOG_LOCK,
@@ -37,6 +37,59 @@ struct FinalizeRuns {
 #[derive(Default)]
 pub struct ArchiveFinalizeState {
     runs: Mutex<FinalizeRuns>,
+    status: Mutex<ArchiveStatus>,
+}
+
+#[derive(Default)]
+struct ArchiveStatus {
+    revision: u64,
+    latest: HashMap<(PathBuf, i64), ComicArchiveEvent>,
+}
+
+impl ArchiveStatus {
+    fn record(&mut self, root: &Path, change: ArchiveChange) -> ComicArchiveEvent {
+        let id = match &change {
+            ArchiveChange::Start { comic_id, .. }
+            | ArchiveChange::Progress { comic_id, .. }
+            | ArchiveChange::End { comic_id, .. }
+            | ArchiveChange::Error { comic_id, .. } => *comic_id,
+        };
+        self.revision += 1;
+        let event = ComicArchiveEvent {
+            root: root.to_owned(),
+            revision: self.revision,
+            change,
+        };
+        let key = (root.to_owned(), id);
+        if matches!(event.change, ArchiveChange::End { .. }) {
+            self.latest.remove(&key);
+        } else {
+            self.latest.insert(key, event.clone());
+        }
+        event
+    }
+
+    fn snapshot(&self) -> ComicArchiveSnapshot {
+        ComicArchiveSnapshot {
+            revision: self.revision,
+            events: self.latest.values().cloned().collect(),
+        }
+    }
+}
+
+impl ArchiveFinalizeState {
+    pub(crate) fn snapshot(&self) -> ComicArchiveSnapshot {
+        self.status.lock().snapshot()
+    }
+}
+
+fn publish(app: &AppHandle, root: &Path, change: ArchiveChange) {
+    let event = app
+        .state::<ArchiveFinalizeState>()
+        .status
+        .lock()
+        .record(root, change);
+    let _ = event.emit(app);
 }
 
 /// 删除漫画期间持有的整合互斥守卫；释放后解除对该漫画的整合封锁。
@@ -256,8 +309,7 @@ pub(crate) fn request_manual_finalize(
         expected_root,
     )?;
     let registered = (|| -> anyhow::Result<_> {
-        let prepared =
-            crate::commands::library_commands::find_archive_comic_at(app, &run.root, comic_id)?;
+        let prepared = crate::library_sources::find_archive_comic_at(app, &run.root, comic_id)?;
         app.state::<ArchiveIntentStore>()
             .set_manual(comic_id, &run.root)?;
         Ok(prepared)
@@ -304,6 +356,9 @@ fn finalize_comic_archive(
     if matches!(removed, Ok(true)) {
         // 删除事务先恢复目录记录。已提交的移除标记使剩余意图失效。
         intents.discard_for_removal(comic_id, root);
+        app.get_download_manager()
+            .queue
+            .settle_archived(root, comic_id);
         return;
     }
     let comic = match removed.and_then(|_| {
@@ -312,36 +367,42 @@ fn finalize_comic_archive(
                 return Ok(comic);
             }
         }
-        crate::commands::library_commands::find_archive_comic_at(app, root, comic_id)
-            .map(|(comic, _)| comic)
+        crate::library_sources::find_archive_comic_at(app, root, comic_id).map(|(comic, _)| comic)
     }) {
         Ok(comic) => comic,
         Err(error) => {
             tracing::error!(comic_id, error = %error, "归档最终整合：读取本地漫画失败");
             let failure = classify_failure(&error, TaskStage::Archiving);
-            let _ = ComicArchiveEvent::Error {
-                comic_id,
-                comic_title: format!("JM{comic_id}"),
-                message: failure.message.clone(),
-                run_id,
-                failure,
-            }
-            .emit(app);
+            publish(
+                app,
+                root,
+                ArchiveChange::Error {
+                    comic_id,
+                    comic_title: format!("JM{comic_id}"),
+                    message: failure.message.clone(),
+                    run_id,
+                    failure,
+                },
+            );
             return;
         }
     };
     let mode = CbzMode::Merge;
     let comic_title = comic.name.clone();
     let total = downloaded_chapter_count(&comic);
-    let _ = ComicArchiveEvent::Start {
-        comic_id,
-        comic_title: comic_title.clone(),
-        mode,
-        run_id,
-        total,
-    }
-    .emit(app);
-    let mut progress = ArchiveProgressReporter::new(app.clone(), comic_id, run_id, total);
+    publish(
+        app,
+        root,
+        ArchiveChange::Start {
+            comic_id,
+            comic_title: comic_title.clone(),
+            mode,
+            run_id,
+            total,
+        },
+    );
+    let mut progress =
+        ArchiveProgressReporter::new(app.clone(), root.clone(), comic_id, run_id, total);
 
     let result = root
         .canonicalize()
@@ -377,33 +438,41 @@ fn finalize_comic_archive(
             if intents
                 .complete_for_root(comic_id, root, rerun_pending, has_incomplete_tasks)
                 .is_ok()
-                && outcome.remaining_chapters
             {
-                // 重放只结算原提交。新完成的章节由同根补跑独立归档。
-                state.request_rerun(run);
+                if outcome.remaining_chapters {
+                    state.request_rerun(run);
+                } else if !rerun_pending {
+                    manager.queue.settle_archived(root, comic_id);
+                }
             }
             let archive_path = outcome.path;
-            let _ = ComicArchiveEvent::End {
-                comic_id,
-                comic_title,
-                mode,
-                archive_path,
-                run_id,
-            }
-            .emit(app);
+            publish(
+                app,
+                root,
+                ArchiveChange::End {
+                    comic_id,
+                    comic_title,
+                    mode,
+                    archive_path,
+                    run_id,
+                },
+            );
         }
         Err(error) => {
             let message = format!("{error:#}");
             tracing::error!(comic_id, error = %error, "归档最终整合失败");
             let failure = classify_failure(&error, TaskStage::Archiving);
-            let _ = ComicArchiveEvent::Error {
-                comic_id,
-                comic_title,
-                message,
-                run_id,
-                failure,
-            }
-            .emit(app);
+            publish(
+                app,
+                root,
+                ArchiveChange::Error {
+                    comic_id,
+                    comic_title,
+                    message,
+                    run_id,
+                    failure,
+                },
+            );
         }
     }
 }
@@ -428,6 +497,7 @@ fn downloaded_chapter_count(comic: &Comic) -> u32 {
 /// 100 章的合并不会因为逐章事件把前端刷爆。
 struct ArchiveProgressReporter {
     app: AppHandle,
+    root: PathBuf,
     comic_id: i64,
     run_id: u64,
     total: u32,
@@ -437,9 +507,10 @@ struct ArchiveProgressReporter {
 }
 
 impl ArchiveProgressReporter {
-    fn new(app: AppHandle, comic_id: i64, run_id: u64, total: u32) -> Self {
+    fn new(app: AppHandle, root: PathBuf, comic_id: i64, run_id: u64, total: u32) -> Self {
         Self {
             app,
+            root,
             comic_id,
             run_id,
             total,
@@ -460,14 +531,17 @@ impl ArchiveProgressReporter {
         self.stage = Some(stage);
         self.last_current = current;
         self.last_emit = Instant::now();
-        let _ = ComicArchiveEvent::Progress {
-            comic_id: self.comic_id,
-            run_id: self.run_id,
-            stage,
-            current,
-            total: self.total,
-        }
-        .emit(&self.app);
+        publish(
+            &self.app,
+            &self.root,
+            ArchiveChange::Progress {
+                comic_id: self.comic_id,
+                run_id: self.run_id,
+                stage,
+                current,
+                total: self.total,
+            },
+        );
     }
 }
 

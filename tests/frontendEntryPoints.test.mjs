@@ -567,6 +567,7 @@ test('a late import commit refreshes the current library pane independently of t
     receiveCommit = receive
     return () => {}
   })
+  t.mock.method(commands, 'getArchiveSnapshot', async () => ({ revision: 0, events: [] }))
   const getConfig = t.mock.method(commands, 'getConfig', async () => ({
     ...config, androidStorageInitialized: true, downloadDir: root,
   }))

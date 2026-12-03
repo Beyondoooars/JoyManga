@@ -5,7 +5,6 @@ use anyhow::{ensure, Context};
 use parking_lot::RwLock;
 use tauri::{AppHandle, Manager};
 
-use crate::commands::library_commands::scan_downloaded_comics;
 use crate::config::Config;
 use crate::config_updates::{write_guard, ConfigWriteGuard};
 use crate::errors::{CommandError, CommandResult};
@@ -16,6 +15,9 @@ use crate::library_catalog::{
     catalog_path, CommittedBookLocation, DownloadedLibraryCache, ExternalReaderLocation,
     LibraryCatalog, CATALOG_LOCK,
 };
+#[cfg(test)]
+use crate::library_sources::scan_downloaded_comics;
+use crate::library_sources::{known_cbz_paths, match_library_archive, read_committed_book};
 use crate::types::Comic;
 use crate::utils;
 
@@ -34,6 +36,8 @@ enum ImportOutcome {
         path: PathBuf,
         book_path: PathBuf,
     },
+    MatchedArchive(crate::library_sources::MatchedArchive),
+    RegisteredCopy(crate::library_catalog::RegisteredCbz, FileFingerprint),
     RegisterPath(PathBuf, FileFingerprint),
     Skipped,
 }
@@ -91,7 +95,13 @@ pub(super) fn import_batch(
             "请选择单个 CBZ 文件打开"
         );
     }
-    let prepared = prepare_imports(paths, &root.path, true)?;
+    let registrations = {
+        let guard = write_guard();
+        root.verify(config, &guard)?;
+        let _catalog = CATALOG_LOCK.lock();
+        LibraryCatalog::load(records_path)?.visible_imports(&root.path)
+    };
+    let prepared = prepare_with_registrations(paths, &root.path, true, &registrations)?;
     // prepared 在提交锁外创建并销毁；取消时只回收该批次的隐藏暂存目录。
     publish_imports(
         &prepared,
@@ -137,32 +147,42 @@ fn publish_imports(
         .filter(|(_, request)| cache.is_latest_external_reader_request(*request))
     {
         report.reader_target =
-            verify_reader_location(config, records_path, &location, |comic, chapter_paths| {
-                let chapter_ids: Vec<_> = comic
-                    .chapter_infos
-                    .iter()
-                    .filter(|chapter| chapter.is_downloaded == Some(true))
-                    .map(|chapter| chapter.chapter_id)
-                    .collect();
-                ensure!(!chapter_ids.is_empty(), "漫画没有可阅读的章节");
-                let target = ImportedReaderTarget {
-                    token: location.token.clone(),
-                    comic_id: comic.id,
-                    comic_title: comic.name,
-                    chapter_ids,
-                };
-                let published = cache.publish_external_reader(
-                    request,
-                    ExternalReaderLocation {
-                        chapter_paths,
-                        ..location.clone()
-                    },
-                );
-                Ok(published.then_some(target))
-            })
-            .context("导入已完成，但无法打开已入库的漫画")?;
+            publish_reader_target(config, records_path, cache, request, &location)
+                .context("导入已完成，但无法打开已入库的漫画")?;
     }
     Ok(report)
+}
+
+fn publish_reader_target(
+    config: &RwLock<Config>,
+    records_path: &Path,
+    cache: &DownloadedLibraryCache,
+    request: u64,
+    location: &ExternalReaderLocation,
+) -> anyhow::Result<Option<ImportedReaderTarget>> {
+    verify_reader_location(config, records_path, location, |comic, chapter_paths| {
+        let chapter_ids: Vec<_> = comic
+            .chapter_infos
+            .iter()
+            .filter(|chapter| chapter.is_downloaded == Some(true))
+            .map(|chapter| chapter.chapter_id)
+            .collect();
+        ensure!(!chapter_ids.is_empty(), "漫画没有可阅读的章节");
+        let target = ImportedReaderTarget {
+            token: location.token.clone(),
+            comic_id: comic.id,
+            comic_title: comic.name,
+            chapter_ids,
+        };
+        let published = cache.publish_external_reader(
+            request,
+            ExternalReaderLocation {
+                chapter_paths,
+                ..location.clone()
+            },
+        );
+        Ok(published.then_some(target))
+    })
 }
 
 fn verify_reader_location<T>(
@@ -176,7 +196,27 @@ fn verify_reader_location<T>(
         generation: location.root_generation,
     };
     root.verify(config, &write_guard())?;
-    let (mut comic, mut chapter_paths) = read_committed_book(&root.path, &location.book)?;
+    let (mut comic, mut chapter_paths) = if let Some(expected) = location.registered_fingerprint {
+        let record = {
+            let _guard = CATALOG_LOCK.lock();
+            let catalog = LibraryCatalog::load_for_scan(records_path)?;
+            registration(&catalog, location, expected)?
+        };
+        ensure!(
+            FileFingerprint::read(&record.path)? == Some(expected),
+            "已登记的漫画内容发生变化"
+        );
+        let comic = crate::library_catalog::registered_cbz_comic(&record)?;
+        let canonical = record.path.canonicalize()?;
+        let paths = comic
+            .chapter_infos
+            .iter()
+            .map(|c| (c.chapter_id, canonical.clone()))
+            .collect();
+        (comic, paths)
+    } else {
+        read_committed_book(&root.path, &location.book)?
+    };
     for chapter in &mut comic.chapter_infos {
         if !location.chapter_paths.is_empty()
             && chapter_paths.get(&chapter.chapter_id)
@@ -190,75 +230,6 @@ fn verify_reader_location<T>(
     verify_live_location(config, records_path, location, || {
         accept(comic, chapter_paths)
     })
-}
-
-pub(in crate::commands) fn read_committed_book(
-    root: &Path,
-    book: &CommittedBookLocation,
-) -> anyhow::Result<(Comic, HashMap<i64, PathBuf>)> {
-    let canonical_root = root.canonicalize().context("无法解析书库根目录")?;
-    let book_path = book
-        .book_path
-        .canonicalize()
-        .context("无法定位已导入的漫画")?;
-    ensure!(
-        book_path.starts_with(&canonical_root),
-        "导入作品不在当前书库中"
-    );
-    let comic = if book_path.is_dir() {
-        ensure!(
-            crate::comic_scanner::pending_import_journal(&book_path)?.is_none(),
-            "漫画导入尚未完成，请重试导入"
-        );
-        let metadata = book_path
-            .join("元数据.json")
-            .canonicalize()
-            .context("无法定位已导入漫画的元数据")?;
-        ensure!(
-            metadata.parent() == Some(book_path.as_path()),
-            "导入作品元数据不在漫画目录中"
-        );
-        match book
-            .archive_path
-            .as_ref()
-            .map(|archive| archive.canonicalize())
-            .transpose()
-        {
-            Ok(Some(archive)) => {
-                ensure!(
-                    archive.parent() == Some(book_path.as_path()) && archive.is_cbz(),
-                    "章节归档不在漫画目录中"
-                );
-                crate::comic_scanner::from_metadata_with_archive(&metadata, &archive)?
-            }
-            Err(error) => return Err(error).context("无法定位已导入漫画的归档"),
-            Ok(None) => Comic::from_metadata(&metadata)?,
-        }
-    } else {
-        ensure!(
-            book_path.parent() == Some(canonical_root.as_path()) && book_path.is_cbz(),
-            "导入作品不在当前书库中"
-        );
-        Comic::from_cbz(&book_path)?
-    };
-    ensure!(
-        comic.id == book.comic_id,
-        "已入库漫画的编号与导入内容不匹配"
-    );
-    let mut chapter_paths = HashMap::new();
-    for chapter in &comic.chapter_infos {
-        let Some(path) = &chapter.chapter_download_dir else {
-            continue;
-        };
-        let canonical = path.canonicalize()?;
-        ensure!(
-            canonical.starts_with(&canonical_root),
-            "章节文件不在当前书库中"
-        );
-        chapter_paths.insert(chapter.chapter_id, canonical);
-    }
-    ensure!(!chapter_paths.is_empty(), "漫画没有可阅读的章节");
-    Ok((comic, chapter_paths))
 }
 
 fn verify_live_location<T>(
@@ -281,7 +252,26 @@ fn verify_live_location<T>(
             .contains(&location.book.comic_id),
         "漫画已从当前书库移除"
     );
+    if let Some(expected) = location.registered_fingerprint {
+        registration(&catalog, location, expected)?;
+    }
     accept()
+}
+
+fn registration(
+    catalog: &LibraryCatalog,
+    location: &ExternalReaderLocation,
+    expected: FileFingerprint,
+) -> anyhow::Result<crate::library_catalog::RegisteredCbz> {
+    catalog
+        .visible_imports(&location.root)
+        .into_iter()
+        .find(|r| {
+            r.id == location.book.comic_id
+                && r.path == location.book.book_path
+                && r.fingerprint.is_none_or(|value| value == expected)
+        })
+        .context("外部归档的书库登记已变更")
 }
 
 pub(crate) fn read_external_comic<T>(
@@ -351,6 +341,7 @@ fn commit_imports(
     let mut published = Vec::new();
     let mut published_ids = HashSet::new();
     let mut committed_books = Vec::new();
+    let mut registered_reader = None;
     for (path, outcome) in prepared {
         let result = match outcome {
             Ok(ImportOutcome::Staged(staged)) if recovery_errors.contains_key(&staged.id()) => {
@@ -397,6 +388,35 @@ fn commit_imports(
                     });
                     Ok((catalog.restore(&root.path, *id), Some(*id)))
                 }),
+            Ok(ImportOutcome::RegisteredCopy(record, expected)) => (|| -> anyhow::Result<_> {
+                ensure!(
+                    catalog
+                        .visible_imports(&root.path)
+                        .iter()
+                        .any(|r| r.id == record.id
+                            && r.path == record.path
+                            && r.fingerprint.is_none_or(|fp| fp == *expected)),
+                    "外部归档的书库登记已变更"
+                );
+                ensure!(
+                    FileFingerprint::read(&record.path)? == Some(*expected),
+                    "登记文件内容已变更"
+                );
+                registered_reader = Some((
+                    CommittedBookLocation {
+                        comic_id: record.id,
+                        book_path: record.path.clone(),
+                        archive_path: None,
+                    },
+                    Some(*expected),
+                ));
+                Ok((false, Some(record.id)))
+            })(),
+            Ok(ImportOutcome::MatchedArchive(matched)) => matched.verify(&root.path).map(|()| {
+                committed_books.push(matched.book.clone());
+                let id = matched.book.comic_id;
+                (catalog.restore(&root.path, id), Some(id))
+            }),
             Ok(ImportOutcome::RegisterPath(canonical, fingerprint)) => catalog
                 .register_verified(&root.path, canonical, *fingerprint)
                 .map(|(id, added)| (added, Some(id))),
@@ -443,17 +463,17 @@ fn commit_imports(
             report.comic_ids.push(id);
         }
     }
-    let reader_location =
-        committed_books
-            .first()
-            .filter(|_| for_reading)
-            .map(|book| ExternalReaderLocation {
-                token: uuid::Uuid::new_v4().to_string(),
-                root: root.path.clone(),
-                root_generation: root.generation,
-                book: book.clone(),
-                chapter_paths: HashMap::new(),
-            });
+    let reader_location = registered_reader
+        .or_else(|| committed_books.first().cloned().map(|book| (book, None)))
+        .filter(|_| for_reading)
+        .map(|(book, registered_fingerprint)| ExternalReaderLocation {
+            token: uuid::Uuid::new_v4().to_string(),
+            root: root.path.clone(),
+            root_generation: root.generation,
+            registered_fingerprint,
+            book,
+            chapter_paths: HashMap::new(),
+        });
     let revision = cache.record_committed_imports(&root.path, committed_books);
     Ok(CommittedImport {
         report,
@@ -520,10 +540,20 @@ fn finalize_publications(
     Err(error)
 }
 
+#[cfg(test)]
 fn prepare_imports(
     paths: &[String],
     download_dir: &Path,
     copy_files: bool,
+) -> anyhow::Result<Vec<PreparedImport>> {
+    prepare_with_registrations(paths, download_dir, copy_files, &[])
+}
+
+fn prepare_with_registrations(
+    paths: &[String],
+    download_dir: &Path,
+    copy_files: bool,
+    registrations: &[crate::library_catalog::RegisteredCbz],
 ) -> anyhow::Result<Vec<PreparedImport>> {
     let known_paths = known_cbz_paths(download_dir)?;
     let root = download_dir.canonicalize().ok();
@@ -548,6 +578,7 @@ fn prepare_imports(
                         root.as_deref(),
                         &known_paths,
                         copy_files,
+                        registrations,
                     );
                     prepared.push((file, result));
                 }
@@ -558,40 +589,13 @@ fn prepare_imports(
     Ok(prepared)
 }
 
-fn known_cbz_paths(download_dir: &Path) -> std::io::Result<HashMap<PathBuf, (i64, PathBuf)>> {
-    let scan = match scan_downloaded_comics(download_dir) {
-        Ok(scan) => scan,
-        // 首次导入时目标根目录可由导入流程创建。
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(error) => return Err(error),
-    };
-    let mut paths = HashMap::new();
-    for comic in scan.comics {
-        let Some(book_path) = comic.comic_download_dir else {
-            continue;
-        };
-        for path in comic
-            .chapter_infos
-            .iter()
-            .filter_map(|chapter| chapter.chapter_download_dir.as_ref())
-            .filter(|path| path.is_cbz())
-        {
-            if let Ok(canonical) = path.canonicalize() {
-                paths
-                    .entry(canonical)
-                    .or_insert_with(|| (comic.id, book_path.clone()));
-            }
-        }
-    }
-    Ok(paths)
-}
-
 fn prepare_cbz(
     path: &Path,
     download_dir: &Path,
     root: Option<&Path>,
     known_paths: &HashMap<PathBuf, (i64, PathBuf)>,
     copy_files: bool,
+    registrations: &[crate::library_catalog::RegisteredCbz],
 ) -> anyhow::Result<ImportOutcome> {
     ensure!(path.is_cbz(), "请选择 CBZ 文件");
     let canonical = path.canonicalize()?;
@@ -611,6 +615,20 @@ fn prepare_cbz(
     if root.is_some_and(|root| canonical.starts_with(root)) {
         source::validate_archive_structure(&canonical)?;
         return Ok(ImportOutcome::Skipped);
+    }
+    ensure!(
+        canonical.metadata()?.len() <= source::MAX_CBZ_IMPORT_BYTES,
+        "归档文件超过 2 GB"
+    );
+    if let Some(matched) = match_library_archive(&canonical, known_paths)? {
+        source::validate_archive_structure(&canonical)?;
+        return Ok(ImportOutcome::MatchedArchive(matched));
+    }
+    if let Some((record, fingerprint)) =
+        crate::library_sources::match_registered_copy(&canonical, registrations)?
+    {
+        source::validate_archive_structure(&canonical)?;
+        return Ok(ImportOutcome::RegisteredCopy(record, fingerprint));
     }
     source::stage_cbz(&canonical, download_dir)
 }
@@ -988,6 +1006,107 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_staged_legacy_registration_keeps_registered_chapter_and_revokes_after_removal() {
+        let test = TestLibrary::new();
+        std::fs::create_dir(&test.library).unwrap();
+        let archive = test.root.join("registered.cbz");
+        write_cbz(&archive, "01.png");
+        let mut catalog = LibraryCatalog::default();
+        let (id, _) = catalog.register(&test.library, &archive).unwrap();
+        catalog.save(&test.records).unwrap();
+        let staged = test.root.join("staged.cbz");
+        std::fs::copy(&archive, &staged).unwrap();
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        let report = import_batch(
+            &[staged.to_string_lossy().into_owned()],
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            Some(cache.begin_external_reader_request()),
+            |_| {},
+        )
+        .unwrap();
+        let target = report.reader_target.unwrap();
+        assert_eq!((target.comic_id, target.chapter_ids), (id, vec![id - 1]));
+        let location = cache.external_reader(&target.token).unwrap();
+        catalog.remove(&root.path, id);
+        catalog.save(&test.records).unwrap();
+        assert!(verify_reader_location(&config, &test.records, &location, |_, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn staged_copy_reuses_download_identity_and_rechecks_its_contents() {
+        let test = TestLibrary::new();
+        std::fs::create_dir(&test.library).unwrap();
+        let original = test.library.join("download.cbz");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&original).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        let comic = Comic {
+            id: 23,
+            name: "书".into(),
+            chapter_infos: vec![crate::types::ChapterInfo {
+                chapter_id: 101,
+                chapter_title: "第一话".into(),
+                order: 1,
+                chapter_download_dir: None,
+                is_downloaded: None,
+            }],
+            ..Comic::default()
+        };
+        zip.start_file("元数据.json", opts).unwrap();
+        serde_json::to_writer(&mut zip, &comic).unwrap();
+        for name in ["[01] one/001.png", "[01] one/002.png"] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(&png()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let staged = test.root.join("from-provider.cbz");
+        std::fs::copy(&original, &staged).unwrap();
+        let paths = [staged.to_string_lossy().into_owned()];
+        let config = test.config(&test.library);
+        let root = ImportRoot::accept(&config, Some(&test.library)).unwrap();
+        let cache = DownloadedLibraryCache::new();
+        let open = || {
+            import_batch(
+                &paths,
+                &root,
+                &config,
+                &test.records,
+                &cache,
+                Some(cache.begin_external_reader_request()),
+                |_| {},
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let report = open();
+            assert_eq!((report.imported, report.skipped), (0, 1));
+            let target = report.reader_target.unwrap();
+            assert_eq!((target.comic_id, target.chapter_ids), (23, vec![101]));
+        }
+        assert_eq!(
+            scan_downloaded_comics(&test.library).unwrap().comics.len(),
+            1
+        );
+        let prepared = prepare_imports(&paths, &test.library, true).unwrap();
+        write_cbz(&original, "1.png");
+        let report = publish_imports(
+            &prepared,
+            &root,
+            &config,
+            &test.records,
+            &cache,
+            None,
+            |_| {},
+        )
+        .unwrap();
+        assert!(!report.errors.is_empty() && report.comic_ids.is_empty());
+    }
+
+    #[test]
     fn external_open_keeps_the_copied_archive_metadata_chapters_and_pages() {
         let test = TestLibrary::new();
         let source = test.root.join("collected.cbz");
@@ -1124,7 +1243,7 @@ mod tests {
 
     #[test]
     fn late_commit_notifies_the_library_when_the_old_reader_response_is_cancelled() {
-        use crate::commands::library_commands::reconcile_committed_imports;
+        use crate::library_sources::reconcile_committed_imports;
 
         let test = TestLibrary::new();
         let source = test.root.join("replayed.cbz");
@@ -1222,7 +1341,7 @@ mod tests {
 
     #[test]
     fn late_scan_keeps_the_exact_import_path_and_normal_file_order_after_confirmation() {
-        use crate::commands::library_commands::reconcile_committed_imports;
+        use crate::library_sources::reconcile_committed_imports;
         use std::time::{Duration, SystemTime};
 
         let test = TestLibrary::new();
@@ -1315,7 +1434,7 @@ mod tests {
             &late.pending_imports,
         );
         assert!(confirmed.is_empty());
-        let ids = |scan: &crate::commands::library_commands::LibraryScan| {
+        let ids = |scan: &crate::library_sources::LibraryScan| {
             scan.comics.iter().map(|comic| comic.id).collect::<Vec<_>>()
         };
         assert_eq!(ids(&earlier_enumeration), ids(&authoritative));
@@ -1329,7 +1448,7 @@ mod tests {
 
     #[test]
     fn batch_summary_and_stale_scan_reconcile_only_verified_commits() {
-        use crate::commands::library_commands::{reconcile_committed_imports, LibraryScan};
+        use crate::library_sources::{reconcile_committed_imports, LibraryScan};
 
         let test = TestLibrary::new();
         let first = test.root.join("first.cbz");

@@ -66,6 +66,7 @@ pub(crate) struct ExternalReaderLocation {
     pub root: PathBuf,
     pub root_generation: u64,
     pub book: CommittedBookLocation,
+    pub registered_fingerprint: Option<crate::file_fingerprint::FileFingerprint>,
     pub chapter_paths: HashMap<i64, PathBuf>,
 }
 
@@ -846,7 +847,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn unreadable_metadata_invalidates_both_cold_and_cached_partial_path_indexes() {
-        use crate::commands::library_commands::scan_downloaded_comics;
+        use crate::library_sources::scan_downloaded_comics;
         use std::os::windows::fs::OpenOptionsExt;
 
         let root = std::env::temp_dir().join(format!("jm-index-io-{}", uuid::Uuid::new_v4()));

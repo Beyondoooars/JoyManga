@@ -106,7 +106,7 @@ pub async fn get_chapter_reader_data(
 }
 
 pub(crate) fn local_comic(app: &AppHandle, comic_id: i64) -> CommandResult<Comic> {
-    super::library_commands::find_local_comic(app, comic_id)
+    crate::library_sources::find_local_comic(app, comic_id)
         .map_err(|err| CommandError::from("读取本地漫画失败", err))
 }
 
@@ -585,7 +585,7 @@ mod tests {
             archive.finish().unwrap();
             paths.push(path);
         }
-        let merged = super::super::library_commands::scan_downloaded_comics(&root)
+        let merged = crate::library_sources::scan_downloaded_comics(&root)
             .unwrap()
             .comics
             .remove(0);

@@ -1,6 +1,6 @@
 # JoyManga 项目协作指南
 
-JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1202.md)。
+JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1203.md)。
 
 ## 找到修改入口
 
@@ -24,4 +24,5 @@ JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [RE
 1. 安装锁定依赖 `pnpm install --frozen-lockfile`。运行改动所涉测试，再运行 `pnpm check`。Rust 条件编译和 Kotlin 桥接变更还须验证 Android 目标及 APK。
 2. IPC 的命令、事件或返回结构变动后执行 `pnpm gen:bindings`，检查生成差异并运行对应的前端行为测试。测试导入时同时覆盖新文件、重复打开及损坏文件。
 3. 对 Android 运行结果记录版本、ABI、WebView、页大小和测试入口。检查候选 APK 的包名、签名、版本、ABI、ZIP 对齐和每个原生库的 ELF 对齐。
-4. PR 运行公共检查。需要同签名候选 APK 时使用 `agent/**` 或 `milestone/**` 分支工作流；确认最终提交已通过复核和验收，再合入 `main`。主分支自动递增版本并发布 APK，完成后核实 Release 标签、提交和附件。
+4. 用户委托实施代码改动时，默认交付到正式 Release。同步相关文档，提交本次改动并推送开发分支，核对远端提交后创建或复用 PR。需要同签名候选 APK 时，可在开发分支手动运行 Android Build，或使用 `agent/**`、`milestone/**` 分支工作流。
+5. 最终提交通过 PR 公共检查和相应验收后，自动合入 `main`。跟踪主分支发布工作流至完成，核对标签、版本提交、Release 作者和附件上传者，下载正式 APK 核验签名与 SHA-256，再回报发布链接。用户明确限定为只读审阅、指定阶段或暂缓发布时，按当次指示执行。

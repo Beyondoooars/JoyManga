@@ -22,7 +22,7 @@ embed-resource = "3"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = { version = "2" }
 
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1" }
 yaserde = { version = "0.13.2", features = ["yaserde_derive"] }
 

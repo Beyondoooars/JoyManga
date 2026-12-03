@@ -49,15 +49,35 @@ fn verify_wrapper(path: &Path) -> anyhow::Result<()> {
 /// 原件移入后、清理私有日志前中断时，沿用当时在稳定路径核验过的快照。
 pub(super) fn already_preserved(owner: &Owner, journal: &Path) -> anyhow::Result<Option<PathBuf>> {
     let original = raw_original(owner);
-    if path_exists(&owner.marker())? || !path_exists(&original)? {
+    if path_exists(&owner.marker()).context("检查原书目录的认领标记失败")?
+        || !path_exists(&original).context("检查已转移的原件失败")?
+    {
         return Ok(None);
     }
-    verify_wrapper(&wrapper(owner))?;
-    verify_directory(&original)?;
-    let id: uuid::Uuid = serde_json::from_reader(File::open(commit_record(journal))?)
-        .context("读取已核验保全快照的位置失败")?;
+    verify_wrapper(&wrapper(owner)).context("核对保全目录失败")?;
+    // wrapper 已核对完整规范路径和认领标记。两个子目录的名字由本事务生成；
+    // 在公共 FUSE 上，目录移交后再对深层子路径调用 realpath 偶尔会返回 ENOENT。
+    // 从已核验的父目录枚举实际条目，拒绝链接和非目录。
+    let children: Vec<_> = fs::read_dir(wrapper(owner))?.collect::<io::Result<_>>()?;
+    let verify_child = |child: &Path| -> anyhow::Result<()> {
+        let entry = children
+            .iter()
+            .find(|entry| Some(entry.file_name().as_os_str()) == child.file_name())
+            .with_context(|| format!("保全目录缺少 {}", child.display()))?;
+        ensure!(
+            entry.file_type()?.is_dir() && child.symlink_metadata()?.is_dir(),
+            "保全子目录已变更：{}",
+            child.display()
+        );
+        Ok(())
+    };
+    verify_child(&original)?;
+    let receipt = commit_record(journal);
+    let file =
+        File::open(&receipt).with_context(|| format!("打开保全回执 {} 失败", receipt.display()))?;
+    let id: uuid::Uuid = serde_json::from_reader(file).context("读取已核验保全快照的位置失败")?;
     let snapshot = snapshot_root(owner, id);
-    verify_directory(&snapshot)?;
+    verify_child(&snapshot)?;
     Ok(Some(snapshot))
 }
 

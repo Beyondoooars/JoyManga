@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager};
 use crate::archive_intents::{ArchiveIntentStore, IntentFile};
 use crate::atomic_fs;
 use crate::config::{Config, ConfigStorage};
-use crate::download_queue::{DownloadQueue, DownloadSettings, StoredDownload};
+use crate::download_queue::{DownloadQueue, StoredDownload};
 use crate::errors::{CommandError, CommandResult};
 use crate::extensions::AppHandleExt;
 use crate::library_catalog::DownloadedLibraryCache;
@@ -124,6 +124,11 @@ fn save_config_blocking(
     })?;
     apply_config_effects(app, &previous, &next);
     crate::config_updates::publish(app, &next);
+    if previous.download_dir != next.download_dir {
+        app.get_download_manager()
+            .restore_pending()
+            .map_err(|e| CommandError::from("切换书库后恢复下载失败", e))?;
+    }
     Ok(next)
 }
 
@@ -235,6 +240,11 @@ pub async fn initialize_android_storage(
             if let Some((previous, next)) = changed_pair {
                 apply_config_effects(&app, &previous, &next);
                 crate::config_updates::publish(&app, &next);
+                if previous.download_dir != next.download_dir {
+                    app.get_download_manager()
+                        .restore_pending()
+                        .map_err(|e| CommandError::from("初始化书库后恢复下载失败", e))?;
+                }
             }
             Ok(saved)
         })
@@ -402,8 +412,7 @@ fn parse_backup_document(backup_value: &serde_json::Value) -> anyhow::Result<Par
     config.apply_storage_policy();
     config.validate().context("备份配置校验失败")?;
 
-    let settings = DownloadSettings::from(&config);
-    let entries = DownloadQueue::parse_backup_entries(backup_value.get("queue"), &settings)
+    let entries = DownloadQueue::parse_backup_entries(backup_value.get("queue"), backup_version)
         .context("备份队列校验失败")?;
     let reading_state = backup_value
         .get("readingState")
@@ -754,6 +763,17 @@ mod tests {
         assert_eq!(record["root"], manual[0]["root"]);
         assert_eq!(record["manual"], true);
         assert_eq!(record["cleanup"]["sources"], manual[0]["sources"]);
+    }
+
+    #[test]
+    fn v2_queue_is_required_and_explicit_empty_queue_restores() {
+        let config = Config::default(std::path::Path::new("app-data"));
+        let mut backup = serde_json::json!({"backupVersion":2,"app":"joymanga","config":config});
+        assert!(parse_backup_document(&backup).is_err());
+        backup["queue"] = serde_json::Value::Null;
+        assert!(parse_backup_document(&backup).is_err());
+        backup["queue"] = empty_queue();
+        assert!(parse_backup_document(&backup).unwrap().entries.is_empty());
     }
 
     #[test]
