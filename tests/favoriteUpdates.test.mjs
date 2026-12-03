@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkFavoriteUpdates, favoriteUpdateKey, readFavoriteUpdates } from '../src/utils/favoriteUpdates.ts'
+import { checkFavoriteUpdates, favoriteChapterKey, favoriteUpdateKey, readFavoriteUpdates } from '../src/utils/favoriteUpdates.ts'
 
 const page = (ids, total = ids.length, count = 2) => ({ total, count, list: ids.map(id => ({ id })) })
 const book = (id, ids) => ({ id, name: `书 ${id}`, chapterInfos: ids.map(chapterId => ({ chapterId, chapterTitle: `话 ${chapterId}` })) })
@@ -39,4 +39,16 @@ test('incomplete pages, failed book details and changed accounts preserve the la
   assert.notEqual(favoriteUpdateKey('1', 2), favoriteUpdateKey('2', 1))
   assert.notEqual(favoriteUpdateKey('1', 2), favoriteUpdateKey('1', 0))
   assert.throws(() => readFavoriteUpdates('{"version":1,"checkedAt":1,"books":{"1":{}}}'))
+})
+
+
+test('reappearing chapter IDs stay known and chapter selections identify their book', async () => {
+  const pages = [page([5, 6])]
+  const initial = { 5: book(5, [11, 12]), 6: book(6, [11, 19]) }
+  const baseline = await check(null, pages, initial)
+  const shorter = await check(baseline, pages, { ...initial, 5: book(5, [11]) })
+  const restored = await check(shorter, pages, initial)
+  assert.deepEqual(restored.books[5].pending, [])
+  const selected = new Set([favoriteChapterKey(5, 11)])
+  assert.equal(selected.has(favoriteChapterKey(6, 11)), false)
 })

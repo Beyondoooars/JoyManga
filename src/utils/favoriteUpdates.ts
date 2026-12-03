@@ -21,6 +21,10 @@ export function favoriteUpdateKey(uid: string, folderId: number): string {
   return `joymanga_favorite_updates_v1:${encodeURIComponent(uid)}:${folderId}`
 }
 
+export function favoriteChapterKey(comicId: string | number, chapterId: number): string {
+  return `${comicId}:${chapterId}`
+}
+
 function validId(id: unknown): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
 }
@@ -96,7 +100,9 @@ export async function checkFavoriteUpdates(
         pending.push({ id: item.chapterId, title: item.chapterTitle })
       }
     }
-    books[String(id)] = { title: comic.name, chapters: [...chapters], pending }
+    // 目录暂时缩短后重新出现的旧话仍是已见章节。
+    for (const chapterId of chapters) known.add(chapterId)
+    books[String(id)] = { title: comic.name, chapters: [...known], pending }
     report(++checked, total)
   }
   return { version: 1, checkedAt: Date.now(), books }

@@ -4,7 +4,7 @@ import { commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
-import { checkFavoriteUpdates, favoriteUpdateKey, readFavoriteUpdates, type FavoriteUpdateSnapshot } from '../utils/favoriteUpdates.ts'
+import { checkFavoriteUpdates, favoriteChapterKey, favoriteUpdateKey, readFavoriteUpdates, type FavoriteUpdateSnapshot } from '../utils/favoriteUpdates.ts'
 
 const props = defineProps<{ uid: string; folderId: number; label: string; epoch: number; disabled: boolean }>()
 const store = useStore()
@@ -14,7 +14,7 @@ const invalidRecord = ref(false)
 const status = ref('')
 const failure = ref('')
 const snapshot = ref<FavoriteUpdateSnapshot | null>(null)
-const selected = ref<number[]>([])
+const selected = ref<string[]>([])
 const pendingBooks = computed(() => Object.entries(snapshot.value?.books ?? {}).filter(([, book]) => book.pending.length > 0))
 let generation = 0
 
@@ -104,7 +104,7 @@ async function enqueue() {
   failure.value = ''
   try {
     for (const [key, book] of pendingBooks.value) {
-      const wanted = book.pending.filter(item => chosen.has(item.id))
+      const wanted = book.pending.filter(item => chosen.has(favoriteChapterKey(key, item.id)))
       if (!wanted.length) continue
       const comic = await loadBook(Number(key))
       if (!current(token)) return
@@ -115,7 +115,12 @@ async function enqueue() {
         const chapter = comic.chapterInfos.find(part => part.chapterId === item.id)
         if (!chapter) { errors.push(`${book.title} · ${item.title} 已从目录移除，请重新检查。`); continue }
         const task = store.progresses.get(item.id)
-        if (chapter.isDownloaded || task?.state === 'Pending' || task?.state === 'Downloading' || task?.state === 'Paused') {
+        const queued = task?.state === 'Pending' || task?.state === 'Downloading' || task?.state === 'Paused'
+        if (!chapter.isDownloaded && queued && task.comic.id !== comic.id) {
+          errors.push(`${book.title} · ${item.title} 的章节编号正在另一部作品的队列中，请稍后重试。`)
+          continue
+        }
+        if (chapter.isDownloaded || queued) {
           existing++
         } else {
           try {
@@ -131,7 +136,7 @@ async function enqueue() {
         const old = snapshot.value!
         const updated = { ...old.books[key], pending: old.books[key].pending.filter(part => part.id !== item.id) }
         save({ ...old, books: { ...old.books, [key]: updated } })
-        selected.value = selected.value.filter(id => id !== item.id)
+        selected.value = selected.value.filter(id => id !== favoriteChapterKey(key, item.id))
       }
     }
   } catch (e) {
@@ -157,7 +162,7 @@ async function enqueue() {
         <div v-if="pendingBooks.length" class="updates-list">
           <section v-for="[id, book] in pendingBooks" :key="id">
             <strong>{{ book.title }}</strong>
-            <label v-for="chapter in book.pending" :key="chapter.id"><input v-model="selected" type="checkbox" :value="chapter.id" :disabled="busy" />{{ chapter.title }}</label>
+            <label v-for="chapter in book.pending" :key="chapter.id"><input v-model="selected" type="checkbox" :value="favoriteChapterKey(id, chapter.id)" :disabled="busy" />{{ chapter.title }}</label>
           </section>
         </div>
         <p v-else-if="!busy && snapshot && !failure">暂无待下载的新话</p>
