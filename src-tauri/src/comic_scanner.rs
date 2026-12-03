@@ -190,12 +190,7 @@ fn render_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let mut thumbnail = std::io::Cursor::new(Vec::new());
-    image
-        .thumbnail(240, 320)
-        .write_to(&mut thumbnail, image::ImageFormat::Jpeg)
-        .ok()?;
-    Some(thumbnail.into_inner())
+    crate::image_data::encode_thumbnail(&image).ok()
 }
 
 pub fn from_metadata(metadata_path: &Path) -> anyhow::Result<Comic> {

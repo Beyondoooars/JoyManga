@@ -332,6 +332,23 @@ fn validate_reading_state_section(value: &Option<serde_json::Value>) -> anyhow::
         ensure!(*key == comic.to_string(), "阅读进度与漫画编号不匹配");
     }
 
+    if let Some(viewers) = object.get("bookViewers") {
+        for (key, mode) in viewers.as_object().context("本书阅读方式格式无效")? {
+            let id = key.parse::<i64>().context("本书阅读方式的作品编号无效")?;
+            ensure!(
+                id.unsigned_abs() <= 9_007_199_254_740_991 && *key == id.to_string(),
+                "本书阅读方式的作品编号无效"
+            );
+            ensure!(
+                matches!(
+                    mode.as_str(),
+                    Some("RightToLeft" | "LeftToRight" | "Scroll")
+                ),
+                "本书阅读方式无效"
+            );
+        }
+    }
+
     let mut seen = std::collections::HashSet::with_capacity(bookmarks.len());
     for entry in bookmarks {
         let (comic, chapter, page) = reading_position(entry).context("阅读书签条目无效")?;
@@ -696,6 +713,16 @@ mod tests {
 
     fn empty_queue() -> serde_json::Value {
         serde_json::json!({ "version": 1, "tasks": [] })
+    }
+
+    #[test]
+    fn reading_backup_validates_optional_book_viewers_before_restore() {
+        let mut state = reading_state();
+        assert!(validate_reading_state_section(&Some(state.clone())).is_ok());
+        state["bookViewers"] = serde_json::json!({ "-12": "Scroll", "17": "RightToLeft" });
+        assert!(validate_reading_state_section(&Some(state.clone())).is_ok());
+        state["bookViewers"]["17"] = serde_json::json!("other");
+        assert!(validate_reading_state_section(&Some(state)).is_err());
     }
 
     fn reading_state() -> serde_json::Value {

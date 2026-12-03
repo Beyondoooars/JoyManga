@@ -7,6 +7,7 @@ import {
   recordProgress,
   toggleBookmark,
   READING_STORAGE_KEY,
+  type BookViewer,
   type ReadingProgress,
   type ReadingState,
 } from '../utils/readingState.ts'
@@ -101,7 +102,16 @@ export function createReading() {
     const restProgress = { ...readingState.value.progress }
     delete restProgress[String(comicId)]
     const bookmarks = readingState.value.bookmarks.filter((item) => item.comicId !== comicId)
-    persistReadingState({ ...readingState.value, progress: restProgress, bookmarks })
+    const bookViewers = { ...readingState.value.bookViewers }
+    delete bookViewers[String(comicId)]
+    persistReadingState({ ...readingState.value, progress: restProgress, bookmarks, bookViewers })
+  }
+
+  function setBookViewer(comicId: number, mode: BookViewer | null) {
+    const bookViewers = { ...readingState.value.bookViewers }
+    if (mode) bookViewers[String(comicId)] = mode
+    else delete bookViewers[String(comicId)]
+    persistReadingState({ ...readingState.value, bookViewers })
   }
 
   function removeReadingBookmark(id: string) {
@@ -132,6 +142,7 @@ export function createReading() {
   return {
     readingState,
     readingPersistenceError,
+    setBookViewer,
     saveReadingProgress,
     importReadingStateSnapshot,
     toggleReadingBookmark,

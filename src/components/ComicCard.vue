@@ -235,6 +235,7 @@ watch(coverSrc, () => {
   letter-spacing: -0.005em;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  min-height: 2.7em;
   cursor: pointer;
 }
 

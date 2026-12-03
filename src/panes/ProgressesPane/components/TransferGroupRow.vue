@@ -1,0 +1,51 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { PhCaretDown, PhCaretRight } from '@phosphor-icons/vue'
+import type { TransferGroup } from '../../../utils/transferGroups.ts'
+
+const props = defineProps<{ group: TransferGroup; onlyFailed?: boolean; completedTab?: boolean }>()
+const expanded = ref(false)
+const failures = ref(false)
+const failedOnly = computed(() => props.onlyFailed || failures.value)
+const entries = computed(() => failedOnly.value ? props.group.entries.filter(([, task]) => task.state === 'Failed') : props.group.entries)
+const open = computed(() => expanded.value || props.onlyFailed)
+watch(() => props.group.failed, count => { if (!count) failures.value = false })
+
+function toggle() {
+  if (props.onlyFailed) return
+  if (failures.value) expanded.value = true
+  else expanded.value = !expanded.value
+  failures.value = false
+}
+
+function showFailures() {
+  failures.value = true
+  expanded.value = true
+}
+</script>
+
+<template>
+  <section class="transfer-group">
+    <div class="group-heading">
+      <button type="button" class="group-toggle" :aria-expanded="!!open" :disabled="onlyFailed" @click="toggle">
+        <component :is="open ? PhCaretDown : PhCaretRight" :size="15" />
+        <span class="group-copy"><strong>{{ group.title }}</strong><small>队列中 {{ group.completed }}/{{ group.total }} 话完成</small></span>
+      </button>
+      <button v-if="!completedTab && group.failed" type="button" class="group-failures" :aria-label="`查看《${group.title}》失败的 ${group.failed} 话`" @click="showFailures">{{ group.failed }} 话失败</button>
+    </div>
+    <div v-if="open" class="group-chapters"><slot :entries="entries" /></div>
+  </section>
+</template>
+
+<style scoped>
+.transfer-group { min-width: 0; border-radius: 12px; background: var(--jm-surface); border: 1px solid var(--jm-line); }
+.group-heading { display: flex; align-items: center; gap: 6px; padding: 0 10px; }
+.group-toggle, .group-failures { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.group-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 6px 0; text-align: left; }
+.group-toggle:disabled { opacity: 1; }
+.group-copy { min-width: 0; display: grid; gap: 3px; }
+.group-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--jm-fs-sm); }
+.group-copy small { color: var(--jm-text-3); font-size: var(--jm-fs-xs); }
+.group-failures { color: var(--jm-danger, #b42336); min-height: 44px; font-size: var(--jm-fs-xs); }
+.group-chapters { display: grid; gap: 6px; padding: 0 8px 8px; }
+</style>

@@ -104,3 +104,13 @@ test('a notification is accepted synchronously only when a running chapter can b
   finishCommand({ status: 'ok', data: null })
   assert.equal(await cancellation, 'Test chapter')
 })
+
+test('transfer grouping counts queued chapter identities and preserves chapter actions in both tabs', async () => {
+  const { groupTransfers } = await import('../src/utils/transferGroups.ts')
+  const rows = [[8, 'Completed', 1], [9, 'Failed', 1], [10, 'Pending', 1], [11, 'Cancelled', 1], [12, 'Paused', 2]]
+    .map(([id, state, comicId]) => [id, { state, comic: { id: comicId, name: String(comicId) } }])
+  const [group, other] = groupTransfers(rows, 'uncompleted')
+  assert.deepEqual([group.total, group.completed, group.failed, other.total], [3, 1, 1, 1])
+  assert.deepEqual(group.entries.map(([id]) => id), [10, 9])
+  assert.deepEqual(groupTransfers(rows, 'completed').map(g => g.entries.map(([id]) => id)), [[8]])
+})

@@ -10,10 +10,12 @@ export interface ReadingProgress {
 export interface ReadingBookmark extends ReadingProgress {
   id: string
 }
+export type BookViewer = 'RightToLeft' | 'LeftToRight' | 'Scroll'
 export interface ReadingState {
   version: 1
   progress: Record<string, ReadingProgress>
   bookmarks: ReadingBookmark[]
+  bookViewers?: Record<string, BookViewer>
 }
 export const READING_STORAGE_KEY = 'joymanga_reading_state_v1'
 export const MAX_PROGRESS_ENTRIES = 1_000
@@ -43,6 +45,18 @@ function truncateTitle(title: string) {
 
 function normalizeProgress(item: ReadingProgress): ReadingProgress {
   return { ...item, comicTitle: truncateTitle(item.comicTitle), chapterTitle: truncateTitle(item.chapterTitle) }
+}
+
+function parseBookViewers(value: unknown): Record<string, BookViewer> | null {
+  if (value === undefined) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const viewers: Record<string, BookViewer> = {}
+  for (const [key, mode] of Object.entries(value)) {
+    if (!Number.isSafeInteger(Number(key)) || String(Number(key)) !== key) return null
+    if (mode !== 'Scroll' && mode !== 'RightToLeft' && mode !== 'LeftToRight') return null
+    viewers[key] = mode
+  }
+  return viewers
 }
 
 /**
@@ -76,13 +90,20 @@ export function sanitizeReadingStateValue(value: unknown): ReadingState | null {
     bookmarks.push({ ...normalizeProgress(bookmark), id: bookmark.id })
     if (bookmarks.length >= MAX_BOOKMARKS) break
   }
-  return { version: 1, progress, bookmarks }
+  const bookViewers = parseBookViewers(parsed.bookViewers)
+  return {
+    version: 1,
+    progress,
+    bookmarks,
+    ...(bookViewers && Object.keys(bookViewers).length > 0 ? { bookViewers } : {}),
+  }
 }
 
 /** 恢复会覆盖当前记录，任何条目将被过滤或去重时都保留原记录。 */
 export function parseReadingStateBackup(value: unknown): ReadingState | null {
   if (!value || typeof value !== 'object') return null
-  const { progress, bookmarks } = value as Partial<ReadingState>
+  const { progress, bookmarks, bookViewers } = value as Partial<ReadingState>
+  if (!parseBookViewers(bookViewers)) return null
   if (!progress || typeof progress !== 'object' || Array.isArray(progress) || !Array.isArray(bookmarks)) return null
   for (const [key, item] of Object.entries(progress)) {
     if (!validProgress(item) || key !== String(item.comicId)) return null

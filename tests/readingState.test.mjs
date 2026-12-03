@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyReadingState, MAX_TITLE_LENGTH, parseReadingState, recordProgress,
+import { emptyReadingState, MAX_TITLE_LENGTH, parseReadingState, parseReadingStateBackup, recordProgress,
   sanitizeReadingStateValue, toggleBookmark } from '../src/utils/readingState.ts'
 
 const progress = { comicId: 12, chapterId: 25, comicTitle: '测试漫画', chapterTitle: '第一章', page: 8, totalPages: 20, updatedAt: 123 }
@@ -56,4 +56,13 @@ test('sanitizer rejects values that are not reading states', () => {
   assert.equal(sanitizeReadingStateValue(null), null)
   assert.equal(sanitizeReadingStateValue([]), null)
   assert.equal(sanitizeReadingStateValue({ version: 2 }), null)
+})
+
+test('per-book viewers round trip with imported books and old backups keep global defaults', () => {
+  const before = recordProgress(emptyReadingState(), progress)
+  assert.equal(parseReadingStateBackup(before).bookViewers, undefined)
+  const state = { ...before, bookViewers: { 12: 'RightToLeft', '-28': 'Scroll' } }
+  assert.deepEqual(parseReadingStateBackup(JSON.parse(JSON.stringify(state))), state)
+  assert.equal(parseReadingStateBackup({ ...state, bookViewers: { 12: 'unknown' } }), null)
+  assert.equal(parseReadingStateBackup({ ...state, bookViewers: { '01': 'Scroll' } }), null)
 })
