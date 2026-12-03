@@ -852,6 +852,8 @@ onUnmounted(() => {
   flex: 1 1 0;
   min-height: 0;
   position: relative;
+  /* 翻页热区只在正文内叠放，不能拦截浮层控件的点击。 */
+  z-index: 0;
   overflow: hidden;
   display: flex;
   align-items: center;
