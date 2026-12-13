@@ -853,9 +853,17 @@ mod tests {
         let root = std::env::temp_dir().join(format!("jm-index-io-{}", uuid::Uuid::new_v4()));
         for id in [1, 2] {
             let book_dir = root.join(id.to_string());
-            std::fs::create_dir_all(&book_dir).unwrap();
+            let chapter_dir = book_dir.join("第1话");
+            std::fs::create_dir_all(&chapter_dir).unwrap();
             let comic = Comic {
                 id,
+                chapter_infos: vec![crate::types::ChapterInfo {
+                    chapter_id: id * 10,
+                    chapter_title: "第1话".into(),
+                    order: 1,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                }],
                 ..Comic::default()
             };
             std::fs::write(
@@ -863,6 +871,7 @@ mod tests {
                 serde_json::to_vec(&comic).unwrap(),
             )
             .unwrap();
+            std::fs::write(chapter_dir.join("0001.jpg"), b"page").unwrap();
         }
         let metadata = root.join("2").join("元数据.json");
         let exclusive = std::fs::OpenOptions::new()
@@ -1111,6 +1120,75 @@ mod tests {
         assert!(!catalog.restore(&root, 42));
         assert!(!catalog.removed_ids(&root).contains(&42));
         assert!(catalog.removed_ids(&other).contains(&42));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn online_detail_marks_both_legacy_subdir_and_flat_cbz_chapters_downloaded() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("jm-online-coexist-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let legacy_dir = root.join("历史标题");
+        let legacy_cbz_dir = legacy_dir.join("cbz");
+        std::fs::create_dir_all(&legacy_cbz_dir).unwrap();
+        std::fs::write(legacy_dir.join("元数据.json"), br#"{"id":777}"#).unwrap();
+        {
+            let mut zip = zip::ZipWriter::new(
+                std::fs::File::create(legacy_cbz_dir.join("第1话.cbz")).unwrap(),
+            );
+            zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"p1").unwrap();
+            zip.finish().unwrap();
+        }
+        let flat_cbz = root.join(crate::comic_scanner::storage_cbz_filename(
+            "新标题",
+            777,
+            7772,
+        ));
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&flat_cbz).unwrap());
+            zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(br#"{"id":777}"#).unwrap();
+            zip.start_file("chapter.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(br#"{"comicId":777,"chapterId":7772}"#)
+                .unwrap();
+            zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"p2").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let map = scan_id_to_dir_map(&root, &LibraryCatalog::default()).unwrap();
+        let mut online = Comic {
+            id: 777,
+            name: "新标题".into(),
+            chapter_infos: vec![
+                crate::types::ChapterInfo {
+                    chapter_id: 7771,
+                    chapter_title: "第1话".into(),
+                    order: 1,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                },
+                crate::types::ChapterInfo {
+                    chapter_id: 7772,
+                    chapter_title: "第2话".into(),
+                    order: 2,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                },
+            ],
+            ..Comic::default()
+        };
+        online.update_fields(&map).unwrap();
+        assert_eq!(online.is_downloaded, Some(true));
+        assert_eq!(online.chapter_infos[0].is_downloaded, Some(true));
+        assert_eq!(online.chapter_infos[1].is_downloaded, Some(true));
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

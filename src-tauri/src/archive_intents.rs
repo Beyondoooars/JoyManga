@@ -148,7 +148,7 @@ impl IntentFile {
     }
 }
 
-fn parse_intent_value(value: serde_json::Value) -> anyhow::Result<IntentFile> {
+pub(crate) fn parse_intent_value(value: serde_json::Value) -> anyhow::Result<IntentFile> {
     let mut file: IntentFile = serde_json::from_value(value).context("解析归档意图失败")?;
     ensure!(file.version == default_version(), "归档意图版本不受支持");
     ensure!(
@@ -178,6 +178,18 @@ fn parse_intent_value(value: serde_json::Value) -> anyhow::Result<IntentFile> {
     Ok(file)
 }
 
+fn parse_intent_bytes(bytes: &[u8]) -> anyhow::Result<IntentFile> {
+    serde_json::from_slice(bytes)
+        .map_err(anyhow::Error::from)
+        .and_then(parse_intent_value)
+}
+
+fn active_intents_path(path: &Path) -> PathBuf {
+    state_recovery::active_path_with(path, "archive-intents", |bytes| {
+        parse_intent_bytes(bytes).is_ok()
+    })
+}
+
 fn write_intents_file(path: &Path, file: &IntentFile) -> anyhow::Result<()> {
     atomic_fs::write(path, serde_json::to_vec_pretty(file)?).context("保存归档意图失败")
 }
@@ -191,7 +203,7 @@ fn remove_intents_file(path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn read_file_snapshot(path: &Path) -> anyhow::Result<Option<serde_json::Value>> {
-    let path = state_recovery::existing_path(path, "archive-intents");
+    let path = active_intents_path(path);
     if path.exists() {
         Ok(Some(serde_json::from_slice(&std::fs::read(path)?)?))
     } else {
@@ -204,7 +216,7 @@ pub(crate) fn restore_intents_file(
     path: &Path,
     value: Option<&serde_json::Value>,
 ) -> anyhow::Result<()> {
-    let path = &state_recovery::existing_path(path, "archive-intents");
+    let path = &active_intents_path(path);
     match value {
         Some(value) => {
             let entries = parse_intent_value(value.clone())?;
@@ -234,7 +246,7 @@ impl ArchiveIntentStore {
         path: PathBuf,
         app: Option<AppHandle>,
     ) -> anyhow::Result<(Self, Vec<String>)> {
-        let mut path = state_recovery::active_path(&path, "archive-intents");
+        let mut path = active_intents_path(&path);
         let mut notices = Vec::new();
         if let Some(notice) = state_recovery::recover_file_backup(&path)? {
             notices.push(notice);
@@ -243,10 +255,7 @@ impl ArchiveIntentStore {
         if path.exists() {
             match std::fs::read(&path) {
                 Ok(bytes) => {
-                    let problem = match serde_json::from_slice(&bytes)
-                        .map_err(anyhow::Error::from)
-                        .and_then(parse_intent_value)
-                    {
+                    let problem = match parse_intent_bytes(&bytes) {
                         Ok(file) => {
                             state = file;
                             None
@@ -648,6 +657,76 @@ mod tests {
         assert!(!path.exists());
         let backup_count = std::fs::read_dir(&root).unwrap().count();
         assert_eq!(backup_count, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn semantic_primary_errors_preserve_and_load_runtime_intents_fallback() {
+        let root = std::env::temp_dir().join(format!("jm-intents-sem-{}", uuid::Uuid::new_v4()));
+        let lib_root = root.join("library");
+        std::fs::create_dir_all(&lib_root).unwrap();
+        let lib_root = lib_root.canonicalize().unwrap();
+        let primary = root.join("archive-intents.json");
+        let fallback = root.join(".archive-intents.runtime.json");
+
+        let valid_fallback = serde_json::json!({
+            "version": 1,
+            "scoped": [{
+                "comic_id": 42,
+                "root": lib_root,
+                "manual": true,
+                "automatic": false
+            }]
+        });
+
+        for invalid_primary in [
+            serde_json::json!({ "version": 2, "entries": {} }),
+            serde_json::json!({
+                "version": 1,
+                "scoped": [{ "comic_id": 42, "root": "relative/library", "manual": true }]
+            }),
+            serde_json::json!({
+                "version": 1,
+                "scoped": [
+                    { "comic_id": 42, "root": lib_root, "manual": true },
+                    { "comic_id": 42, "root": lib_root, "automatic": true }
+                ]
+            }),
+        ] {
+            std::fs::write(&primary, serde_json::to_vec(&invalid_primary).unwrap()).unwrap();
+            std::fs::write(&fallback, serde_json::to_vec(&valid_fallback).unwrap()).unwrap();
+
+            assert_eq!(
+                read_file_snapshot(&primary).unwrap(),
+                Some(valid_fallback.clone())
+            );
+
+            let store = ArchiveIntentStore::load(primary.clone()).unwrap();
+            assert_eq!(store.path(), fallback);
+            assert_eq!(store.entries(), vec![(42, CbzMode::Merge)]);
+            assert!(store.has_independent_work(42, &lib_root));
+
+            // 事务恢复也必须写入活动备用文件，不能覆盖语法合法但语义损坏的原件。
+            let updated_backup = serde_json::json!({
+                "version": 1,
+                "scoped": [{
+                    "comic_id": 99,
+                    "root": lib_root,
+                    "manual": true,
+                    "automatic": false
+                }]
+            });
+            restore_intents_file(&primary, Some(&updated_backup)).unwrap();
+            let reloaded = ArchiveIntentStore::load(primary.clone()).unwrap();
+            assert_eq!(reloaded.path(), fallback);
+            assert_eq!(reloaded.entries(), vec![(99, CbzMode::Merge)]);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&primary).unwrap())
+                    .unwrap(),
+                invalid_primary
+            );
+        }
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

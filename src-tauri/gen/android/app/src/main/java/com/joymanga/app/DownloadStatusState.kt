@@ -13,6 +13,7 @@ internal class DownloadStatusState {
 
     private var reported = false
     var serviceStartPending = false
+    var foregroundServiceSuppressed = false
     var progress: DownloadProgress? = null
         private set
 
@@ -20,6 +21,7 @@ internal class DownloadStatusState {
         progress == null -> Presentation.WAIT
         serviceRunning -> Presentation.FOREGROUND_NOTIFICATION
         serviceStartPending -> Presentation.WAIT
+        foregroundServiceSuppressed -> Presentation.FALLBACK_NOTIFICATION
         foreground -> Presentation.START_SERVICE
         else -> Presentation.FALLBACK_NOTIFICATION
     }
@@ -37,17 +39,22 @@ internal class DownloadStatusState {
             null
         }
 
-        return when {
+        val change = when {
             progress == null && previous != null && notifyCompleted -> Change.COMPLETED
             progress == null && (previous != null || !wasReported) -> Change.STOPPED
             progress == previous -> Change.UNCHANGED
             previous == null -> Change.STARTED
             else -> Change.PROGRESS
         }
+        if (change == Change.STARTED || change == Change.STOPPED || change == Change.COMPLETED) {
+            foregroundServiceSuppressed = false
+        }
+        return change
     }
 
     fun reset() {
         progress = null
         reported = false
+        foregroundServiceSuppressed = false
     }
 }

@@ -47,6 +47,12 @@ fn ensure_under_storage(canonical: &Path) -> anyhow::Result<()> {
 /// （不存在的路径无法规范化），而只校验未规范化的字符串又会被符号链接绕过。
 fn prepare_browsable_dir(candidate: &Path) -> anyhow::Result<PathBuf> {
     ensure!(candidate.is_absolute(), "路径必须是绝对路径（以 / 开头）");
+    ensure!(
+        !candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "路径不能包含上级目录（..）"
+    );
     let existing_ancestor = candidate
         .ancestors()
         .find(|ancestor| ancestor.exists())
@@ -144,6 +150,25 @@ mod tests {
         };
         assert!(prepare_browsable_dir(&outside).is_err());
         assert!(!outside.exists(), "被拒绝的路径不应被创建");
+    }
+
+    #[test]
+    fn parent_dir_traversal_is_rejected_without_creating_directories() {
+        let sandbox =
+            std::env::temp_dir().join(format!("jm-storage-traversal-{}", uuid::Uuid::new_v4()));
+        let base = sandbox.join("storage");
+        std::fs::create_dir_all(&base).unwrap();
+        let escaped_target = sandbox.join("escaped-outside");
+        let traversal = base.join("..").join("escaped-outside");
+
+        let err = prepare_browsable_dir(&traversal).unwrap_err();
+        assert!(err.to_string().contains(".."));
+        assert!(
+            !escaped_target.exists(),
+            "包含 .. 的路径绝不能在外部创建目录"
+        );
+
+        std::fs::remove_dir_all(sandbox).unwrap();
     }
 
     #[cfg(unix)]

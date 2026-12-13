@@ -67,7 +67,7 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     if (initialResetEpoch !== undefined && initialResetEpoch !== downloadedLibraryResetEpoch.value) {
       return false
     }
-    return initialDownloaded === true
+    return initialDownloaded ?? null
   }
 
   function refreshDownloadedComics(): Promise<boolean> {

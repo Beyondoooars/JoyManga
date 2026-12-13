@@ -106,16 +106,33 @@ internal class AndroidStagingFiles(
 
     fun documentName(uri: Uri): String {
         transfer.checkActive()
-        val fallback = uri.lastPathSegment ?: "file"
+        val fallback = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "file"
         if (uri.scheme == "file") return fallback
-        return context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, transfer.signal)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: fallback
+        val queried = try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, transfer.signal)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst() && !cursor.isNull(nameIndex)) {
+                    cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        } catch (error: Exception) {
+            transfer.checkActive()
+            Log.w("JoyManga", "查询文件显示名称失败，使用回退名称", error)
+            null
+        }
+        return queried ?: fallback
     }
 
     private fun queryDocumentSize(uri: Uri): Long? = try {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, transfer.signal)?.use {
-            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0).takeIf { size -> size >= 0L } else null
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, transfer.signal)?.use { cursor ->
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIndex >= 0 && cursor.moveToFirst() && !cursor.isNull(sizeIndex)) {
+                cursor.getLong(sizeIndex).takeIf { size -> size >= 0L }
+            } else {
+                null
+            }
         }
     } catch (_: Exception) {
         null

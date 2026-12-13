@@ -21,12 +21,13 @@ import { hasAllFilesAccess, requestAllFilesAccessAndWait, withAndroidSelection }
 import { isAndroid } from '../../composables/useIsMobile.ts'
 import { filterLibrary } from '../../utils/librarySearch.ts'
 import { libraryApi } from '../../libraryApi.ts'
-import { openDialogWithBack } from '../../composables/useDialogBack.ts'
+import { useDialogBack } from '../../composables/useDialogBack.ts'
 import { useBackHandler } from '../../composables/useAndroidBack.ts'
 
 const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
+const { openDialogWithBack } = useDialogBack()
 
 const checkedIds = ref<Set<number>>(new Set())
 const loading = ref(false)

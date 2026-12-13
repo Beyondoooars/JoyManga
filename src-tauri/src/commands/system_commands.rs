@@ -21,11 +21,11 @@ pub async fn clear_logs(app: AppHandle) -> CommandResult<()> {
 }
 
 fn clear_logs_blocking(app: &AppHandle) -> CommandResult<()> {
-    // 清理前先关闭当前滚动日志句柄，避免 Windows 下被占用文件无法删除或重载报拒绝访问，
-    // 删除完后再按原等级重建新文件。
+    // 清理前先关闭当前滚动日志句柄并同步 CURRENT_LEVEL，避免 Windows 下被占用文件无法删除
+    // 以及清理过程中 watcher 看到删除事件后立刻重建文件层；删除完后再按原等级恢复。
     let prev_level = logger::current_log_level();
     if prev_level != crate::types::LogLevel::Off {
-        let _ = logger::reload_file_logger(crate::types::LogLevel::Off);
+        logger::apply_log_level(crate::types::LogLevel::Off);
     }
     // 两处都要清：应用数据目录里的滚动日志，以及用户导出到书库 logs 的诊断日志。
     // 导出后诊断日志就搬到了书库，只清前者会让「清理日志」看起来没生效。
@@ -38,9 +38,7 @@ fn clear_logs_blocking(app: &AppHandle) -> CommandResult<()> {
     }
     logger::clear_recent_logs();
     if prev_level != crate::types::LogLevel::Off {
-        if let Err(error) = logger::reload_file_logger(prev_level) {
-            tracing::warn!(error = %error, "清理日志后重建文件日志层失败");
-        }
+        logger::apply_log_level(prev_level);
     }
     if failures > 0 {
         return Err(CommandError::from(
@@ -83,26 +81,48 @@ pub async fn clear_cache(app: AppHandle) -> CommandResult<()> {
 fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
     let storage = app.state::<ConfigStorage>();
     let cache_dir = storage.webview_data_dir();
-    clear_webview_caches(cache_dir).map_err(|err| CommandError::from("清理缓存失败", err))?;
-    // 封面缩略图与页面尺寸缓存都是可重建的派生数据，一并清掉；下次扫描/阅读会按需重新生成
-    if let Some(cover_dir) = crate::cover_cache::dir() {
-        let _ = std::fs::remove_dir_all(&cover_dir);
-    }
-    if let Some(sizes_dir) = crate::page_size::sizes_cache::dir() {
-        let _ = std::fs::remove_dir_all(&sizes_dir);
-    }
-    if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
-        cache.invalidate();
-    }
+    clear_app_caches_with(
+        cache_dir,
+        crate::cover_cache::dir().as_deref(),
+        crate::page_size::sizes_cache::dir().as_deref(),
+        || {
+            if let Some(cache) = app.try_state::<crate::library_catalog::DownloadedLibraryCache>() {
+                cache.invalidate();
+            }
+        },
+    )
+    .map_err(|err| CommandError::from("清理缓存失败", err))?;
     tracing::info!("已清空应用缓存");
     Ok(())
+}
+
+fn clear_app_caches_with(
+    webview_dir: &Path,
+    cover_dir: Option<&Path>,
+    sizes_dir: Option<&Path>,
+    invalidate_library_cache: impl FnOnce(),
+) -> anyhow::Result<()> {
+    let webview_result = clear_webview_caches(webview_dir);
+    // 封面缩略图与页面尺寸缓存都是可重建的派生数据，无论 WebView 缓存是否部分被占用都一并清理。
+    if let Some(cover_dir) = cover_dir {
+        let _ = std::fs::remove_dir_all(cover_dir);
+    }
+    if let Some(sizes_dir) = sizes_dir {
+        let _ = std::fs::remove_dir_all(sizes_dir);
+    }
+    invalidate_library_cache();
+    webview_result
 }
 
 fn clear_webview_caches(root: &Path) -> anyhow::Result<()> {
     if !root.exists() {
         return Ok(());
     }
-    let canonical_root = std::fs::canonicalize(root)?;
+    let canonical_root = match std::fs::canonicalize(root) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
     // 只清理缓存目录，保留 Local Storage 中的阅读记录、书签和登录存储。
     let cache_roots: Vec<_> = walkdir::WalkDir::new(root)
         .follow_links(false)
@@ -120,14 +140,30 @@ fn clear_webview_caches(root: &Path) -> anyhow::Result<()> {
     let mut failures = 0;
     for cache in cache_roots {
         for entry in walkdir::WalkDir::new(cache).follow_links(false) {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err)
+                    if err
+                        .io_error()
+                        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
             if !entry.file_type().is_file() {
                 continue;
             }
-            let target = std::fs::canonicalize(entry.path())?;
+            let target = match std::fs::canonicalize(entry.path()) {
+                Ok(target) => target,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
             utils::validate_delete_target(&canonical_root, &target)?;
-            if std::fs::remove_file(&target).is_err() {
-                failures += 1;
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => failures += 1,
             }
         }
     }
@@ -265,5 +301,47 @@ mod tests {
             std::env::temp_dir().join(format!("jm-writable-test-{}", uuid::Uuid::new_v4()));
         assert!(crate::utils::probe_directory_writable(&temp_dir));
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_webview_cache_still_clears_app_caches_and_invalidates_library_cache() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!("jm-cache-partial-{}", uuid::Uuid::new_v4()));
+        let webview = root.join("webview");
+        let cache = webview.join("Default/Cache/Cache_Data");
+        let cover_dir = root.join("cover_cache");
+        let sizes_dir = root.join("sizes_cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&cover_dir).unwrap();
+        std::fs::create_dir_all(&sizes_dir).unwrap();
+
+        let locked_file = cache.join("locked");
+        let unlocked_file = cache.join("unlocked");
+        std::fs::write(&locked_file, b"busy").unwrap();
+        std::fs::write(&unlocked_file, b"free").unwrap();
+        std::fs::write(cover_dir.join("thumb.jpg"), b"thumb").unwrap();
+        std::fs::write(sizes_dir.join("page.json"), b"{}").unwrap();
+
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked_file)
+            .unwrap();
+
+        let mut invalidated = false;
+        let err = clear_app_caches_with(&webview, Some(&cover_dir), Some(&sizes_dir), || {
+            invalidated = true;
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("仍被占用"));
+        assert!(!unlocked_file.exists());
+        assert!(!cover_dir.exists());
+        assert!(!sizes_dir.exists());
+        assert!(invalidated);
+
+        drop(_lock);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

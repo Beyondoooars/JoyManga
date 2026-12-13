@@ -80,8 +80,6 @@ onDeactivated(() => {
   stopVpnWatch = undefined
   cancelRunningSpeedTest()
   clearSpeedTimeout()
-  lastVpnActive = undefined
-  lastNetworkPathKey = undefined
   checkGeneration++
   speedGeneration++
   checking.value = false
@@ -158,7 +156,11 @@ const proxyHost = computed({
 const proxyPort = computed<number | null>({
   get: () => store.config?.proxyPort ?? 7890,
   set: (value) => {
-    if (store.config) store.config.proxyPort = value === null || !Number.isFinite(value) ? 7890 : value
+    if (!store.config) return
+    store.config.proxyPort =
+      value === null || !Number.isFinite(value)
+        ? 7890
+        : Math.min(65535, Math.max(1, Math.round(value)))
   },
 })
 
@@ -414,7 +416,7 @@ async function checkNetwork() {
           </div>
           <div class="field">
             <label class="field-label">端口</label>
-            <n-input-number v-model:value="proxyPort" :min="1" :max="65535" :show-button="false" />
+            <n-input-number v-model:value="proxyPort" :min="1" :max="65535" :precision="0" :show-button="false" />
           </div>
         </div>
         <p class="note">

@@ -4,7 +4,7 @@ import { PhCaretRight } from '@phosphor-icons/vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { commands, type LogLevel, type Value } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
-import { openDialogWithBack } from '../../composables/useDialogBack.ts'
+import { useDialogBack } from '../../composables/useDialogBack.ts'
 import {
   withAndroidSelection,
   exportToAndroidDownloads,
@@ -20,6 +20,7 @@ import { getFrontendErrorLogs } from '../../utils/frontendErrors.ts'
 const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
+const { openDialogWithBack } = useDialogBack()
 
 const advancedData = ref(false)
 // 与后端 LogLevel 枚举保持一致：恢复备份或手工编辑配置可能带入 TRACE/DEBUG，
@@ -85,7 +86,6 @@ function restore() {
     onPositiveClick: () => {
       void dataAction('restore', async () => {
         await withAndroidSelection('backup', async (paths) => {
-          await store.saveConfigNow()
           const result = await store.runConfigMaintenance(() => commands.restoreAppData(paths[0]))
           if (result.status === 'error') throw new Error(result.error.err_message)
           const outcome = result.data

@@ -60,7 +60,7 @@ function parentPath(path: string): string {
 /** 拉取目录列表并进入；失败（不存在/无权限）时停留在原目录 */
 async function navigate(path: string): Promise<boolean> {
   const target = path.trim()
-  if (!target || loading.value || !show.value) return false
+  if (!target || loading.value || selecting.value || folderCreating.value || !show.value) return false
   const current = ++generation
   loading.value = true
   try {
@@ -76,7 +76,7 @@ async function navigate(path: string): Promise<boolean> {
     manualPath.value = ''
     return true
   } catch (error) {
-    if (current === generation) message.error(getErrorMessage(error))
+    if (!disposed && current === generation && show.value) message.error(getErrorMessage(error))
     return false
   } finally {
     if (current === generation) loading.value = false
@@ -85,12 +85,13 @@ async function navigate(path: string): Promise<boolean> {
 
 /** 校验当前目录可作为书库；后端会创建缺失目录并返回规范路径 */
 async function chooseCurrent() {
-  if (loading.value || selecting.value) return
+  if (loading.value || selecting.value || folderCreating.value || !show.value) return
+  const current = ++generation
   selecting.value = true
   try {
     const result = await commands.validateDownloadDir(currentPath.value)
-    // 弹窗已关闭就不再弹确认框，否则用户会确认一个已经放弃的选择
-    if (disposed || !show.value) return
+    // 弹窗已关闭或已有更新操作就不再弹确认框，否则用户会确认一个已经放弃的选择
+    if (disposed || current !== generation || !show.value) return
     if (result.status === 'error') {
       message.error(formatCommandError(result.error))
       return
@@ -98,13 +99,14 @@ async function chooseCurrent() {
     emit('select', result.data.canonicalPath)
     show.value = false
   } catch (error) {
-    if (show.value) message.error(getErrorMessage(error))
+    if (!disposed && current === generation && show.value) message.error(getErrorMessage(error))
   } finally {
-    selecting.value = false
+    if (current === generation) selecting.value = false
   }
 }
 
 function toggleFolderInput() {
+  if (loading.value || selecting.value || folderCreating.value) return
   folderInputShowing.value = !folderInputShowing.value
   folderName.value = ''
 }
@@ -112,16 +114,17 @@ function toggleFolderInput() {
 /** 在当前目录下新建文件夹：validateDownloadDir 会创建目录，成功后进入 */
 async function createFolder() {
   const name = folderName.value.trim()
-  if (!name || folderCreating.value) return
-  if (name.includes('/')) {
-    message.error('文件夹名称不能包含 /')
+  if (!name || loading.value || selecting.value || folderCreating.value || !show.value) return
+  if (name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    message.error('文件夹名称不能为 .、.. 或包含 / 或 \\')
     return
   }
+  const current = ++generation
   folderCreating.value = true
   try {
     const target = `${currentPath.value.replace(/\/+$/, '')}/${name}`
     const result = await commands.validateDownloadDir(target)
-    if (disposed || !show.value) return
+    if (disposed || current !== generation || !show.value) return
     if (result.status === 'error') {
       message.error(formatCommandError(result.error))
       return
@@ -129,11 +132,12 @@ async function createFolder() {
     folderInputShowing.value = false
     folderName.value = ''
     message.success('文件夹已创建')
+    folderCreating.value = false
     await navigate(result.data.canonicalPath)
   } catch (error) {
-    if (show.value) message.error(getErrorMessage(error))
+    if (!disposed && current === generation && show.value) message.error(getErrorMessage(error))
   } finally {
-    folderCreating.value = false
+    if (current === generation) folderCreating.value = false
   }
 }
 </script>
@@ -147,18 +151,18 @@ async function createFolder() {
       </header>
       <div class="storage-scroll" role="region" aria-label="目录浏览" tabindex="0">
         <div class="storage-toolbar">
-          <button class="storage-back" type="button" :disabled="currentPath === STORAGE_ROOT || loading" aria-label="返回上一级目录" @click="navigate(parentPath(currentPath))">
+          <button class="storage-back" type="button" :disabled="currentPath === STORAGE_ROOT || loading || selecting || folderCreating" aria-label="返回上一级目录" @click="navigate(parentPath(currentPath))">
             <PhArrowLeft :size="18" aria-hidden="true" /><span>上一级</span>
           </button>
           <p class="storage-path" aria-label="当前所在目录">{{ currentPath }}</p>
         </div>
         <div class="storage-jump">
-          <n-input v-model:value="manualPath" aria-label="手动输入目录路径" placeholder="粘贴绝对路径，如 /storage/emulated/0/Download" :disabled="loading" @keyup.enter="navigate(manualPath)" />
-          <n-button secondary :disabled="loading || !manualPath.trim()" @click="navigate(manualPath)">跳转</n-button>
+          <n-input v-model:value="manualPath" aria-label="手动输入目录路径" placeholder="粘贴绝对路径，如 /storage/emulated/0/Download" :disabled="loading || selecting || folderCreating" @keyup.enter="navigate(manualPath)" />
+          <n-button secondary :disabled="loading || selecting || folderCreating || !manualPath.trim()" @click="navigate(manualPath)">跳转</n-button>
         </div>
         <ul v-if="entries.length" class="storage-list" aria-label="子目录列表">
           <li v-for="entry in entries" :key="entry.path">
-            <button type="button" class="storage-entry" :disabled="loading" :aria-label="`进入文件夹 ${entry.name}`" @click="navigate(entry.path)">
+            <button type="button" class="storage-entry" :disabled="loading || selecting || folderCreating" :aria-label="`进入文件夹 ${entry.name}`" @click="navigate(entry.path)">
               <PhFolder :size="20" aria-hidden="true" />
               <span>{{ entry.name }}</span>
             </button>
@@ -168,16 +172,16 @@ async function createFolder() {
       </div>
       <footer class="storage-footer">
         <div v-if="folderInputShowing" class="storage-create">
-          <n-input v-model:value="folderName" aria-label="新文件夹名称" placeholder="输入文件夹名称" :disabled="folderCreating" @keyup.enter="createFolder" />
-          <n-button secondary :loading="folderCreating" :disabled="!folderName.trim()" @click="createFolder">创建</n-button>
-          <n-button quaternary :disabled="folderCreating" @click="toggleFolderInput">取消</n-button>
+          <n-input v-model:value="folderName" aria-label="新文件夹名称" placeholder="输入文件夹名称" :disabled="loading || selecting || folderCreating" @keyup.enter="createFolder" />
+          <n-button secondary :loading="folderCreating" :disabled="loading || selecting || !folderName.trim()" @click="createFolder">创建</n-button>
+          <n-button quaternary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">取消</n-button>
         </div>
         <div class="storage-actions">
-          <n-button secondary :disabled="loading || folderCreating" @click="toggleFolderInput">
+          <n-button secondary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
             <template #icon><PhFolderPlus :size="16" aria-hidden="true" /></template>
             新建文件夹
           </n-button>
-          <n-button type="primary" :loading="selecting" :disabled="loading" @click="chooseCurrent">选择此目录</n-button>
+          <n-button type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">选择此目录</n-button>
         </div>
       </footer>
     </section>

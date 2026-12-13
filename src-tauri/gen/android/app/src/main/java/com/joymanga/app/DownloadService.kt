@@ -34,7 +34,7 @@ class DownloadService : Service() {
         val progress = AndroidDownloadNotifications.progress
         if (!foregroundStarted && !promote(progress)) {
             stopDownload(startId)
-            AndroidDownloadNotifications.showFallback(this)
+            AndroidDownloadNotifications.onForegroundServiceUnavailable(this)
             return START_NOT_STICKY
         }
         if (progress == null) {
@@ -137,7 +137,7 @@ class DownloadService : Service() {
     private fun handleTimeout(startId: Int) {
         Log.w("JoyManga", "下载前台服务达到系统时长限制，安全释放并停止")
         stopDownload(startId)
-        AndroidDownloadNotifications.showFallback(this)
+        AndroidDownloadNotifications.onForegroundServiceUnavailable(this)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

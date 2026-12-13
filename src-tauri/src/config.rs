@@ -408,6 +408,16 @@ fn sanitize_invalid_config_backup(raw: &str) -> String {
                     }
                 }
             }
+            if let Some(proxy_host) = object
+                .get("proxyHost")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+            {
+                object.insert(
+                    "proxyHost".into(),
+                    serde_json::Value::String(crate::diagnostics::redact_proxy_host(&proxy_host)),
+                );
+            }
             if let Ok(pretty) = serde_json::to_string_pretty(&value) {
                 return pretty;
             }
@@ -1028,6 +1038,22 @@ mod tests {
         assert_eq!(merged.username, "bob");
         assert_eq!(merged.img_concurrency, 8);
         merged.validate().unwrap();
+    }
+
+    #[test]
+    fn sanitize_invalid_config_backup_redacts_proxy_host_and_credentials() {
+        let raw = serde_json::json!({
+            "username": "alice",
+            "password": "secret",
+            "proxyHost": "proxyuser:proxypass@127.0.0.1",
+            "imgConcurrency": 0
+        })
+        .to_string();
+        let sanitized = super::sanitize_invalid_config_backup(&raw);
+        assert!(!sanitized.contains("alice"));
+        assert!(!sanitized.contains("secret"));
+        assert!(!sanitized.contains("proxyuser:proxypass"));
+        assert!(sanitized.contains("***@127.0.0.1"));
     }
 }
 

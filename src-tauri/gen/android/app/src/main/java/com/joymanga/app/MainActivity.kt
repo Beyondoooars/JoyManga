@@ -30,7 +30,10 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // 界面恒为浅色：在 super.onCreate 之前锁成浅色，避免深色模式切换时触发首帧闪烁或二次重建。
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
-        mainActivityState.current?.storageHelper?.onActivityLostCurrent()
+        mainActivityState.current?.let { previous ->
+            previous.storageHelper.onActivityLostCurrent()
+            previous.networkTracker.unregister()
+        }
         mainActivityState.created(this)
         AndroidDownloadNotifications.onActivityCreated()
         super.onCreate(savedInstanceState)
@@ -82,7 +85,7 @@ class MainActivity : TauriActivity() {
         super.onStart()
         val previous = mainActivityState.current
         if (mainActivityState.started(this)) activate(previous)
-        networkTracker.pushCurrentNetworkState()
+        if (mainActivityState.current === this) networkTracker.pushCurrentNetworkState()
     }
 
     override fun onResume() {
@@ -94,6 +97,7 @@ class MainActivity : TauriActivity() {
     private fun activate(previous: MainActivity?) {
         if (previous !== this) {
             previous?.storageHelper?.onActivityLostCurrent()
+            previous?.networkTracker?.unregister()
             if (appWebView != null) networkTracker.register()
         }
         storageHelper.onActivityCurrent()
@@ -132,13 +136,32 @@ class MainActivity : TauriActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (volumeKeyPaging && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     private fun dispatchBack() {
         val view = appWebView ?: run { moveTaskToBack(true); return }
         if (ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(view.windowToken, 0)
             return
         }
-        view.evaluateJavascript("window.dispatchEvent(new Event('jm-android-back'))", null)
+        try {
+            view.evaluateJavascript(
+                "!window.dispatchEvent(new Event('jm-android-back', {cancelable:true}))",
+            ) { accepted ->
+                if (accepted != "true" && !isDestroyed && !isFinishing) {
+                    moveTaskToBack(true)
+                }
+            }
+        } catch (_: RuntimeException) {
+            if (!isDestroyed && !isFinishing) {
+                moveTaskToBack(true)
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

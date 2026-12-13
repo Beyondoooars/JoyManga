@@ -427,4 +427,103 @@ class AndroidStateTest {
         assertEquals("new", replacement.take(newCode))
         assertNull(replacement.current)
     }
+
+    @Test
+    fun suppressedForegroundServiceFallsBackUntilBatchEndsOrResets() {
+        val state = DownloadStatusState()
+        assertEquals(Change.STARTED, state.update(2, "1 MB/s", 1, 10, notifyCompleted = false))
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+
+        state.foregroundServiceSuppressed = true
+        assertEquals(Presentation.FALLBACK_NOTIFICATION, state.presentation(foreground = true, serviceRunning = false))
+        assertEquals(Change.PROGRESS, state.update(2, "2 MB/s", 2, 10, notifyCompleted = false))
+        assertEquals(Presentation.FALLBACK_NOTIFICATION, state.presentation(foreground = true, serviceRunning = false))
+
+        assertEquals(Change.STOPPED, state.update(0, "", 0, 0, notifyCompleted = false))
+        assertFalse(state.foregroundServiceSuppressed)
+        assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 5, notifyCompleted = false))
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+
+        state.foregroundServiceSuppressed = true
+        assertEquals(Change.COMPLETED, state.update(0, "", 0, 0, notifyCompleted = true))
+        assertFalse(state.foregroundServiceSuppressed)
+        assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 3, notifyCompleted = false))
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+
+        state.foregroundServiceSuppressed = true
+        state.reset()
+        assertFalse(state.foregroundServiceSuppressed)
+        assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 2, notifyCompleted = false))
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+
+        // Late foreground failure arriving while progress is null must not suppress the next batch.
+        assertEquals(Change.STOPPED, state.update(0, "", 0, 0, notifyCompleted = false))
+        assertNull(state.progress)
+        state.foregroundServiceSuppressed = true
+        assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 4, notifyCompleted = false))
+        assertFalse(state.foregroundServiceSuppressed)
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+    }
+
+    @Test
+    fun discardCompletionRetriesAfterReleasingStagingAndStillDequeuesOnPersistentFailure() {
+        val queue = ExternalOpenQueue<String, String, Any>()
+        val receiver = Any()
+        queue.attach(receiver)
+        queue.markReady(receiver)
+        queue.enqueue(ExternalOpenQueue.Request("head", "first.cbz"))
+        queue.enqueue(ExternalOpenQueue.Request("tail", "second.cbz"))
+        queue.finishCopy(checkNotNull(queue.beginCopy()), "staged/first.cbz")
+        val firstDelivery = checkNotNull(queue.beginDelivery())
+
+        var releasedBeforeRetry = false
+        var recordAttempts = 0
+        var retryFailureNotified = false
+        val consumed = queue.acknowledgeDiscard(receiver, firstDelivery.id) {
+            recordDiscardCompletionWithRetry(
+                record = {
+                    recordAttempts++
+                    if (!releasedBeforeRetry) throw java.io.IOException("ENOSPC")
+                },
+                releaseStagingSync = { releasedBeforeRetry = true },
+                onRetryFailure = { retryFailureNotified = true },
+            )
+            true
+        }
+        assertSame(firstDelivery, consumed)
+        assertEquals(2, recordAttempts)
+        assertTrue(releasedBeforeRetry)
+        assertFalse(retryFailureNotified)
+
+        val second = checkNotNull(queue.beginCopy())
+        assertEquals("tail", second.id)
+        queue.finishCopy(second, "staged/second.cbz")
+        val secondDelivery = checkNotNull(queue.beginDelivery())
+        var persistentAttempts = 0
+        var persistentReleased = false
+        var persistentFailures = 0
+        val secondConsumed = queue.acknowledgeDiscard(receiver, secondDelivery.id) {
+            recordDiscardCompletionWithRetry(
+                record = {
+                    persistentAttempts++
+                    throw java.io.IOException("Read-only fs")
+                },
+                releaseStagingSync = { persistentReleased = true },
+                onRetryFailure = { persistentFailures++ },
+            )
+            true
+        }
+        assertSame(secondDelivery, secondConsumed)
+        assertEquals(2, persistentAttempts)
+        assertTrue(persistentReleased)
+        assertEquals(1, persistentFailures)
+        assertTrue(queue.pendingRequests().isEmpty())
+    }
+
+    @Test
+    fun escapeJsonForJsEscapesLineAndParagraphSeparators() {
+        val raw = "{\"path\":\"a\u2028b\u2029c\"}"
+        assertEquals("{\"path\":\"a\\u2028b\\u2029c\"}", escapeJsonForJs(raw))
+        assertEquals("{\"path\":\"plain.cbz\"}", escapeJsonForJs("{\"path\":\"plain.cbz\"}"))
+    }
 }

@@ -348,7 +348,8 @@ test('archive progress survives missed start and snapshots and late events respe
   assert.equal(library.isArchiving(23), false)
   library.handleArchiveEvent(event('A', 5, 'End', { archivePath: '/A/23.cbz' }))
   assert.equal(selected.value.comicDownloadDir, null)
-  assert.equal(library.isComicDownloaded(23), false)
+  assert.equal(library.isComicDownloaded(23, false), false)
+  assert.equal(library.isComicDownloaded(23), null)
   const error = event('B', 8, 'Error', { failure: { message: 'B error' } })
   library.handleArchiveEvent(error)
   library.handleArchiveSnapshot({ revision: 7, events: [] })
@@ -357,4 +358,24 @@ test('archive progress survives missed start and snapshots and late events respe
   assert.equal(library.archiveFailure(23).message, 'B error')
   library.handleArchiveSnapshot({ revision: 9, events: [] })
   assert.equal(library.archiveFailure(23), undefined)
+})
+
+test('isComicDownloaded preserves null before library loads and resolves from store once loaded or updated', async (t) => {
+  const store = useStore(createPinia())
+  const epoch = store.downloadedLibraryResetEpoch
+
+  assert.equal(store.isComicDownloaded(901, null, epoch), null)
+  assert.equal(store.isComicDownloaded(902, null, epoch), null)
+
+  store.markComicDownloaded(901)
+  assert.equal(store.isComicDownloaded(901, null, epoch), true)
+  assert.equal(store.isComicDownloaded(902, null, epoch), null)
+
+  store.markComicRemoved(901)
+  assert.equal(store.isComicDownloaded(901, null, epoch), false)
+
+  t.mock.method(commands, 'getDownloadedComics', async () => ok(snapshot([{ id: 903, name: 'Loaded', chapterInfos: [] }])))
+  assert.equal(await store.refreshDownloadedComics(), true)
+  assert.equal(store.isComicDownloaded(903, null, epoch), true)
+  assert.equal(store.isComicDownloaded(902, null, epoch), false)
 })

@@ -115,7 +115,7 @@ useBackHandler(() => {
   if (!menuOpen.value) return false
   menuOpen.value = false
   return true
-}, 25)
+}, 30)
 
 const menuOptions = computed(() => [
   { label: '复制下载目录', key: 'dir', icon: () => h(PhFolderOpen, { size: 16 }) },

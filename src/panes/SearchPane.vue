@@ -300,6 +300,7 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
     return
   }
 
+  epochStaleWhileInactive = false
   saveHistory(keyword)
   const previousSnapshot = {
     view: view.value,
