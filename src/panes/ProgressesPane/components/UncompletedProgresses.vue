@@ -7,7 +7,7 @@ import { ProgressProps, useDialog, useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../../../utils/errors.ts'
 import { describeFailure } from '../../../utils/downloadProgress.ts'
 import { useStore } from '../../../store.ts'
-import { openDialogWithBack } from '../../../composables/useDialogBack.ts'
+import { useDialogBack } from '../../../composables/useDialogBack.ts'
 import { useBackHandler } from '../../../composables/useAndroidBack.ts'
 import { useLongPress } from '../../../composables/useLongPress.ts'
 import {
@@ -26,6 +26,7 @@ import {
 const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
+const { openDialogWithBack } = useDialogBack()
 const pendingActions = ref(new Set<number>())
 
 const selectedIds = ref<Set<number>>(new Set())
@@ -267,7 +268,7 @@ async function cancelAll() {
   // “全部取消”不可恢复，先二次确认；返回/Escape 与其他关闭路径都结束等待。
   const confirmed = await openDialogWithBack(dialog, {
     title: '取消全部任务？',
-    content: `将取消 ${ids.length} 个未完成任务，已下载的临时图片会保留用于续传。`,
+    content: `将取消 ${ids.length} 个未完成任务，并清理当前书库中这些任务尚未打包的临时图片；需要稍后继续请使用暂停。`,
     positiveText: '全部取消',
     negativeText: '返回',
   })

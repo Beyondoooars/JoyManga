@@ -17,17 +17,15 @@ export type BackHandledDialogOptions = Omit<
   onAfterLeave?: () => void
 }
 
-/**
- * 让命令式弹窗的每条关闭路径都恰好结算一次。
- * 异步确认中返回只消费事件；返回 false 仍沿用 Naive UI 的保留弹窗语义。
- */
-export function openDialogWithBack(
+function openManagedDialog(
   api: Pick<DialogApi, 'warning'>,
   options: BackHandledDialogOptions,
+  track?: (detach: () => void) => () => void,
 ): Promise<boolean> {
   let settled = false
   let confirming = false
   let unregister: (() => void) | undefined
+  let untrack: (() => void) | undefined
   let resolveResult!: (confirmed: boolean) => void
   const result = new Promise<boolean>((resolve) => {
     resolveResult = resolve
@@ -36,6 +34,8 @@ export function openDialogWithBack(
   const settle = (confirmed: boolean) => {
     if (settled) return
     settled = true
+    untrack?.()
+    untrack = undefined
     unregister?.()
     unregister = undefined
     resolveResult(confirmed)
@@ -104,12 +104,79 @@ export function openDialogWithBack(
     },
   })
 
+  untrack = track?.(detach)
   attach()
-  if (getCurrentInstance()) {
-    onActivated(attach)
-    onDeactivated(detach)
-    onUnmounted(detach)
-  }
-  if (getCurrentScope()) onScopeDispose(detach)
   return result
+}
+
+/**
+ * 让命令式弹窗的每条关闭路径都恰好结算一次。
+ * 异步确认中返回只消费事件；返回 false 仍沿用 Naive UI 的保留弹窗语义。
+ */
+export function openDialogWithBack(
+  api: Pick<DialogApi, 'warning'>,
+  options: BackHandledDialogOptions,
+): Promise<boolean> {
+  return openManagedDialog(api, options, (detach) => {
+    if (getCurrentInstance()) {
+      onDeactivated(detach)
+      onUnmounted(detach)
+    }
+    if (getCurrentScope()) onScopeDispose(detach)
+    return () => {}
+  })
+}
+
+/**
+ * 在组件 setup 顶层绑定生命周期，追踪该组件从事件回调打开的所有命令式弹窗，
+ * 失活、卸载或作用域销毁时自动注销返回键并销毁残留弹窗。
+ */
+export function useDialogBack() {
+  const activeDetachers = new Set<() => void>()
+  let active = true
+  let disposed = false
+
+  const detachAll = () => {
+    for (const detach of [...activeDetachers]) {
+      detach()
+    }
+    activeDetachers.clear()
+  }
+
+  if (getCurrentInstance()) {
+    onActivated(() => {
+      active = true
+    })
+    onDeactivated(() => {
+      active = false
+      detachAll()
+    })
+    onUnmounted(() => {
+      active = false
+      disposed = true
+      detachAll()
+    })
+  }
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      active = false
+      disposed = true
+      detachAll()
+    })
+  }
+
+  return {
+    openDialogWithBack(
+      api: Pick<DialogApi, 'warning'>,
+      options: BackHandledDialogOptions,
+    ): Promise<boolean> {
+      if (disposed || !active) return Promise.resolve(false)
+      return openManagedDialog(api, options, (detach) => {
+        activeDetachers.add(detach)
+        return () => {
+          activeDetachers.delete(detach)
+        }
+      })
+    },
+  }
 }

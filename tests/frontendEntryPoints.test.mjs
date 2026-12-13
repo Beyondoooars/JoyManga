@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import 'naive-ui'
 import { createPinia } from 'pinia'
 import ts from 'typescript'
-import { createRenderer, defineComponent, h, markRaw, nextTick, ref } from 'vue'
+import { createRenderer, defineComponent, h, KeepAlive, markRaw, nextTick, ref } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { dialogApiInjectionKey } from 'naive-ui/lib/dialog/src/context.js'
 import { messageApiInjectionKey } from 'naive-ui/lib/message/src/context.js'
@@ -19,6 +19,8 @@ Object.defineProperties(globalThis, {
   window: { value: windowEvents, configurable: true },
   document: { value: documentEvents, configurable: true },
   navigator: { value: { userAgent: 'Mozilla/5.0 (Linux; Android 7.0)' }, configurable: true },
+  Document: { value: class {}, configurable: true },
+  ShadowRoot: { value: class {}, configurable: true },
   Image: { value: class {}, configurable: true },
   localStorage: { value: { getItem: () => null, setItem: () => {} }, configurable: true },
 })
@@ -44,6 +46,14 @@ const vueLoader = registerHooks({
           menuNode('button', { disabled: option.disabled, onClick: () => attrs.onSelect(option.key) }, option.label)))
       ` + content
     }
+    if (filename.endsWith('UpdateDialog.vue')) {
+      content = content.replace("import { NModal, NButton } from 'naive-ui'", '')
+      content = `
+        import { h as updateModalNode } from 'vue'
+        const NModal = (_, { attrs, slots }) => attrs.show ? updateModalNode('div', attrs, slots.default?.()) : null
+        const NButton = (_, { attrs, slots }) => updateModalNode('button', attrs, slots.default?.())
+      ` + content
+    }
     const source = ts.transpileModule(content, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
     }).outputText
@@ -60,6 +70,14 @@ const { default: ReaderDialog } = await import('../src/dialogs/ReaderDialog.vue'
 const { default: WeeklyPane } = await import('../src/panes/WeeklyPane.vue')
 const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPane/components/DownloadedComicCard.vue')
 const { default: DownloadedPane } = await import('../src/panes/DownloadedPane/DownloadedPane.vue')
+const { default: UpdateDialog } = await import('../src/dialogs/UpdateDialog.vue')
+const { default: StorageLocationDialog } = await import('../src/dialogs/StorageLocationDialog.vue')
+const { default: FavoriteUpdates } = await import('../src/components/FavoriteUpdates.vue')
+const { default: UncompletedProgresses } = await import('../src/panes/ProgressesPane/components/UncompletedProgresses.vue')
+const { default: SearchPane } = await import('../src/panes/SearchPane.vue')
+const { default: ComicCard } = await import('../src/components/ComicCard.vue')
+const { useAppUpdate } = await import('../src/composables/useAppUpdate.ts')
+const { favoriteUpdateKey } = await import('../src/utils/favoriteUpdates.ts')
 vueLoader.deregister()
 
 function node(type, text = '') {
@@ -85,6 +103,9 @@ function node(type, text = '') {
     focus() {
       documentEvents.activeElement = this
     },
+    getRootNode() {
+      return documentEvents
+    },
   })
 }
 
@@ -104,6 +125,7 @@ const renderer = createRenderer({
   patchProp: (el, key, _prev, value) => { el.props[key] = value },
   parentNode: (el) => el.parent,
   nextSibling: (el) => el.parent?.children[el.parent.children.indexOf(el) + 1] ?? null,
+  querySelector: (selector) => (selector === 'body' ? documentEvents.body : null),
   insert(child, parent, anchor = null) {
     remove(child)
     const position = anchor ? parent.children.indexOf(anchor) : parent.children.length
@@ -139,8 +161,9 @@ function mount(t, component, { prepare, props } = {}) {
   app.provide(messageApiInjectionKey, message)
   app.provide(dialogApiInjectionKey, dialog)
   app.component('n-popselect', Popselect)
+  app.component('n-modal', (_props, { attrs, slots }) => (attrs.show ? h('div', attrs, slots.default?.()) : null))
   for (const [name, tag] of Object.entries({
-    button: 'button', alert: 'aside', input: 'input', 'input-number': 'input', select: 'select', slider: 'input', spin: 'span',
+    button: 'button', alert: 'aside', input: 'input', 'input-number': 'input', select: 'select', slider: 'input', spin: 'span', progress: 'div',
   })) {
     app.component('n-' + name, (_props, { attrs, slots }) => h(tag, attrs, slots.default?.()))
   }
@@ -1021,4 +1044,418 @@ test('weekly shows unavailable metadata, then retries using the first valid type
   await settle()
   assert.deepEqual(getWeekly.mock.calls[0].arguments, ['28', 'manhua'])
   assert.match(textOf(root), /国漫/)
+})
+
+test('restore bypasses saveConfigNow so dirty invalid local config does not block restoring backup', async (t) => {
+  mockAndroid(t)
+  const saveConfig = t.mock.method(commands, 'saveConfig', async () => failed('脏配置无法保存'))
+  t.mock.method(commands, 'getSession', async () => ({ sessionEpoch: 2, profile: null }))
+  t.mock.method(commands, 'getDownloadTasks', async () => [])
+  t.mock.method(commands, 'restoreAppData', async () => ok({
+    config: { ...config, revision: 5 }, readingState: null, archiveIntentsRestored: 0,
+  }))
+  const view = mountSettingsData(t)
+  view.store.config.proxyPort = 0
+  await confirmRestore(view)
+  assert.equal(saveConfig.mock.callCount(), 0)
+  assert.equal(view.store.config.revision, 5)
+  assert.equal(view.message.error.mock.callCount(), 0)
+  assert.match(view.message.success.mock.calls[0].arguments[0], /备份已恢复/)
+})
+
+test('SettingsNetworkPanel clamps proxyPort to integer u16 and detects VPN/path switch across KeepAlive deactivation', async (t) => {
+  windowEvents.history = { pushState() {} }
+  windowEvents.location = { href: 'http://localhost/' }
+  let vpnActive = false
+  let networkKey = 'wifi-1'
+  windowEvents.JmAndroid = {
+    isVpnActive: () => vpnActive,
+    currentNetworkKey: () => networkKey,
+  }
+  t.after(() => {
+    delete windowEvents.history
+    delete windowEvents.location
+    delete windowEvents.JmAndroid
+  })
+  t.mock.method(commands, 'getImageDomainPresets', async () => [])
+  t.mock.method(commands, 'getApiDomainStatus', async () => ok(undefined))
+  t.mock.method(commands, 'testImageDownloadSpeed', async () => ok({
+    vpnActive: false,
+    sampleRequests: 4,
+    best: 'Preset1',
+    results: [{ mode: 'Preset1', label: '线路1', domain: 'img1', bytesPerSecond: 1024 * 1024, elapsedMs: 100, successfulSamples: 4, error: null }],
+  }))
+
+  const activeTab = ref('network')
+  const domainStatus = ref(undefined)
+  const Host = defineComponent({
+    setup() {
+      return () => h(KeepAlive, null, {
+        default: () => (activeTab.value === 'network'
+          ? h(SettingsNetworkPanel, {
+              domainStatus: domainStatus.value,
+              'onUpdate:domainStatus': (v) => { domainStatus.value = v },
+            })
+          : h('div', 'other')),
+      })
+    },
+  })
+  const { root, store } = mount(t, Host, {
+    prepare(state) {
+      state.applyConfig({ ...config, proxyMode: 'Custom', proxyPort: 7890 }, true)
+      state.pickedComic = { id: 55 }
+    },
+  })
+  await settle()
+
+  // Verify proxyPort precision=0 and clamping
+  clickButton(root, '代理')
+  await nextTick()
+  const portInput = find(root, (el) => el.type === 'input' && el.props.min === 1 && el.props.max === 65535)
+  assert.equal(portInput.props.precision, 0)
+  portInput.props['onUpdate:value'](8080.6)
+  assert.equal(store.config.proxyPort, 8081)
+  portInput.props['onUpdate:value'](70000)
+  assert.equal(store.config.proxyPort, 65535)
+  portInput.props['onUpdate:value'](0)
+  assert.equal(store.config.proxyPort, 1)
+
+  // Run speed test then deactivate and reactivate with unchanged vs changed network path
+  clickButton(root, '手动设置线路')
+  await nextTick()
+  clickButton(root, '测速全部图片线路')
+  await settle()
+  assert.match(textOf(root), /本次实际结果/)
+
+  activeTab.value = 'other'
+  await nextTick()
+  activeTab.value = 'network'
+  await settle()
+  assert.match(textOf(root), /本次实际结果/)
+
+  activeTab.value = 'other'
+  await nextTick()
+  vpnActive = true
+  networkKey = 'vpn-1'
+  activeTab.value = 'network'
+  await settle()
+  assert.doesNotMatch(textOf(root), /本次实际结果/)
+})
+
+test('UpdateDialog back priority 110 closes before ReaderDialog priority 100', async (t) => {
+  mockAndroid(t)
+  t.mock.method(commands, 'getChapterReaderData', async () => ok({
+    ...progress, totalImages: 2, imagePaths: ['p1', 'p2'], prevChapter: null, nextChapter: null,
+  }))
+  const { showUpdateDialog } = useAppUpdate()
+  showUpdateDialog.value = false
+  const Host = defineComponent({
+    setup() {
+      return () => h('div', [h(ReaderDialog), h(UpdateDialog)])
+    },
+  })
+  const { store } = mount(t, Host, {
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.openReader(70, 71)
+    },
+  })
+  await settle()
+  showUpdateDialog.value = true
+  await nextTick()
+
+  windowEvents.dispatchEvent(new Event('jm-android-back'))
+  await nextTick()
+  assert.equal(showUpdateDialog.value, false)
+  assert.ok(store.activeReaderTarget)
+
+  windowEvents.dispatchEvent(new Event('jm-android-back'))
+  await nextTick()
+  assert.equal(store.activeReaderTarget, null)
+})
+
+test('DownloadedComicCard menu back priority 30 closes before DownloadedPane filter sheet priority 25', async (t) => {
+  windowEvents.history = { pushState() {} }
+  windowEvents.location = { href: 'http://localhost/' }
+  t.after(() => {
+    delete windowEvents.history
+    delete windowEvents.location
+  })
+  t.mock.method(commands, 'getDownloadedComics', async () => ok({
+    root: config.downloadDir, complete: true, revision: 0,
+    comics: [{ id: 80, name: '单行本', isDownloaded: true, comicDownloadDir: config.downloadDir, chapterInfos: [] }],
+  }))
+  t.mock.method(commands, 'diagnoseLibrary', async () => ok(null))
+  const { root } = mount(t, DownloadedPane, {
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.currentTabName = 'downloaded'
+      state.downloadedSubTab = 'library'
+      state.downloadedComics = [{ id: 80, name: '单行本', isDownloaded: true, comicDownloadDir: config.downloadDir, chapterInfos: [] }]
+      state.downloadedComicsLoaded = true
+    },
+  })
+  await settle()
+
+  // Open filter sheet
+  click(find(root, (el) => el.type === 'button' && el.props['aria-label'] === '筛选与排序'))
+  await nextTick()
+  assert.ok(find(root, (el) => el.props.class === 'filter-sheet'))
+
+  // Open card menu
+  const moreBtn = find(root, (el) => el.type === 'button' && el.props['aria-label'] === '更多操作')
+  moreBtn.getBoundingClientRect = () => ({ right: 120, bottom: 80 })
+  click(moreBtn)
+  await nextTick()
+  assert.ok(find(root, (el) => el.type === 'button' && textOf(el).trim() === '复制下载目录'))
+
+  // First back closes card menu, keeping filter sheet open
+  windowEvents.dispatchEvent(new Event('jm-android-back'))
+  await nextTick()
+  assert.equal(find(root, (el) => el.type === 'button' && textOf(el).trim() === '复制下载目录'), undefined)
+  assert.ok(find(root, (el) => el.props.class === 'filter-sheet'))
+
+  // Second back closes filter sheet
+  windowEvents.dispatchEvent(new Event('jm-android-back'))
+  await nextTick()
+  assert.equal(find(root, (el) => el.props.class === 'filter-sheet'), undefined)
+})
+
+test('FavoriteUpdates isolates per-book loadBook failures, ignores alien-library paused tasks, and survives localStorage failure', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  t.after(() => { documentEvents.body.children = [] })
+  const key = favoriteUpdateKey('u1', 0)
+  const storedSnapshot = {
+    version: 1,
+    checkedAt: 1,
+    books: {
+      10: { title: '失败作品', chapters: [101], pending: [{ id: 101, title: '第101话' }] },
+      20: { title: '异库暂停', chapters: [201], pending: [{ id: 201, title: '第201话' }] },
+    },
+  }
+  t.mock.method(localStorage, 'getItem', (k) => (k === key ? JSON.stringify(storedSnapshot) : null))
+  t.mock.method(localStorage, 'setItem', () => {
+    throw new Error('quota exceeded')
+  })
+  t.mock.method(commands, 'getFavoriteFolder', async () => failed('skip initial check'))
+  t.mock.method(commands, 'getComic', async (id) => {
+    if (id === 10) return failed('作品详情请求失败')
+    return ok({
+      id: 20,
+      name: '异库暂停',
+      isDownloaded: false,
+      chapterInfos: [{ chapterId: 201, chapterTitle: '第201话', order: 1, isDownloaded: false, chapterDownloadDir: null }],
+    })
+  })
+  const createTask = t.mock.method(commands, 'createDownloadTask', async () => ok(undefined))
+
+  const { root } = mount(t, FavoriteUpdates, {
+    props: { uid: 'u1', folderId: 0, label: '默认收藏', epoch: 1, disabled: false },
+    prepare(state) {
+      state.applyConfig({ ...config, downloadDir: '/lib-current' }, true)
+      state.sessionEpoch = 1
+      state.userProfile = { uid: 'u1' }
+      state.progresses.set(201, {
+        ...makeSnapshotForTest(20, 201, 'Paused', '/lib-other'),
+      })
+    },
+  })
+
+  // Open updates sheet (initial check() fails silently into failure, snapshot still populated from localStorage)
+  clickButton(root, '查看新话')
+  await settle()
+
+  const checkboxes = []
+  const collectCheckboxes = (el) => {
+    if (el.type === 'input' && el.props.type === 'checkbox') checkboxes.push(el)
+    el.children.forEach(collectCheckboxes)
+  }
+  collectCheckboxes(documentEvents.body)
+  assert.equal(checkboxes.length, 2)
+  for (const box of checkboxes) {
+    box.value = box.props.value
+    box.checked = true
+    box.dispatchEvent(new Event('change'))
+    await nextTick()
+  }
+  await nextTick()
+
+  clickButton(documentEvents.body, '下载所选')
+  await settle()
+
+  // Book 10 failed, but book 20 still proceeded; paused task in /lib-other was NOT counted as queued
+  assert.equal(createTask.mock.callCount(), 1)
+  assert.equal(createTask.mock.calls[0].arguments[1], 201)
+  const bodyText = textOf(documentEvents.body)
+  assert.match(bodyText, /已加入 1 话/)
+  assert.match(bodyText, /失败作品：.*作品详情请求失败/)
+})
+
+function makeSnapshotForTest(comicId, chapterId, state, comicDownloadDir) {
+  return {
+    taskId: `t-${comicId}-${chapterId}`,
+    revision: 1,
+    state,
+    comic: { id: comicId, name: `Book ${comicId}`, comicDownloadDir, isDownloaded: false, chapterInfos: [] },
+    chapterInfo: { chapterId, chapterTitle: `Ch ${chapterId}`, order: 1, isDownloaded: false, chapterDownloadDir: null },
+    downloadedImgCount: 0,
+    totalImgCount: 10,
+    errorMessage: null,
+    stage: state,
+    failure: null,
+    attempts: 0,
+    retryable: true,
+    bytesDownloaded: 0,
+    percentage: 0,
+    indicator: '0/10',
+  }
+}
+
+test('UncompletedProgresses cancelAll dialog warns that temporary images will be deleted', async (t) => {
+  const { root, dialog } = mount(t, UncompletedProgresses, {
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.progresses.set(301, makeSnapshotForTest(30, 301, 'Paused', config.downloadDir))
+    },
+  })
+  clickButton(root, '全部取消')
+  await nextTick()
+  assert.equal(dialog.warning.mock.callCount(), 1)
+  const [opts] = dialog.warning.mock.calls[0].arguments
+  assert.match(opts.content, /清理当前书库中这些任务尚未打包的临时图片/)
+  assert.match(opts.content, /暂停/)
+  assert.doesNotMatch(opts.content, /保留用于续传/)
+})
+
+test('StorageLocationDialog blocks invalid folder names and ignores stale chooseCurrent/createFolder after close', async (t) => {
+  const chooseDeferred = Promise.withResolvers()
+  const createDeferred = Promise.withResolvers()
+  t.mock.method(commands, 'listDirectoryEntries', async () => ok([]))
+  const validateDir = t.mock.method(commands, 'validateDownloadDir', async (target) => {
+    if (target.endsWith('/valid-dir')) return createDeferred.promise
+    return chooseDeferred.promise
+  })
+
+  const show = ref(true)
+  const selected = []
+  const Host = defineComponent({
+    setup() {
+      return () => h(StorageLocationDialog, {
+        show: show.value,
+        'onUpdate:show': (v) => { show.value = v },
+        onSelect: (p) => selected.push(p),
+      })
+    },
+  })
+  const { root, message } = mount(t, Host)
+  await settle()
+
+  // Reject '.', '..', '/' and '\'
+  clickButton(root, '新建文件夹')
+  await nextTick()
+  const folderInput = find(root, (el) => el.type === 'input' && el.props['aria-label'] === '新文件夹名称')
+  for (const invalidName of ['.', '..', 'a/b', 'a\\b']) {
+    folderInput.props['onUpdate:value'](invalidName)
+    await nextTick()
+    clickButton(root, '创建')
+    await nextTick()
+  }
+  assert.equal(validateDir.mock.callCount(), 0)
+  assert.equal(message.error.mock.callCount(), 4)
+
+  // Start createFolder then close dialog before resolution -> stale reply ignored
+  folderInput.props['onUpdate:value']('valid-dir')
+  await nextTick()
+  clickButton(root, '创建')
+  await nextTick()
+  assert.equal(validateDir.mock.callCount(), 1)
+  show.value = false
+  await nextTick()
+  createDeferred.resolve(ok({ canonicalPath: '/storage/emulated/0/valid-dir' }))
+  await settle()
+  assert.equal(message.success.mock.callCount(), 0)
+
+  // Reopen, start chooseCurrent then close dialog -> stale chooseCurrent never emits select
+  show.value = true
+  await settle()
+  clickButton(root, '选择此目录')
+  await nextTick()
+  show.value = false
+  await nextTick()
+  chooseDeferred.resolve(ok({ canonicalPath: '/storage/emulated/0' }))
+  await settle()
+  assert.deepEqual(selected, [])
+})
+
+test('ComicCard resolves null download state from store once library loads', async (t) => {
+  t.mock.method(commands, 'getDownloadedComics', async () => ok({
+    root: config.downloadDir,
+    complete: true,
+    revision: 0,
+    comics: [{ id: 91, name: '九一', isDownloaded: true, comicDownloadDir: config.downloadDir, chapterInfos: [] }],
+  }))
+  const { root, store } = mount(t, ComicCard, {
+    props: {
+      comicId: 91,
+      comicTitle: '九一',
+      comicAuthor: '作者',
+      comicCategory: { id: '1', title: '分类' },
+      comicCategorySub: { id: '2', title: '' },
+      comicDownloaded: null,
+    },
+    prepare(state) {
+      state.applyConfig(config, true)
+    },
+  })
+  assert.match(textOf(root), /本地状态未知/)
+  await store.refreshDownloadedComics()
+  await nextTick()
+  assert.doesNotMatch(textOf(root), /本地状态未知/)
+  assert.equal(find(root, (el) => el.type === 'button' && el.props.class === 'quick-download').props.title, '已入库')
+})
+
+test('SearchPane clears epochStaleWhileInactive on startSearch to avoid duplicate request on activation', async (t) => {
+  t.mock.method(commands, 'getWeeklyInfo', async () => ok(weeklyInfo))
+  t.mock.method(commands, 'getWeekly', async () => ok({ total: 0, list: [] }))
+  const searchDual = t.mock.method(commands, 'searchDual', async (query) => ok({
+    original: { SearchResult: { content: [], total: 0, hasMore: false } },
+    converted: null,
+    convertedError: null,
+    originalError: null,
+    convertedKeyword: null,
+    warnings: [],
+    query,
+  }))
+  const activeTab = ref('search')
+  const Host = defineComponent({
+    setup() {
+      return () => h(KeepAlive, null, {
+        default: () => (activeTab.value === 'search' ? h(SearchPane) : h('div', 'other')),
+      })
+    },
+  })
+  const { root, store } = mount(t, Host, {
+    prepare(state) {
+      state.applyConfig(config, true)
+    },
+  })
+  const input = find(root, (el) => el.type === 'input' && el.props.type === 'search')
+  input.value = 'first'
+  input.dispatchEvent(new Event('input'))
+  input.props.onKeydown({ key: 'Enter', isComposing: false })
+  await settle()
+  assert.equal(searchDual.mock.callCount(), 1)
+
+  // Deactivate search, bump sessionEpoch (sets epochStaleWhileInactive), then trigger new searchKeyword before activation
+  activeTab.value = 'other'
+  await nextTick()
+  store.sessionEpoch += 1
+  await nextTick()
+  store.searchKeyword('second')
+  await settle()
+  const countAfterKeyword = searchDual.mock.callCount()
+
+  activeTab.value = 'search'
+  await settle()
+  assert.equal(searchDual.mock.callCount(), countAfterKeyword)
 })

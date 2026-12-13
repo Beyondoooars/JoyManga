@@ -26,9 +26,9 @@ const props = defineProps<{
   downloadedEpoch?: number
 }>()
 
-const downloadStatus = computed(() => props.comicDownloaded === null
-  ? null
-  : store.isComicDownloaded(props.comicId, props.comicDownloaded, props.downloadedEpoch))
+const downloadStatus = computed(() =>
+  store.isComicDownloaded(props.comicId, props.comicDownloaded, props.downloadedEpoch),
+)
 const isDownloaded = computed(() => downloadStatus.value === true)
 
 async function pickComic() {

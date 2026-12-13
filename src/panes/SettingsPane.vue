@@ -18,7 +18,7 @@ import {
 } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
-import { openDialogWithBack } from '../composables/useDialogBack.ts'
+import { useDialogBack } from '../composables/useDialogBack.ts'
 import { isAndroid as isAndroidDevice } from '../composables/useIsMobile.ts'
 import { useAppUpdate } from '../composables/useAppUpdate.ts'
 import { getErrorMessage } from '../utils/errors.ts'
@@ -31,6 +31,7 @@ import SettingsDataPanel from './settings/SettingsDataPanel.vue'
 const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
+const { openDialogWithBack } = useDialogBack()
 // vue-tsc 3.3.14 在多分支模板中会对导入布尔值触发误解包（TS2551），保留 computed 规避
 const isAndroid = computed(() => isAndroidDevice)
 const emit = defineEmits<{ (e: 'back'): void }>()

@@ -111,11 +111,16 @@ test('registerBackHandler dispatches by priority then LIFO and stops after handl
     calls.length = 0
     unregHighThrow()
     unregMidSecond()
-    mockWindow.dispatchEvent(new Event('jm-android-back'))
+    const handledAndroidBack = new Event('jm-android-back', { cancelable: true })
+    mockWindow.dispatchEvent(handledAndroidBack)
     assert.deepEqual(calls, ['mid-1', 'low'])
+    assert.equal(handledAndroidBack.defaultPrevented, true)
 
     unregLow()
     unregMidFirst()
+    const claimedUnconsumedBack = new Event('jm-android-back', { cancelable: true })
+    mockWindow.dispatchEvent(claimedUnconsumedBack)
+    assert.equal(claimedUnconsumedBack.defaultPrevented, true)
     let unhandledPrevented = false
     const unhandledKey = new Event('keydown')
     unhandledKey.key = 'Escape'

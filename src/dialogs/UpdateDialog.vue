@@ -49,7 +49,7 @@ watch(
         if (!showUpdateDialog.value) return false
         showUpdateDialog.value = false
         return true
-      }, 65)
+      }, 110)
     }
   },
   { immediate: true },

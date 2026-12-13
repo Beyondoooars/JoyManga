@@ -15,6 +15,36 @@ export interface UseReaderScrollOptions {
 
 const SCROLL_SETTLE_TIMEOUT_MS = 10_000
 
+export interface ScrollPageRect {
+  top: number
+  bottom: number
+  height: number
+}
+
+/**
+ * 判定滚动模式下单页是否可见：
+ * 既兼容常规页（占自身高度 >= 10%），也兼容超长条漫（占视口高度 >= 10%）。
+ */
+export function isScrollPageVisible(rect: ScrollPageRect, containerRect: ScrollPageRect): boolean {
+  if (rect.height <= 0 || containerRect.height <= 0) return false
+  const overlap = Math.min(rect.bottom, containerRect.bottom) - Math.max(rect.top, containerRect.top)
+  if (overlap <= 0) return false
+  return overlap / rect.height >= 0.1 || overlap / containerRect.height >= 0.1
+}
+
+/** 从页矩形集合中筛选出当前可见的页码与相对容器顶部偏移。 */
+export function collectVisibleScrollPages(
+  pages: Iterable<{ page: number; rect: ScrollPageRect }>,
+  containerRect: ScrollPageRect,
+): Array<{ page: number; top: number }> {
+  const visible: Array<{ page: number; top: number }> = []
+  for (const item of pages) {
+    if (!Number.isFinite(item.page) || !isScrollPageVisible(item.rect, containerRect)) continue
+    visible.push({ page: item.page, top: item.rect.top - containerRect.top })
+  }
+  return visible
+}
+
 /**
  * 封装滚动阅读模式的窗口虚拟化、可见页追踪、定位沉降纠偏与轻点手势。
  */
@@ -25,6 +55,7 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
   let scrollObserver: IntersectionObserver | undefined
   let observedScrollContainer: HTMLElement | undefined
   let scrollEndListener: (() => void) | undefined
+  let scrollSyncRaf: number | undefined
   const intersectingPages = new Set<number>()
   const observedPageEls = new Map<number, HTMLElement>()
   const measuredPageSizes = ref<Map<number, { width: number; height: number }>>(new Map())
@@ -49,6 +80,10 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     scrollObserver = undefined
     if (observedScrollContainer && scrollEndListener) {
       observedScrollContainer.removeEventListener('scroll', scrollEndListener)
+    }
+    if (scrollSyncRaf !== undefined) {
+      cancelAnimationFrame(scrollSyncRaf)
+      scrollSyncRaf = undefined
     }
     observedScrollContainer = undefined
     scrollEndListener = undefined
@@ -148,9 +183,11 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
 
   function onScrollPageImageError(page: number, filePath: string) {
     onMarkImageError(filePath)
-    if (settleTarget !== null && page < settleTarget) {
-      pinScrollTarget()
-    }
+    void nextTick(() => {
+      if (settleTarget !== null && page < settleTarget) {
+        pinScrollTarget()
+      }
+    })
   }
 
   function cancelScrollSettle() {
@@ -184,14 +221,11 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
 
   function syncCurrentPageFromLayout(container: HTMLElement) {
     const containerRect = container.getBoundingClientRect()
-    const visible: Array<{ page: number; top: number }> = []
-    for (const el of container.querySelectorAll<HTMLElement>('[data-page]')) {
-      const rect = el.getBoundingClientRect()
-      const overlap = Math.min(rect.bottom, containerRect.bottom) - Math.max(rect.top, containerRect.top)
-      if (rect.height <= 0 || overlap / rect.height < 0.1) continue
-      visible.push({ page: Number(el.dataset.page), top: rect.top - containerRect.top })
-    }
-    applyScrollCurrentPage(container, visible)
+    const pages = Array.from(container.querySelectorAll<HTMLElement>('[data-page]'), (el) => ({
+      page: Number(el.dataset.page),
+      rect: el.getBoundingClientRect(),
+    }))
+    applyScrollCurrentPage(container, collectVisibleScrollPages(pages, containerRect))
   }
 
   function observeScrollPages() {
@@ -213,26 +247,28 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
         }
         // 沉降期间布局还在变化，先把 intersectingPages 更新完再拦截可见页计算，避免恢复时丢状态。
         if (settleTarget !== null) return
-        const containerTop = container.getBoundingClientRect().top
-        const visible: Array<{ page: number; top: number }> = []
+        const containerRect = container.getBoundingClientRect()
+        const visiblePages: Array<{ page: number; rect: ScrollPageRect }> = []
         for (const page of intersectingPages) {
           const el = observedPageEls.get(page)
           if (!el) continue
-          visible.push({
-            page,
-            top: el.getBoundingClientRect().top - containerTop,
-          })
+          visiblePages.push({ page, rect: el.getBoundingClientRect() })
         }
-        applyScrollCurrentPage(container, visible)
+        applyScrollCurrentPage(container, collectVisibleScrollPages(visiblePages, containerRect))
       },
-      { root: container, threshold: [0.1, 0.5] },
+      { root: container, threshold: [0, 0.1, 0.5] },
     )
     pages.forEach((page) => scrollObserver?.observe(page))
     const onContainerScroll = () => {
       if (settleTarget !== null) return
       const totalPages = chapterData.value?.imagePaths.length ?? 0
-      if (totalPages <= 0 || !scrollContainerAtEnd(container)) return
-      syncCurrentPageFromLayout(container)
+      if (totalPages <= 0) return
+      if (scrollSyncRaf !== undefined) return
+      scrollSyncRaf = requestAnimationFrame(() => {
+        scrollSyncRaf = undefined
+        if (settleTarget !== null || observedScrollContainer !== container) return
+        syncCurrentPageFromLayout(container)
+      })
     }
     container.addEventListener('scroll', onContainerScroll, { passive: true })
     observedScrollContainer = container

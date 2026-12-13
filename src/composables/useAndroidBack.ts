@@ -56,7 +56,10 @@ function initGlobalBackListeners() {
 
   window.addEventListener('keydown', onKeydown, { capture: true })
   window.addEventListener('popstate', onPopState as EventListener)
-  window.addEventListener('jm-android-back', () => { handleBackAction() })
+  window.addEventListener('jm-android-back', (event) => {
+    event.preventDefault()
+    handleBackAction()
+  })
 
   // Seed history state so Android popstate can fire
   if (isAndroid && !window.JmAndroid) window.history.pushState(null, '', window.location.href)
