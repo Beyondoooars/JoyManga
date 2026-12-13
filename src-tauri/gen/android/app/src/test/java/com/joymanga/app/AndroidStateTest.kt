@@ -455,6 +455,14 @@ class AndroidStateTest {
         assertFalse(state.foregroundServiceSuppressed)
         assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 2, notifyCompleted = false))
         assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
+
+        // Late foreground failure arriving while progress is null must not suppress the next batch.
+        assertEquals(Change.STOPPED, state.update(0, "", 0, 0, notifyCompleted = false))
+        assertNull(state.progress)
+        state.foregroundServiceSuppressed = true
+        assertEquals(Change.STARTED, state.update(1, "1 MB/s", 0, 4, notifyCompleted = false))
+        assertFalse(state.foregroundServiceSuppressed)
+        assertEquals(Presentation.START_SERVICE, state.presentation(foreground = true, serviceRunning = false))
     }
 
     @Test

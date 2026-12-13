@@ -45,7 +45,10 @@ internal class AndroidNetworkTracker(
         registerEpoch.incrementAndGet()
         registered = true
         try {
-            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return
+            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: run {
+                registered = false
+                return
+            }
             seedPhysicalNetworks(manager)
 
             // 默认网络回调在 VPN 下只报告隧道；额外跟踪物理网络，
@@ -219,16 +222,6 @@ internal class AndroidNetworkTracker(
             }
         }
         return manager.isActiveNetworkMetered
-    }
-
-    /**
-     * 同一时刻采样 VPN 标志与网络路径标识：分开调用会在网络切换瞬间拼出
-     * 从未存在过的 (active, networkKey) 组合。
-     */
-    private fun pushCurrentVpn(manager: ConnectivityManager) {
-        val vSeq = vpnSeq.incrementAndGet()
-        val network = manager.activeNetwork
-        pushVpn(isVpnActive(manager, network), networkPathKey(network), vSeq)
     }
 
     /**

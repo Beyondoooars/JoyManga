@@ -46,7 +46,7 @@ internal class DownloadStatusState {
             previous == null -> Change.STARTED
             else -> Change.PROGRESS
         }
-        if (change == Change.STOPPED || change == Change.COMPLETED) {
+        if (change == Change.STARTED || change == Change.STOPPED || change == Change.COMPLETED) {
             foregroundServiceSuppressed = false
         }
         return change
