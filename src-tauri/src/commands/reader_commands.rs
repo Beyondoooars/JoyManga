@@ -13,6 +13,7 @@ use crate::utils;
 struct CachedArchive {
     path: PathBuf,
     modified: Option<std::time::SystemTime>,
+    len: u64,
     archive: zip::ZipArchive<std::fs::File>,
 }
 
@@ -181,9 +182,14 @@ pub(crate) fn chapter_reader_data_from_comic(
                 .get(&chapter_id)
                 .copied()
                 .unwrap_or(current_chapter.order);
-                crate::comic_scanner::select_chapter_pages(&img_names, slice_order).ok_or_else(
-                    || CommandError::from("读取章节失败", anyhow!("归档中没有该章节的页面")),
-                )?
+                crate::comic_scanner::select_archive_chapter_pages(
+                    &mut archive,
+                    &img_names,
+                    slice_order,
+                )
+                .ok_or_else(|| {
+                    CommandError::from("读取章节失败", anyhow!("归档中没有该章节的页面"))
+                })?
             };
 
             // 尺寸必须在把 img_names 挪走之前取：优先命中原归档自带的 pages.json，
@@ -263,26 +269,38 @@ fn read_page_bytes(app: &AppHandle, file_path: &str) -> anyhow::Result<(Vec<u8>,
             return Err(anyhow!("CBZ文件不在下载根目录内"));
         }
 
-        let modified = std::fs::metadata(&canonical_cbz_path)
-            .and_then(|m| m.modified())
-            .ok();
         let active_lock = ACTIVE_ARCHIVE.get_or_init(|| Mutex::new(None));
         // 与 atomic_fs::REPLACE_LOCK 同序：先替换锁再归档锁。提交方会在持有替换锁时
         // 释放归档句柄，「释放 → 重命名」之间就不会插进一次重新打开，ETXTBSY 才真正消除。
         // 读写会在此短暂互斥：常规提交是毫秒级改名，只有目标被占用时的整文件覆盖会稍慢。
         let _replace_guard = crate::atomic_fs::commit_guard(&canonical_cbz_path);
         let mut guard = active_lock.lock();
-        let is_match = guard
-            .as_ref()
-            .is_some_and(|cached| cached.path == canonical_cbz_path && cached.modified == modified);
+        let fingerprint = std::fs::metadata(&canonical_cbz_path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|modified| (modified, m.len())));
+        let is_match = fingerprint
+            .zip(guard.as_ref())
+            .is_some_and(|((modified, len), cached)| {
+                cached.path == canonical_cbz_path
+                    && cached.modified == Some(modified)
+                    && cached.len == len
+            });
         if !is_match {
             let file = std::fs::File::open(&canonical_cbz_path)
                 .with_context(|| format!("打开CBZ文件`{}`失败", canonical_cbz_path.display()))?;
+            let (modified, len) = match fingerprint {
+                Some((modified, len)) => (Some(modified), len),
+                None => file
+                    .metadata()
+                    .ok()
+                    .map_or((None, 0), |m| (m.modified().ok(), m.len())),
+            };
             let archive = zip::ZipArchive::new(file)
                 .with_context(|| format!("解析CBZ文件`{}`失败", canonical_cbz_path.display()))?;
             *guard = Some(CachedArchive {
                 path: canonical_cbz_path.clone(),
                 modified,
+                len,
                 archive,
             });
         }
@@ -324,31 +342,40 @@ fn read_page_bytes(app: &AppHandle, file_path: &str) -> anyhow::Result<(Vec<u8>,
 /// 阅读时每页都会调用，所以结果按记录文件的修改时间缓存，避免逐页同步读盘。
 fn is_imported_cbz(app: &AppHandle, canonical_root: &Path, cbz_path: &Path) -> bool {
     let catalog_path = crate::library_catalog::catalog_path(app);
-    let fingerprint = std::fs::metadata(&catalog_path)
+    let index_lock = IMPORTED_CBZ_INDEX.get_or_init(|| Mutex::new(None));
+    is_imported_cbz_in_catalog(&catalog_path, canonical_root, cbz_path, index_lock)
+}
+
+fn is_imported_cbz_in_catalog(
+    catalog_path: &Path,
+    canonical_root: &Path,
+    cbz_path: &Path,
+    index_lock: &Mutex<Option<ImportedCbzIndex>>,
+) -> bool {
+    let fingerprint = std::fs::metadata(catalog_path)
         .ok()
         .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
     // 调用方已规范化过书库根目录，直接用它作缓存键：既省一次 canonicalize，
     // 也避免目录暂时不可访问时键在「规范化/原始」两种形式间摆动导致缓存反复失效。
-    let index_lock = IMPORTED_CBZ_INDEX.get_or_init(|| Mutex::new(None));
     let mut guard = index_lock.lock();
     let stale = guard
         .as_ref()
         .is_none_or(|index| index.fingerprint != fingerprint || index.root != canonical_root);
     if stale {
-        let imported = {
+        let loaded = {
             let _guard = crate::library_catalog::CATALOG_LOCK.lock();
-            crate::library_catalog::LibraryCatalog::load(&catalog_path)
-                .map(|catalog| {
-                    catalog
-                        .visible_imports(canonical_root)
-                        .into_iter()
-                        .map(|record| record.path)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_else(|error| {
-                    tracing::warn!(error = %error, "读取书库记录失败，导入归档校验将回退");
-                    Vec::new()
-                })
+            crate::library_catalog::LibraryCatalog::load(catalog_path)
+        };
+        let imported = match loaded {
+            Ok(catalog) => catalog
+                .visible_imports(canonical_root)
+                .into_iter()
+                .map(|record| record.path)
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                tracing::warn!(error = %error, "读取书库记录失败，导入归档校验将回退");
+                return false;
+            }
         };
         *guard = Some(ImportedCbzIndex {
             root: canonical_root.to_path_buf(),
@@ -661,5 +688,78 @@ mod tests {
         );
         clear_image_error(&key);
         assert!(get_reader_image_error(key).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn imported_cbz_load_failure_does_not_poison_cache_and_recovers_when_readable() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!("jm-imported-cache-{}", uuid::Uuid::new_v4()));
+        let library = root.join("library");
+        let imported = root.join("outside.cbz");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(&imported, b"cbz").unwrap();
+        let canonical_root = std::fs::canonicalize(&library).unwrap();
+        let canonical_cbz = std::fs::canonicalize(&imported).unwrap();
+
+        let catalog_path = root.join(".library.json");
+        let mut catalog = crate::library_catalog::LibraryCatalog::default();
+        catalog.register(&canonical_root, &canonical_cbz).unwrap();
+        catalog.save(&catalog_path).unwrap();
+
+        let index_lock = Mutex::new(None);
+        // 锁住 catalog 文件模拟短暂读取失败
+        let exclusive = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&catalog_path)
+            .unwrap();
+        assert!(!is_imported_cbz_in_catalog(
+            &catalog_path,
+            &canonical_root,
+            &canonical_cbz,
+            &index_lock
+        ));
+        assert!(
+            index_lock.lock().is_none(),
+            "读取失败时绝不能将空列表写入缓存"
+        );
+
+        // 释放锁（不改变文件 mtime 与长度）后必须能恢复放行
+        drop(exclusive);
+        assert!(is_imported_cbz_in_catalog(
+            &catalog_path,
+            &canonical_root,
+            &canonical_cbz,
+            &index_lock
+        ));
+        assert!(index_lock.lock().is_some());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_single_folder_cbz_opens_all_pages_in_reader() {
+        let root = std::env::temp_dir().join(format!("jm-ext-reader-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cbz_path = root.join("[2024] Author.cbz");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&cbz_path).unwrap());
+            for entry in ["[2024] Author/001.jpg", "[2024] Author/002.jpg"] {
+                zip.start_file(entry, SimpleFileOptions::default()).unwrap();
+                zip.write_all(b"page").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let mut catalog = crate::library_catalog::LibraryCatalog::default();
+        let (id, _) = catalog.register(&root, &cbz_path).unwrap();
+        let record = catalog.visible_imports(&root).into_iter().next().unwrap();
+        assert_eq!(record.id, id);
+        let comic = crate::library_catalog::registered_cbz_comic(&record).unwrap();
+        let chapter_id = comic.chapter_infos[0].chapter_id;
+        let data = chapter_reader_data_from_comic(comic, chapter_id).unwrap();
+        assert_eq!(data.total_images, 2);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

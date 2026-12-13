@@ -489,8 +489,14 @@ fn scan_sources(download_dir: &Path, target: Option<i64>) -> std::io::Result<Lib
             }
         }
         base_comic.chapter_infos.sort_by_key(|c| c.order);
-        base_comic.is_downloaded = Some(true);
-        unique_comics.push(base_comic);
+        let has_downloaded_chapter = base_comic
+            .chapter_infos
+            .iter()
+            .any(|chapter| chapter.is_downloaded == Some(true));
+        base_comic.is_downloaded = Some(has_downloaded_chapter);
+        if has_downloaded_chapter {
+            unique_comics.push(base_comic);
+        }
     }
 
     scan.comics = unique_comics;
@@ -766,4 +772,65 @@ pub(crate) fn match_registered_copy(
         matched = Some((record.clone(), fp));
     }
     Ok(matched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ChapterInfo;
+
+    #[test]
+    fn scan_sources_excludes_shell_metadata_directory_without_downloaded_chapters() {
+        let root = std::env::temp_dir().join(format!("jm-shell-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let shell_dir = root.join("空壳漫画");
+        std::fs::create_dir_all(&shell_dir).unwrap();
+        let shell_comic = Comic {
+            id: 101,
+            name: "空壳漫画".into(),
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: 1011,
+                chapter_title: "第1话".into(),
+                order: 1,
+                is_downloaded: None,
+                chapter_download_dir: None,
+            }],
+            ..Comic::default()
+        };
+        std::fs::write(
+            shell_dir.join("元数据.json"),
+            serde_json::to_vec(&shell_comic).unwrap(),
+        )
+        .unwrap();
+
+        let valid_dir = root.join("有效散图漫画");
+        let valid_ch = valid_dir.join("第1话");
+        std::fs::create_dir_all(&valid_ch).unwrap();
+        let valid_comic = Comic {
+            id: 102,
+            name: "有效散图漫画".into(),
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: 1021,
+                chapter_title: "第1话".into(),
+                order: 1,
+                is_downloaded: None,
+                chapter_download_dir: None,
+            }],
+            ..Comic::default()
+        };
+        std::fs::write(
+            valid_dir.join("元数据.json"),
+            serde_json::to_vec(&valid_comic).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(valid_ch.join("0001.jpg"), b"page").unwrap();
+
+        let scan = scan_downloaded_comics(&root).unwrap();
+        assert_eq!(scan.comics.len(), 1);
+        assert_eq!(scan.comics[0].id, 102);
+        assert_eq!(scan.comics[0].is_downloaded, Some(true));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

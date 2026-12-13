@@ -232,9 +232,7 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                 other => return other,
             }
         } else {
-            let lower_a = ca.to_lowercase().collect::<Vec<_>>();
-            let lower_b = cb.to_lowercase().collect::<Vec<_>>();
-            match lower_a.cmp(&lower_b) {
+            match ca.to_lowercase().cmp(cb.to_lowercase()) {
                 std::cmp::Ordering::Equal => {
                     a_chars.next();
                     b_chars.next();
@@ -244,7 +242,12 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         }
     }
 
-    a.len().cmp(&b.len())
+    a_chars
+        .peek()
+        .is_some()
+        .cmp(&b_chars.peek().is_some())
+        .then_with(|| a.len().cmp(&b.len()))
+        .then_with(|| a.cmp(b))
 }
 
 #[cfg(test)]
@@ -273,6 +276,74 @@ mod tests {
                 "page1.jpg",
                 "page2.jpg",
                 "page10.jpg"
+            ]
+        );
+    }
+
+    #[test]
+    fn natural_cmp_satisfies_strict_total_order_and_transitivity() {
+        let mut group1 = vec!["0001", "01b", "0001a", "01", "01a", "001b"];
+        let mut group2 = vec![
+            "001.png.b.jpg",
+            "0000000001.png",
+            "00001.png.a.jpg",
+            "1.png",
+            "01.png.a.jpg",
+        ];
+        // Unicode 变长小写折叠（如 U+0130 'İ' -> "i\u{307}"、'ß'、'ﬀ'）与不同前导零混排
+        let mut unicode_group = vec![
+            "0001\u{0130}.jpg",
+            "01i\u{307}.jpg",
+            "001i.jpg",
+            "0001ia.jpg",
+            "01\u{0130}a.jpg",
+            "001ß.jpg",
+            "01ss.jpg",
+            "001ﬀ.jpg",
+            "01ff.jpg",
+            "0001",
+            "01",
+        ];
+
+        for items in [&mut group1, &mut group2, &mut unicode_group] {
+            for &a in items.iter() {
+                assert_eq!(super::natural_cmp(a, a), std::cmp::Ordering::Equal, "{a}");
+                for &b in items.iter() {
+                    let ab = super::natural_cmp(a, b);
+                    let ba = super::natural_cmp(b, a);
+                    assert_eq!(ab, ba.reverse(), "antisymmetry failed for {a:?} vs {b:?}");
+                    for &c in items.iter() {
+                        let bc = super::natural_cmp(b, c);
+                        let ac = super::natural_cmp(a, c);
+                        if ab == std::cmp::Ordering::Less && bc == std::cmp::Ordering::Less {
+                            assert_eq!(
+                                ac,
+                                std::cmp::Ordering::Less,
+                                "transitivity (<) failed: {a:?} < {b:?} < {c:?}"
+                            );
+                        }
+                        if ab == std::cmp::Ordering::Equal && bc == std::cmp::Ordering::Equal {
+                            assert_eq!(
+                                ac,
+                                std::cmp::Ordering::Equal,
+                                "transitivity (==) failed: {a:?} == {b:?} == {c:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            items.sort_by(|a, b| super::natural_cmp(a, b));
+        }
+
+        assert_eq!(group1, vec!["01", "0001", "01a", "0001a", "01b", "001b"]);
+        assert_eq!(
+            group2,
+            vec![
+                "1.png",
+                "0000000001.png",
+                "01.png.a.jpg",
+                "00001.png.a.jpg",
+                "001.png.b.jpg",
             ]
         );
     }

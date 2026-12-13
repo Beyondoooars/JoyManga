@@ -466,6 +466,7 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
         .with_context(|| format!("无法检查漫画目录 `{}`", comic_download_dir.display()))?;
     let is_flat_mode = metadata.is_file();
     let mut cbz_files = Vec::new();
+    let mut legacy_dirs = Vec::new();
     if let Some(archive) = archive {
         cbz_files.push(archive.to_path_buf());
     } else {
@@ -484,8 +485,42 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
             {
                 append_chapter_archives(&dir, &mut cbz_files)?;
             }
+        } else if comic.id > 0 {
+            // 平铺模式与历史子目录共存时，额外探测同 comic.id 的历史子目录及其 cbz/ 目录。
+            for entry in walk_comic_metadata_files(search_dir) {
+                let entry = entry?;
+                let meta_path = entry.path();
+                let id = match crate::library_catalog::read_comic_id(meta_path) {
+                    Ok(id) => id,
+                    Err(error) if is_library_storage_error(&error) => return Err(error),
+                    Err(_) => continue,
+                };
+                if id == comic.id {
+                    if let Some(dir) = meta_path.parent() {
+                        legacy_dirs.push(dir.to_path_buf());
+                    }
+                }
+            }
+            for dir in &legacy_dirs {
+                append_chapter_archives(dir, &mut cbz_files)?;
+                let cbz_sub = dir.join("cbz");
+                if file_metadata_if_present(&cbz_sub)
+                    .with_context(|| format!("无法检查漫画归档目录 `{}`", cbz_sub.display()))?
+                    .is_some_and(|metadata| metadata.is_dir())
+                {
+                    append_chapter_archives(&cbz_sub, &mut cbz_files)?;
+                }
+            }
         }
     }
+
+    let is_in_comic_dir = |path: &Path| {
+        !is_flat_mode
+            || legacy_dirs.iter().any(|dir| {
+                path.parent()
+                    .is_some_and(|p| p == dir || p == dir.join("cbz"))
+            })
+    };
 
     let comic_name_filtered = utils::filename_filter(&comic.name);
     let comic_prefix = format!("{comic_name_filtered} - ");
@@ -494,8 +529,8 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
         .iter()
         .filter(|path| {
             // 平铺模式只需检查本漫画的命名；改名后的整本包有 `[JMid]` 后缀。
-            // 非平铺目录虽属于单本漫画，也保留可能由旧版本生成的整本名。
-            !is_flat_mode
+            // 非平铺目录（含历史子目录）虽属于单本漫画，也保留可能由旧版本生成的整本名。
+            is_in_comic_dir(path)
                 || path.as_path() == comic_download_dir
                 || path
                     .file_stem()
@@ -598,7 +633,7 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
             if file_name == expected_cbz_name {
                 return Ok(true);
             }
-            if !is_flat_mode {
+            if is_in_comic_dir(cbz_path) {
                 if file_name == chapter_title_cbz {
                     return Ok(true);
                 }
@@ -671,13 +706,21 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
         {
             chapter.chapter_download_dir = Some(archive_path.clone());
             chapter.is_downloaded = Some(true);
-        } else if !is_flat_mode {
-            let directory = comic_download_dir.join(utils::filename_filter(&chapter.chapter_title));
-            if contains_chapter_images(&directory)
-                .with_context(|| format!("无法读取章节图片目录 `{}`", directory.display()))?
-            {
-                chapter.chapter_download_dir = Some(directory);
-                chapter.is_downloaded = Some(true);
+        } else {
+            let mut loose_dirs = Vec::new();
+            if !is_flat_mode {
+                loose_dirs.push(comic_download_dir.as_path());
+            }
+            loose_dirs.extend(legacy_dirs.iter().map(PathBuf::as_path));
+            for base_dir in loose_dirs {
+                let directory = base_dir.join(utils::filename_filter(&chapter.chapter_title));
+                if contains_chapter_images(&directory)
+                    .with_context(|| format!("无法读取章节图片目录 `{}`", directory.display()))?
+                {
+                    chapter.chapter_download_dir = Some(directory);
+                    chapter.is_downloaded = Some(true);
+                    break;
+                }
             }
         }
     }
@@ -739,13 +782,16 @@ pub(crate) fn read_chapter_identity_from_archive<R: std::io::Read + std::io::See
 /// 解析整本合并归档条目名中的话序号前缀，如 `[02] 第2话/0001.jpg` -> Some(2)。
 ///
 /// 两侧必须保持一致：写入端用 `[{order:0width$}]`（最少 2 位，话数超过 99 时 3 位，
-/// 超过 999 时自然变成 4 位）。早期这里硬编码只接受 2~3 位，导致 >999 话的整本
-/// 归档在阅读/切片/导出时全都找不到本话页面。现在接受 2~6 位，并统一按十进制解析。
+/// 超过 999 时自然变成 4 位）。现在接受 2~6 位，要求必须包含目录分隔符（`/` 或 `\`），
+/// 且首层目录名的 `[NN]` 后必须紧跟空格或直接到目录名末尾，排除平铺文件名 `[01].jpg`、`[01] cover.jpg`。
 pub(crate) fn bracket_order(entry_name: &str) -> Option<i64> {
-    let rest = entry_name.strip_prefix('[')?;
-    let close = rest.find(']')?;
-    let digits = &rest[..close];
-    if !(2..=6).contains(&digits.len()) || !digits.chars().all(|c| c.is_ascii_digit()) {
+    let (folder, _) = entry_name.split_once(['/', '\\'])?;
+    let rest = folder.strip_prefix('[')?;
+    let (digits, tail) = rest.split_once(']')?;
+    if !(2..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !tail.is_empty() && !tail.starts_with(' ') {
         return None;
     }
     digits.parse().ok()
@@ -755,34 +801,75 @@ pub(crate) fn bracket_order(entry_name: &str) -> Option<i64> {
 fn archive_has_chapter_layout<R: std::io::Read + std::io::Seek>(
     archive: &zip::ZipArchive<R>,
 ) -> bool {
-    archive
-        .file_names()
-        .filter_map(Result::ok)
-        .any(|name| bracket_order(&name).is_some())
+    let mut has_images = false;
+    for name in archive.file_names().filter_map(Result::ok) {
+        if is_page_image(&name) {
+            has_images = true;
+            if bracket_order(&name).is_none() {
+                return false;
+            }
+        }
+    }
+    has_images
 }
 
 /// 从归档的图片条目中选出指定话的页面。
 ///
-/// - 多话合并布局（存在 `[NN] ` 前缀条目）时返回该话前缀下的条目；
-/// - 该话在归档中不存在时返回 `None`；
-/// - 单话/平铺布局（没有任何话前缀）时返回全部条目。
+/// - 真正的多话合并布局（全部条目都带话序号目录，且至少存在 2 个不同话序号目录）时返回该话条目，
+///   该话不存在时返回 `None`；
+/// - 单话、单目录（如 `[2024] Author/001.jpg`）或混合平铺布局时返回全部条目，避免误丢页或打不开。
 pub(crate) fn select_chapter_pages(entry_names: &[String], order: i64) -> Option<Vec<String>> {
-    let mut own: Vec<String> = entry_names
-        .iter()
-        .filter(|name| bracket_order(name) == Some(order))
-        .cloned()
-        .collect();
-    if !own.is_empty() {
+    let mut orders = std::collections::HashSet::new();
+    let mut all_bracketed = !entry_names.is_empty();
+    for name in entry_names {
+        if let Some(entry_order) = bracket_order(name) {
+            orders.insert(entry_order);
+        } else {
+            all_bracketed = false;
+        }
+    }
+    if all_bracketed && orders.len() >= 2 {
+        let mut own: Vec<String> = entry_names
+            .iter()
+            .filter(|name| bracket_order(name) == Some(order))
+            .cloned()
+            .collect();
+        if own.is_empty() {
+            return None;
+        }
         own.sort_by(|a, b| utils::natural_cmp(a, b));
         return Some(own);
-    }
-    let has_chapter_layout = entry_names.iter().any(|name| bracket_order(name).is_some());
-    if has_chapter_layout {
-        return None;
     }
     let mut all = entry_names.to_vec();
     all.sort_by(|a, b| utils::natural_cmp(a, b));
     Some(all)
+}
+
+/// 阅读器切页入口：若归档内嵌了本应用 `元数据.json` 且全部图片均为 `[NN]` 话目录布局
+/// （即使整本包当前只收录了 1 话），也严格按 `order` 切片；否则沿用 `select_chapter_pages`。
+pub(crate) fn select_archive_chapter_pages<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    entry_names: &[String],
+    order: i64,
+) -> Option<Vec<String>> {
+    let has_embedded_metadata =
+        archive.by_name("元数据.json").is_ok() || archive.by_name("metadata.json").is_ok();
+    if has_embedded_metadata
+        && !entry_names.is_empty()
+        && entry_names.iter().all(|name| bracket_order(name).is_some())
+    {
+        let mut own: Vec<String> = entry_names
+            .iter()
+            .filter(|name| bracket_order(name) == Some(order))
+            .cloned()
+            .collect();
+        if own.is_empty() {
+            return None;
+        }
+        own.sort_by(|a, b| utils::natural_cmp(a, b));
+        return Some(own);
+    }
+    select_chapter_pages(entry_names, order)
 }
 
 /// 当 CBZ 是「无 chapter.json 且带 元数据.json」的整本归档（本应用的自动合并产物）时，
@@ -867,11 +954,14 @@ pub(crate) fn inspect_cbz_chapters(cbz_path: &Path) -> anyhow::Result<Vec<(i64, 
 
     let img_names = image_entry_names(&mut archive);
     let mut present_orders = std::collections::BTreeMap::new();
+    let mut all_bracketed = !img_names.is_empty();
     for name in &img_names {
         if let Some(order) = bracket_order(name) {
             present_orders
                 .entry(order)
                 .or_insert_with(|| bracket_folder_title(name, order));
+        } else {
+            all_bracketed = false;
         }
     }
 
@@ -881,7 +971,7 @@ pub(crate) fn inspect_cbz_chapters(cbz_path: &Path) -> anyhow::Result<Vec<(i64, 
             crate::image_data::read_limited(&mut entry, size, crate::image_data::MAX_METADATA_BYTES)
         {
             if let Ok(comic) = serde_json::from_slice::<Comic>(&bytes) {
-                if !present_orders.is_empty() {
+                if all_bracketed && !present_orders.is_empty() {
                     let mut chapters: Vec<(i64, String)> = comic
                         .chapter_infos
                         .into_iter()
@@ -903,7 +993,7 @@ pub(crate) fn inspect_cbz_chapters(cbz_path: &Path) -> anyhow::Result<Vec<(i64, 
         }
     }
 
-    if present_orders.len() > 1 || (present_orders.len() == 1 && !present_orders.contains_key(&1)) {
+    if all_bracketed && present_orders.len() >= 2 {
         return Ok(present_orders.into_iter().collect());
     }
     Ok(Vec::new())
@@ -1693,15 +1783,111 @@ mod merged_archive_tests {
         // 平铺布局 -> 全部条目
         let flat = vec!["0001.jpg".to_string(), "0002.jpg".to_string()];
         assert_eq!(select_chapter_pages(&flat, 1).unwrap().len(), 2);
+        // 外部单目录 `[2024] Author/001.jpg` -> 全部条目（不返回 None）
+        let single_dir = vec![
+            "[2024] Author/002.jpg".to_string(),
+            "[2024] Author/001.jpg".to_string(),
+        ];
+        assert_eq!(
+            select_chapter_pages(&single_dir, 1).unwrap(),
+            vec!["[2024] Author/001.jpg", "[2024] Author/002.jpg"]
+        );
+        // 混合平铺包（含平铺文件与 [01] 目录）-> 全部条目（不静默丢页）
+        let mixed = vec!["[01] extra/001.jpg".to_string(), "002.jpg".to_string()];
+        assert_eq!(
+            select_chapter_pages(&mixed, 1).unwrap(),
+            vec!["002.jpg", "[01] extra/001.jpg"]
+        );
     }
 
     #[test]
     fn bracket_order_recognizes_padded_prefixes_only() {
         assert_eq!(bracket_order("[01] 第1话/0001.jpg"), Some(1));
+        assert_eq!(bracket_order("[01]/0001.jpg"), Some(1));
+        assert_eq!(bracket_order("[01]\\0001.jpg"), Some(1));
         assert_eq!(bracket_order("[105] x/1.jpg"), Some(105));
         assert_eq!(bracket_order("[1] x/1.jpg"), None);
         assert_eq!(bracket_order("0001.jpg"), None);
         assert_eq!(bracket_order("[ab] x/1.jpg"), None);
+        assert_eq!(bracket_order("[01].jpg"), None);
+        assert_eq!(bracket_order("[01] cover.jpg"), None);
+        assert_eq!(bracket_order("[01]cover/0001.jpg"), None);
+        assert_eq!(bracket_order("[01][Group]/0001.jpg"), None);
+    }
+
+    #[test]
+    fn inspect_cbz_chapters_handles_external_and_merged_layouts() {
+        let root = std::env::temp_dir().join(format!("jm-inspect-cbz-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let write_entries = |name: &str, entries: &[&str]| {
+            let path = root.join(name);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for entry in entries {
+                zip.start_file(*entry, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(b"img").unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+
+        // 1. 外部单目录 `[2024] Author/001.jpg` -> 按单话处理（返回空）
+        let single_author = write_entries(
+            "single-author.cbz",
+            &["[2024] Author/001.jpg", "[2024] Author/002.jpg"],
+        );
+        assert!(inspect_cbz_chapters(&single_author).unwrap().is_empty());
+
+        // 2. 外部平铺 `[01].jpg .. [30].jpg` -> 按单话处理（返回空）
+        let flat_names: Vec<String> = (1..=30).map(|i| format!("[{i:02}].jpg")).collect();
+        let flat_refs: Vec<&str> = flat_names.iter().map(String::as_str).collect();
+        let flat_numbered = write_entries("flat-numbered.cbz", &flat_refs);
+        assert!(inspect_cbz_chapters(&flat_numbered).unwrap().is_empty());
+
+        // 3. 外部混合布局（平铺封面 + 多话目录）-> 按单话处理（返回空，不丢页）
+        let mixed = write_entries(
+            "mixed.cbz",
+            &["cover.jpg", "[01] 第1话/001.jpg", "[02] 第2话/001.jpg"],
+        );
+        assert!(inspect_cbz_chapters(&mixed).unwrap().is_empty());
+
+        // 4. 外部真正多话目录（>=2 个目录且全部图片属于此类布局）-> 拆分多话
+        let external_multi = write_entries(
+            "external-multi.cbz",
+            &["[01] 上篇/001.jpg", "[02] 下篇/001.jpg"],
+        );
+        assert_eq!(
+            inspect_cbz_chapters(&external_multi).unwrap(),
+            vec![(1, "上篇".to_string()), (2, "下篇".to_string())]
+        );
+
+        // 5. 本应用含 元数据.json 的单话与千话整本归档 -> 保留准确切片
+        let one_ch_merged = root.join("one-ch-merged.cbz");
+        write_merged_book(&one_ch_merged, 701, &[chapter(7011, 2)]);
+        assert_eq!(
+            inspect_cbz_chapters(&one_ch_merged).unwrap(),
+            vec![(2, "第2话".to_string())]
+        );
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(&one_ch_merged).unwrap()).unwrap();
+        let names = image_entry_names(&mut archive);
+        assert_eq!(
+            select_archive_chapter_pages(&mut archive, &names, 2)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(select_archive_chapter_pages(&mut archive, &names, 3).is_none());
+
+        let thousand_merged = root.join("thousand-merged.cbz");
+        write_merged_book(&thousand_merged, 702, &[chapter(7021, 1000)]);
+        assert_eq!(
+            inspect_cbz_chapters(&thousand_merged).unwrap(),
+            vec![(1000, "第1000话".to_string())]
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1774,6 +1960,99 @@ mod merged_archive_tests {
             .chapter_infos
             .iter()
             .all(|ch| ch.is_downloaded != Some(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_chapter_locations_recognizes_coexisting_legacy_subdir_and_flat_cbz() {
+        let root = std::env::temp_dir().join(format!("jm-coexist-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ch1 = chapter(8011, 1);
+        let ch2 = chapter(8012, 2);
+        let ch3 = chapter(8013, 3);
+        let ch4 = chapter(8014, 4);
+
+        // 历史子目录：含 元数据.json (id = 801)、cbz/第1话.cbz、以及散图第3话
+        let legacy_dir = root.join("旧标题目录");
+        let legacy_cbz_dir = legacy_dir.join("cbz");
+        let legacy_loose_dir = legacy_dir.join("第3话");
+        std::fs::create_dir_all(&legacy_cbz_dir).unwrap();
+        std::fs::create_dir_all(&legacy_loose_dir).unwrap();
+        let legacy_meta = Comic {
+            id: 801,
+            name: "旧标题".into(),
+            chapter_infos: vec![ch1.clone(), ch3.clone()],
+            ..Comic::default()
+        };
+        std::fs::write(
+            legacy_dir.join("元数据.json"),
+            serde_json::to_vec(&legacy_meta).unwrap(),
+        )
+        .unwrap();
+        let ch1_cbz = legacy_cbz_dir.join("第1话.cbz");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&ch1_cbz).unwrap());
+            zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page1").unwrap();
+            zip.finish().unwrap();
+        }
+        std::fs::write(legacy_loose_dir.join("0001.jpg"), b"page3").unwrap();
+
+        // 平铺模式 CBZ：第2话
+        let flat_cbz = root.join(storage_cbz_filename("新标题", 801, ch2.chapter_id));
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&flat_cbz).unwrap());
+            zip.start_file("chapter.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                serde_json::to_string(&serde_json::json!({
+                    "comicId": 801,
+                    "chapterId": ch2.chapter_id
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .unwrap();
+            zip.start_file("0001.jpg", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page2").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let mut online_comic = Comic {
+            id: 801,
+            name: "新标题".into(),
+            chapter_infos: vec![ch1, ch2, ch3, ch4],
+            comic_download_dir: Some(flat_cbz.clone()),
+            ..Comic::default()
+        };
+        update_chapter_infos_fields(&mut online_comic).unwrap();
+
+        assert_eq!(online_comic.chapter_infos[0].is_downloaded, Some(true));
+        assert_eq!(
+            online_comic.chapter_infos[0]
+                .chapter_download_dir
+                .as_deref(),
+            Some(ch1_cbz.as_path())
+        );
+        assert_eq!(online_comic.chapter_infos[1].is_downloaded, Some(true));
+        assert_eq!(
+            online_comic.chapter_infos[1]
+                .chapter_download_dir
+                .as_deref(),
+            Some(flat_cbz.as_path())
+        );
+        assert_eq!(online_comic.chapter_infos[2].is_downloaded, Some(true));
+        assert_eq!(
+            online_comic.chapter_infos[2]
+                .chapter_download_dir
+                .as_deref(),
+            Some(legacy_loose_dir.as_path())
+        );
+        assert_eq!(online_comic.chapter_infos[3].is_downloaded, None);
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

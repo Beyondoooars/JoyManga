@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-#[cfg(target_os = "android")]
+#[cfg(any(test, target_os = "android"))]
 use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +20,7 @@ const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_READING_STATE_BYTES: usize = 2 * 1024 * 1024;
 
 /// 纯词法折叠 `..`/`.`（不解析符号链接），用于尚未创建的路径。
-#[cfg(target_os = "android")]
+#[cfg(any(test, target_os = "android"))]
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -35,6 +35,44 @@ fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     normalized
+}
+
+/// 校验 Android 书库目录是否落在 4 类合法落点之一：
+/// 1. `<base_dir>/library`
+/// 2. `<base_dir>/files/library`（`getExternalFilesDir(null)` 为空时的 `filesDir/library` 兜底）
+/// 3. `.../Android/data/<pkg>/files/library`
+/// 4. 公共默认书库 `/storage/<volume>/Download/JoyManga`
+#[cfg(any(test, target_os = "android"))]
+fn validate_android_library_dir(
+    raw: &Path,
+    base_dir: &Path,
+    app_identifier: &str,
+) -> anyhow::Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    let has_root = raw.is_absolute();
+    // 主机（如 Windows）单元测试中 Android POSIX 路径没有盘符，`is_absolute()` 为 false，
+    // 这里按根组件判断（相对路径仍无根组件而被拒绝）。
+    #[cfg(not(target_os = "android"))]
+    let has_root = raw.is_absolute() || raw.has_root();
+    if !has_root {
+        return Err(anyhow!("应用书库路径无效"));
+    }
+    let candidate = normalize_path(raw);
+    let internal = normalize_path(&base_dir.join("library"));
+    let internal_files = normalize_path(&base_dir.join("files").join("library"));
+    let suffix = PathBuf::from("Android")
+        .join("data")
+        .join(app_identifier)
+        .join("files")
+        .join("library");
+    if candidate != internal
+        && candidate != internal_files
+        && !candidate.ends_with(&suffix)
+        && !crate::config::is_public_library_dir(&candidate)
+    {
+        return Err(anyhow!("应用书库路径无效"));
+    }
+    Ok(candidate)
 }
 
 #[tauri::command]
@@ -176,29 +214,12 @@ pub async fn initialize_android_storage(
             // 先做词法规范化再判定：`/storage/…/Download/../Documents/Download/JoyManga`
             // 这类路径不能因为字符串后缀通过校验。目录可能尚不存在，不能用 canonicalize
             // （它会解析到挂载命名空间路径，导致存储下来的书库路径与桥接层不一致）。
-            let raw = PathBuf::from(&library_dir);
-            if !raw.is_absolute() {
-                return Err(CommandError::from(
-                    "初始化书库失败",
-                    anyhow!("应用书库路径无效"),
-                ));
-            }
-            let candidate = normalize_path(&raw);
-            let internal = normalize_path(&app.state::<ConfigStorage>().base_dir().join("library"));
-            let suffix = PathBuf::from("Android")
-                .join("data")
-                .join(&app.config().identifier)
-                .join("files")
-                .join("library");
-            if candidate != internal
-                && !candidate.ends_with(&suffix)
-                && !crate::config::is_public_library_dir(&candidate)
-            {
-                return Err(CommandError::from(
-                    "初始化书库失败",
-                    anyhow!("应用书库路径无效"),
-                ));
-            }
+            let candidate = validate_android_library_dir(
+                std::path::Path::new(&library_dir),
+                app.state::<ConfigStorage>().base_dir(),
+                &app.config().identifier,
+            )
+            .map_err(|err| CommandError::from("初始化书库失败", err))?;
             let mut changed_pair: Option<(Config, Config)> = None;
             let saved = crate::network_state::with_download_policy(|| {
                 let manager = app.get_download_manager();
@@ -907,5 +928,68 @@ mod tests {
             1,
         );
         assert!(parse_backup_document(&backup).is_err());
+    }
+
+    #[test]
+    fn android_storage_whitelist_allows_all_four_valid_roots_and_rejects_escapes() {
+        let base_dir = Path::new("/data/user/0/com.joymanga.app");
+        let app_id = "com.joymanga.app";
+
+        // 1. base_dir().join("library")
+        assert_eq!(
+            super::validate_android_library_dir(
+                Path::new("/data/user/0/com.joymanga.app/library"),
+                base_dir,
+                app_id
+            )
+            .unwrap(),
+            PathBuf::from("/data/user/0/com.joymanga.app/library")
+        );
+        // 2. base_dir().join("files").join("library") 兜底路径
+        assert_eq!(
+            super::validate_android_library_dir(
+                Path::new("/data/user/0/com.joymanga.app/files/library"),
+                base_dir,
+                app_id
+            )
+            .unwrap(),
+            PathBuf::from("/data/user/0/com.joymanga.app/files/library")
+        );
+        // 3. Android/data/<pkg>/files/library
+        assert_eq!(
+            super::validate_android_library_dir(
+                Path::new("/storage/emulated/0/Android/data/com.joymanga.app/files/library"),
+                base_dir,
+                app_id
+            )
+            .unwrap(),
+            PathBuf::from("/storage/emulated/0/Android/data/com.joymanga.app/files/library")
+        );
+        // 4. 公共 Download/JoyManga
+        assert_eq!(
+            super::validate_android_library_dir(
+                Path::new("/storage/emulated/0/Download/JoyManga"),
+                base_dir,
+                app_id
+            )
+            .unwrap(),
+            PathBuf::from("/storage/emulated/0/Download/JoyManga")
+        );
+
+        // 非法越界与伪造路径必须全部拒绝
+        for invalid in [
+            "data/user/0/com.joymanga.app/files/library",
+            "/storage/emulated/0/Download/../Documents/JoyManga",
+            "/storage/emulated/0/Download/JoyManga/../../evil/library",
+            "/data/user/0/com.joymanga.app/files/library/../../other",
+            "/storage/emulated/0/Android/data/other.app/files/library",
+            "/storage/emulated/0/NotDownload/JoyManga",
+            "/data/user/0/com.joymanga.app/files/other",
+        ] {
+            assert!(
+                super::validate_android_library_dir(Path::new(invalid), base_dir, app_id).is_err(),
+                "expected invalid path to be rejected: {invalid}"
+            );
+        }
     }
 }

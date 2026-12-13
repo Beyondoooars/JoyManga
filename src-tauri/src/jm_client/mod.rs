@@ -197,14 +197,15 @@ pub(crate) fn is_route_unreachable(error: &anyhow::Error) -> bool {
             return e.unavailable;
         }
         if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
-            return e.is_connect() || e.is_timeout();
+            return e.is_connect() || e.is_timeout() || e.is_request() || e.is_body();
         }
         if let Some(e) = cause.downcast_ref::<reqwest_middleware::Error>() {
             // 不能只看 `Error::Reqwest`：reqwest-retry 0.9 在首次尝试就耗尽重试预算时
             // 返回 `Middleware(RetryError::Error(..))`，而 `RetryError::Error` 是
             // transparent 的，`source()` 会跳过内层错误。
-            return crate::errors::reqwest_error_in_middleware(e)
-                .is_some_and(|e| e.is_connect() || e.is_timeout());
+            return crate::errors::reqwest_error_in_middleware(e).is_some_and(|e| {
+                e.is_connect() || e.is_timeout() || e.is_request() || e.is_body()
+            });
         }
         false
     })
@@ -1976,6 +1977,81 @@ mod tests {
         let retry =
             reqwest_middleware::Error::Middleware(reqwest_retry::RetryError::Error(middle).into());
         assert!(is_route_unreachable(&anyhow::Error::from(retry)));
+    }
+
+    #[tokio::test]
+    async fn route_unreachable_accepts_request_errors_without_allowing_favorite_failover() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 1. 服务端 accept 后立即断开（未返回响应头）-> reqwest::Error::is_request()
+        let req_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let req_addr = req_listener.local_addr().unwrap();
+        let req_server = tokio::spawn(async move {
+            let (socket, _) = req_listener.accept().await.unwrap();
+            drop(socket);
+        });
+        let req_err = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{req_addr}/"))
+            .send()
+            .await
+            .expect_err("空连接关闭应触发 request 错误");
+        req_server.await.unwrap();
+        assert!(req_err.is_request(), "unexpected req_err: {req_err:?}");
+        let direct_err = anyhow::Error::from(req_err);
+        assert!(is_route_unreachable(&direct_err));
+        assert!(!super::CandidateFailover::FavoriteWrite.allows(&direct_err));
+
+        let req_listener_mw = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let req_addr_mw = req_listener_mw.local_addr().unwrap();
+        let req_server_mw = tokio::spawn(async move {
+            let (socket, _) = req_listener_mw.accept().await.unwrap();
+            drop(socket);
+        });
+        let req_err_mw = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{req_addr_mw}/"))
+            .send()
+            .await
+            .expect_err("空连接关闭应触发 request 错误");
+        req_server_mw.await.unwrap();
+        let wrapped_req = reqwest_middleware::Error::Middleware(
+            reqwest_retry::RetryError::Error(reqwest_middleware::Error::Reqwest(req_err_mw)).into(),
+        );
+        assert!(is_route_unreachable(&anyhow::Error::from(wrapped_req)));
+
+        // 2. 服务端返回 200 后在响应体未传完前断开 -> reqwest::Error::is_decode()（非 is_body/is_request）
+        let body_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let body_addr = body_listener.local_addr().unwrap();
+        let body_server = tokio::spawn(async move {
+            let (mut socket, _) = body_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello")
+                .await
+                .unwrap();
+            drop(socket);
+        });
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{body_addr}/"))
+            .send()
+            .await
+            .unwrap();
+        let decode_err = resp
+            .bytes()
+            .await
+            .expect_err("截断响应体应触发 decode 错误");
+        body_server.await.unwrap();
+        assert!(decode_err.is_decode());
+        assert!(!is_route_unreachable(&anyhow::Error::from(decode_err)));
     }
 
     #[test]

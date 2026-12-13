@@ -88,7 +88,7 @@ pub struct ConfigInfo {
     pub log_level: LogLevel,
 }
 
-fn redact_proxy_host(host: &str) -> String {
+pub(crate) fn redact_proxy_host(host: &str) -> String {
     match host.rsplit_once('@') {
         Some((_, clean_host)) => format!("***@{clean_host}"),
         None => host.to_string(),
@@ -285,9 +285,13 @@ fn collect_logs(app: &AppHandle, notes: &mut Vec<String>) -> Vec<LogFileInfo> {
         notes.push("日志目录不可用".to_string());
         return Vec::new();
     };
+    collect_logs_from_dir(&logs_dir, notes)
+}
+
+fn collect_logs_from_dir(logs_dir: &std::path::Path, notes: &mut Vec<String>) -> Vec<LogFileInfo> {
     let retention = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     let now = std::time::SystemTime::now();
-    let mut files: Vec<(String, PathBuf, std::time::SystemTime)> = std::fs::read_dir(&logs_dir)
+    let mut files: Vec<(String, PathBuf, std::time::SystemTime)> = std::fs::read_dir(logs_dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -315,12 +319,8 @@ fn collect_logs(app: &AppHandle, notes: &mut Vec<String>) -> Vec<LogFileInfo> {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let mut content = redact_text(&content);
-        let mut truncated = false;
-        if content.len() > MAX_LOG_FILE_BYTES {
-            content.truncate(floor_char_boundary(&content, MAX_LOG_FILE_BYTES));
-            truncated = true;
-        }
+        let redacted = redact_text(&content);
+        let (content, truncated) = truncate_log_tail(&redacted, MAX_LOG_FILE_BYTES);
         if total_bytes + content.len() > MAX_LOG_BYTES {
             notes.push(format!("日志总量超过 4MB，已省略较早文件（从 {file} 起）"));
             break;
@@ -333,6 +333,24 @@ fn collect_logs(app: &AppHandle, notes: &mut Vec<String>) -> Vec<LogFileInfo> {
         });
     }
     logs
+}
+
+fn truncate_log_tail(content: &str, max_bytes: usize) -> (String, bool) {
+    if content.len() <= max_bytes {
+        return (content.to_string(), false);
+    }
+    let raw_start = content.len() - max_bytes;
+    let start = ceil_char_boundary(content, raw_start);
+    let mut tail = &content[start..];
+    // 若截断落在行中，尽量从下一行开头开始，避免首行残缺
+    if start > 0 && content.as_bytes()[start - 1] != b'\n' {
+        if let Some(newline) = tail.find('\n') {
+            if newline + 1 < tail.len() {
+                tail = &tail[newline + 1..];
+            }
+        }
+    }
+    (tail.to_string(), true)
 }
 
 fn collect_crashes(app: &AppHandle, notes: &mut Vec<String>) -> Vec<CrashInfo> {
@@ -362,7 +380,8 @@ fn collect_crashes(app: &AppHandle, notes: &mut Vec<String>) -> Vec<CrashInfo> {
             .unwrap_or_default();
         let truncated = content.len() > MAX_CRASH_FILE_BYTES;
         if truncated {
-            content.truncate(floor_char_boundary(&content, MAX_CRASH_FILE_BYTES));
+            let (tail, _) = truncate_log_tail(&content, MAX_CRASH_FILE_BYTES);
+            content = tail;
             notes.push(format!("崩溃报告 {name} 超过 256KB，已截断"));
         }
         crashes.push(CrashInfo {
@@ -379,20 +398,39 @@ fn collect_frontend_logs(
     frontend_logs: Option<Vec<String>>,
     notes: &mut Vec<String>,
 ) -> Vec<String> {
+    collect_frontend_logs_with_limits(
+        frontend_logs,
+        notes,
+        MAX_FRONTEND_LOG_BYTES,
+        MAX_FRONTEND_LOG_LINES,
+    )
+}
+
+fn collect_frontend_logs_with_limits(
+    frontend_logs: Option<Vec<String>>,
+    notes: &mut Vec<String>,
+    max_bytes: usize,
+    max_lines: usize,
+) -> Vec<String> {
     let Some(frontend_logs) = frontend_logs else {
         return Vec::new();
     };
     let mut total_bytes = 0usize;
     let mut logs = Vec::new();
-    for line in frontend_logs.into_iter().take(MAX_FRONTEND_LOG_LINES) {
+    for line in frontend_logs.into_iter().rev() {
+        if logs.len() >= max_lines {
+            notes.push(format!("前端日志超过 {max_lines} 条，已省略较早记录"));
+            break;
+        }
         let line = redact_text(&line.chars().take(4_000).collect::<String>());
-        if total_bytes + line.len() > MAX_FRONTEND_LOG_BYTES {
+        if total_bytes + line.len() > max_bytes {
             notes.push("前端日志超过 1MB，已省略较早记录".to_string());
             break;
         }
         total_bytes += line.len();
         logs.push(line);
     }
+    logs.reverse();
     logs
 }
 
@@ -456,10 +494,46 @@ fn strip_url_queries(line: &str) -> String {
 }
 
 fn find_url_start(text: &str) -> Option<usize> {
-    match (text.find("http://"), text.find("https://")) {
-        (Some(http), Some(https)) => Some(http.min(https)),
-        (http, https) => http.or(https),
+    let lower = text.to_ascii_lowercase();
+    [
+        "http://",
+        "https://",
+        "socks5://",
+        "socks5h://",
+        "socks4://",
+        "socks4a://",
+    ]
+    .into_iter()
+    .filter_map(|scheme| lower.find(scheme))
+    .min()
+}
+
+fn strip_auth_scheme_prefix(bytes: &[u8], lower_bytes: &[u8], start: usize, end: usize) -> usize {
+    const SCHEMES: [&[u8]; 8] = [
+        b"bearer",
+        b"basic",
+        b"digest",
+        b"token",
+        b"oauth",
+        b"negotiate",
+        b"ntlm",
+        b"apikey",
+    ];
+    let slice = &lower_bytes[start..end];
+    for scheme in SCHEMES {
+        if slice.starts_with(scheme) {
+            let mut after = start + scheme.len();
+            let mut saw_space = false;
+            while after < end && matches!(bytes[after], b' ' | b'\t') {
+                saw_space = true;
+                after += 1;
+            }
+            if saw_space && after < end && !is_secret_value_delimiter(bytes[after]) {
+                return after;
+            }
+        }
     }
+    start
 }
 
 fn consume_secret_quote(bytes: &[u8], pos: usize) -> Option<(usize, u8, bool)> {
@@ -517,7 +591,7 @@ fn redact_secrets(line: &str) -> String {
                 } else {
                     None
                 };
-            let value_start = pos;
+            let mut value_start = pos;
             match quote {
                 Some((quote_byte, false)) => {
                     while pos < bytes.len() && bytes[pos] != quote_byte {
@@ -528,31 +602,70 @@ fn redact_secrets(line: &str) -> String {
                             1
                         };
                     }
+                    if *key == "authorization" {
+                        value_start =
+                            strip_auth_scheme_prefix(bytes, lower_bytes, value_start, pos);
+                    }
                 }
                 Some((quote_byte, true)) => {
                     while pos < bytes.len() {
-                        if pos + 1 < bytes.len()
-                            && bytes[pos] == b'\\'
-                            && bytes[pos + 1] == quote_byte
-                        {
-                            break;
-                        }
-                        pos += if bytes[pos] == b'\\' && pos + 1 < bytes.len() {
-                            2
+                        if bytes[pos] == b'\\' {
+                            let mut bs = 0usize;
+                            while pos + bs < bytes.len() && bytes[pos + bs] == b'\\' {
+                                bs += 1;
+                            }
+                            if pos + bs < bytes.len() && bytes[pos + bs] == quote_byte {
+                                // 4k+1 个反斜杠表示前 4k 个为内层字面反斜杠 + 结束引号 \"；
+                                // 4k+3（如 \\\"）表示内层转义引号，不能提前截断。
+                                if bs % 4 == 1 {
+                                    pos += bs - 1;
+                                    break;
+                                }
+                                pos += bs + 1;
+                            } else if bs >= 2 {
+                                pos += bs;
+                            } else if pos + 1 < bytes.len() {
+                                pos += 2;
+                            } else {
+                                pos += 1;
+                            }
                         } else {
-                            1
-                        };
+                            pos += 1;
+                        }
+                    }
+                    if *key == "authorization" {
+                        value_start =
+                            strip_auth_scheme_prefix(bytes, lower_bytes, value_start, pos);
                     }
                 }
                 None => {
-                    while pos < bytes.len() && !is_secret_value_delimiter(bytes[pos]) {
-                        if pos + 1 < bytes.len()
-                            && bytes[pos] == b'\\'
-                            && matches!(bytes[pos + 1], b'"' | b'\'')
-                        {
-                            break;
+                    if *key == "authorization" {
+                        let token_start =
+                            strip_auth_scheme_prefix(bytes, lower_bytes, value_start, bytes.len());
+                        if token_start > value_start {
+                            value_start = token_start;
+                            pos = token_start;
                         }
-                        pos += 1;
+                    }
+                    let has_cookie_semicolon = *key == "cookie"
+                        && bytes[pos..]
+                            .iter()
+                            .take_while(|&&b| !matches!(b, b'"' | b'\''))
+                            .any(|&b| b == b';');
+                    if has_cookie_semicolon {
+                        while pos < bytes.len() && !matches!(bytes[pos], b'"' | b'\'') {
+                            pos += 1;
+                        }
+                    } else {
+                        while pos < bytes.len() && !is_secret_value_delimiter(bytes[pos]) {
+                            if pos + 1 < bytes.len()
+                                && bytes[pos] == b'\\'
+                                && matches!(bytes[pos + 1], b'"' | b'\'')
+                            {
+                                break;
+                            }
+                            pos += 1;
+                        }
                     }
                 }
             }
@@ -574,13 +687,13 @@ fn is_secret_value_delimiter(byte: u8) -> bool {
     byte.is_ascii_whitespace() || matches!(byte, b'&' | b',' | b';' | b'"' | b'\'' | b'}' | b']')
 }
 
-fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
-    if max_bytes >= text.len() {
+fn ceil_char_boundary(text: &str, min_bytes: usize) -> usize {
+    if min_bytes >= text.len() {
         return text.len();
     }
-    let mut index = max_bytes;
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
+    let mut index = min_bytes;
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
     }
     index
 }
@@ -661,9 +774,114 @@ mod tests {
     #[test]
     fn truncation_respects_utf8_boundaries() {
         let text = "错".repeat(10);
-        let index = floor_char_boundary(&text, 4);
+        let index = ceil_char_boundary(&text, 4);
         assert!(text.is_char_boundary(index));
-        assert_eq!(&text[..index], "错");
+        assert_eq!(&text[index..], "错".repeat(8));
+    }
+
+    #[test]
+    fn socks_urls_authorization_cookies_and_double_escaped_quotes_are_redacted() {
+        // 1. socks4/4a/5/5h URL 凭据与查询串
+        for scheme in ["socks5", "socks5h", "socks4", "socks4a"] {
+            let line = format!("proxy {scheme}://user:pass@127.0.0.1:1080/path?token=xyz failed");
+            let redacted = redact_text(&line);
+            assert_eq!(
+                redacted,
+                format!("proxy {scheme}://***@127.0.0.1:1080/path?<redacted> failed")
+            );
+            assert!(!redacted.contains("user:pass"));
+            assert!(!redacted.contains("token=xyz"));
+        }
+
+        // 2. Authorization / Proxy-Authorization 保留方案并脱敏后续 token
+        assert_eq!(
+            redact_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret, ok=1"),
+            "Authorization: Bearer ***, ok=1"
+        );
+        assert_eq!(
+            redact_text("Proxy-Authorization: Basic dXNlcjpwYXNz"),
+            "Proxy-Authorization: Basic ***"
+        );
+
+        // 3. Cookie / Set-Cookie 遇到分号不中断，脱敏至引号或行尾
+        assert_eq!(
+            redact_text("Cookie: avs=secret1; session=secret2; Path=/"),
+            "Cookie: ***"
+        );
+        assert_eq!(
+            redact_text("Set-Cookie: sid=xyz; Path=/; HttpOnly"),
+            "Set-Cookie: ***"
+        );
+        assert_eq!(
+            redact_text(r#"Cookie: avs=secret1; b=2" next=keep"#),
+            r#"Cookie: ***" next=keep"#
+        );
+
+        // 4. 转义引号分支中的连续转义 \\\" 不提前截断
+        let escaped_line = r#"{\"password\":\"sec\\\"ret\",\"ok\":true}"#;
+        assert_eq!(
+            redact_text(escaped_line),
+            r#"{\"password\":\"***\",\"ok\":true}"#
+        );
+        let escaped_backslash_line = r#"{\"password\":\"sec\\\\\",\"ok\":true}"#;
+        assert_eq!(
+            redact_text(escaped_backslash_line),
+            r#"{\"password\":\"***\",\"ok\":true}"#
+        );
+    }
+
+    #[test]
+    fn log_tail_and_frontend_logs_keep_newest_records_when_over_limit() {
+        // 文件尾部截断：保留最新尾部并尽量对齐换行
+        let content = "old-line-1\nold-line-2\nmid-line-3\nnew-line-4\nnew-line-5\n";
+        let (tail, truncated) = truncate_log_tail(content, 24);
+        assert!(truncated);
+        assert!(tail.len() <= 24);
+        assert!(tail.ends_with("new-line-5\n"));
+        assert!(!tail.contains("old-line-1"));
+
+        let dir = std::env::temp_dir().join(format!("jm-diag-logs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("joymanga.2026-12-13.log");
+        let old_prefix = "VERY_OLD_HEAD_LINE\n";
+        let mid_padding = "MID_LOG_ENTRY_2026\n".repeat(35_000);
+        let newest_suffix = "NEWEST_TAIL_LINE_2026";
+        std::fs::write(
+            &log_path,
+            format!("{old_prefix}{mid_padding}{newest_suffix}\n"),
+        )
+        .unwrap();
+        let mut notes = Vec::new();
+        let collected = collect_logs_from_dir(&dir, &mut notes);
+        assert_eq!(collected.len(), 1);
+        assert!(collected[0].truncated);
+        assert!(collected[0].content.len() <= MAX_LOG_FILE_BYTES);
+        assert!(collected[0].content.ends_with(newest_suffix));
+        assert!(!collected[0].content.contains("VERY_OLD_HEAD_LINE"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // 前端日志超限：从最新记录向前累计并恢复时间正序
+        let mut notes = Vec::new();
+        let entries = vec![
+            "001-oldest".to_string(),
+            "002-older".to_string(),
+            "003-newer".to_string(),
+            "004-newest".to_string(),
+        ];
+        let kept = collect_frontend_logs_with_limits(Some(entries), &mut notes, 22, 100);
+        assert_eq!(kept, vec!["003-newer", "004-newest"]);
+        assert_eq!(notes, vec!["前端日志超过 1MB，已省略较早记录"]);
+
+        let mut line_notes = Vec::new();
+        let line_entries = vec![
+            "1-old".to_string(),
+            "2-mid".to_string(),
+            "3-new".to_string(),
+        ];
+        let kept_lines =
+            collect_frontend_logs_with_limits(Some(line_entries), &mut line_notes, 1024, 2);
+        assert_eq!(kept_lines, vec!["2-mid", "3-new"]);
+        assert!(!line_notes.is_empty());
     }
 
     #[test]

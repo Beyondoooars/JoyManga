@@ -387,28 +387,33 @@ fn collect_delete_paths(
         .comic_download_dir
         .as_ref()
         .context("漫画没有本地路径")?;
-    if !source.try_exists()? {
-        return Ok(Vec::new());
-    }
-    let canonical_source = std::fs::canonicalize(source)?;
-    if comic.id < 0
-        && canonical_source.is_file()
-        && catalog
-            .visible_imports(root)
-            .iter()
-            .any(|record| record.id == comic.id && record.path == canonical_source)
-    {
-        ensure!(
-            !catalog.has_import_in_another_root(root, &canonical_source),
-            "该文件仍由另一书库引用，只能移除当前书库的记录"
-        );
-        return Ok(vec![canonical_source]);
+    let canonical_source = if source.try_exists()? {
+        Some(std::fs::canonicalize(source)?)
+    } else {
+        None
+    };
+    if let Some(canonical_source) = canonical_source.as_ref().filter(|_| comic.id < 0) {
+        if canonical_source.is_file()
+            && catalog
+                .visible_imports(root)
+                .iter()
+                .any(|record| record.id == comic.id && record.path == *canonical_source)
+        {
+            ensure!(
+                !catalog.has_import_in_another_root(root, canonical_source),
+                "该文件仍由另一书库引用，只能移除当前书库的记录"
+            );
+            return Ok(vec![canonical_source.clone()]);
+        }
     }
     let canonical_root = std::fs::canonicalize(root)?;
     let mut files = HashSet::new();
     let mut dir_roots = Vec::new();
-    if canonical_source.is_dir() && canonical_source != canonical_root {
-        utils::validate_delete_target(&canonical_root, &canonical_source)?;
+    if let Some(canonical_source) = canonical_source
+        .as_ref()
+        .filter(|path| path.is_dir() && *path != &canonical_root)
+    {
+        utils::validate_delete_target(&canonical_root, canonical_source)?;
         dir_roots.push(canonical_source.clone());
         files.insert(canonical_source.clone());
     }
@@ -416,7 +421,7 @@ fn collect_delete_paths(
         .chapter_infos
         .iter()
         .filter_map(|chapter| chapter.chapter_download_dir.as_ref())
-        .chain(canonical_source.is_file().then_some(&canonical_source))
+        .chain(canonical_source.as_ref().filter(|path| path.is_file()))
     {
         if !path.try_exists()? {
             continue;
@@ -461,6 +466,38 @@ fn collect_delete_paths(
                         }
                     }
                 }
+            }
+        }
+        // 历史子目录与平铺 CBZ 共存时，同步扫描根目录下同 comic.id 且只含元数据/归档的历史子目录一并清理，
+        // 避免把未受清单保护的子目录内容误纳入删除集合而阻断平铺 CBZ 清理或越权删目录。
+        for entry in crate::comic_scanner::walk_comic_metadata_files(&canonical_root).flatten() {
+            let meta_path = entry.path();
+            if crate::library_catalog::read_comic_id(meta_path).ok() != Some(comic.id) {
+                continue;
+            }
+            let Some(dir) = meta_path.parent() else {
+                continue;
+            };
+            if dir.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+                continue;
+            }
+            let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
+                continue;
+            };
+            if canonical_dir == canonical_root
+                || utils::validate_delete_target(&canonical_root, &canonical_dir).is_err()
+            {
+                continue;
+            }
+            let only_metadata_and_cbz = std::fs::read_dir(&canonical_dir).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).all(|child| {
+                    let path = child.path();
+                    path == canonical_dir.join("元数据.json")
+                        || (child.file_type().is_ok_and(|t| t.is_file()) && path.is_cbz())
+                })
+            });
+            if only_metadata_and_cbz {
+                files.insert(canonical_dir);
             }
         }
     }
@@ -673,5 +710,141 @@ mod tests {
         assert!(collect_delete_paths(&library, &comic, &catalog).is_err());
         assert!(source.exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deletion_collects_remaining_chapters_even_when_primary_cbz_is_missing() {
+        let scratch = std::env::temp_dir().join(format!(
+            "jm-delete-missing-primary-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root = scratch.join("library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ch1 = crate::types::ChapterInfo {
+            chapter_id: 5011,
+            chapter_title: "第1话".into(),
+            order: 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: None,
+        };
+        let ch2 = crate::types::ChapterInfo {
+            chapter_id: 5012,
+            chapter_title: "第2话".into(),
+            order: 2,
+            is_downloaded: Some(true),
+            chapter_download_dir: None,
+        };
+        let missing_primary = root.join(crate::comic_scanner::storage_cbz_filename(
+            "缺主包",
+            501,
+            ch1.chapter_id,
+        ));
+        let remaining_cbz = root.join(crate::comic_scanner::storage_cbz_filename(
+            "缺主包",
+            501,
+            ch2.chapter_id,
+        ));
+        write_owned_cbz(&remaining_cbz, 501);
+
+        let comic = Comic {
+            id: 501,
+            name: "缺主包".into(),
+            chapter_infos: vec![ch1, ch2],
+            comic_download_dir: Some(missing_primary),
+            ..Comic::default()
+        };
+
+        let collected = collect_delete_paths(&root, &comic, &LibraryCatalog::default()).unwrap();
+        assert_eq!(collected, vec![remaining_cbz.canonicalize().unwrap()]);
+
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn deletion_cleans_coexisting_legacy_subdir_alongside_flat_cbz() {
+        use crate::config::Config;
+        use parking_lot::RwLock;
+
+        let scratch =
+            std::env::temp_dir().join(format!("jm-delete-coexist-{}", uuid::Uuid::new_v4()));
+        let root = scratch.join("library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 历史子目录第 1 话
+        let legacy_dir = root.join("旧版漫画");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("元数据.json"), br#"{"id":601}"#).unwrap();
+        let legacy_ch1 = legacy_dir.join("第1话.cbz");
+        write_owned_cbz(&legacy_ch1, 601);
+
+        // 无关漫画目录不能被误删
+        let other_dir = root.join("其他漫画");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(other_dir.join("元数据.json"), br#"{"id":999}"#).unwrap();
+
+        // 平铺 CBZ 第 2 话
+        let flat_ch2 = root.join(crate::comic_scanner::storage_cbz_filename(
+            "新版漫画",
+            601,
+            6012,
+        ));
+        write_owned_cbz(&flat_ch2, 601);
+
+        let comic = Comic {
+            id: 601,
+            name: "新版漫画".into(),
+            chapter_infos: vec![
+                crate::types::ChapterInfo {
+                    chapter_id: 6011,
+                    chapter_title: "第1话".into(),
+                    order: 1,
+                    is_downloaded: Some(true),
+                    chapter_download_dir: Some(legacy_ch1.clone()),
+                },
+                crate::types::ChapterInfo {
+                    chapter_id: 6012,
+                    chapter_title: "第2话".into(),
+                    order: 2,
+                    is_downloaded: Some(true),
+                    chapter_download_dir: Some(flat_ch2.clone()),
+                },
+            ],
+            comic_download_dir: Some(flat_ch2.clone()),
+            ..Comic::default()
+        };
+
+        let collected: HashSet<PathBuf> =
+            collect_delete_paths(&root, &comic, &LibraryCatalog::default())
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(
+            collected,
+            HashSet::from([
+                legacy_dir.canonicalize().unwrap(),
+                flat_ch2.canonicalize().unwrap(),
+            ])
+        );
+
+        let mut initial = Config::default(&scratch);
+        initial.download_dir = root.clone();
+        let config = RwLock::new(initial);
+        let tasks = RwLock::default();
+        let finalize = ArchiveFinalizeState::default();
+        let cache = DownloadedLibraryCache::new();
+        let records = scratch.join(".library.json");
+        let intent_store = ArchiveIntentStore::load(scratch.join("archive-intents.json")).unwrap();
+        let removal = finalize
+            .try_lock_comic_for_removal(&tasks, &config, &root, 601)
+            .unwrap();
+        commit_comic_removal(&removal, &records, Some(&comic), &cache, &intent_store).unwrap();
+
+        assert!(!flat_ch2.exists());
+        assert!(!legacy_dir.exists(), "历史子目录应一并清理");
+        assert!(other_dir.exists(), "无关目录不能被误删");
+
+        drop(removal);
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 }
