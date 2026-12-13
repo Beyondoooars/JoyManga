@@ -5,9 +5,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 internal class AndroidNetworkTracker(
     private val activity: Activity,
@@ -18,8 +21,14 @@ internal class AndroidNetworkTracker(
     /// 当前可用的物理网络（Wi-Fi/蜂窝）：VPN 开启时默认网络是隧道，
     /// 只有跟踪这一层才能发现底层换网。
     private val physicalNetworks = ConcurrentHashMap<Network, PhysicalNetworkInfo>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val registerEpoch = AtomicLong(0)
+    private val meteredSeq = AtomicLong(0)
+    private val vpnSeq = AtomicLong(0)
+    @Volatile private var registered = false
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastAppliedEpoch = -1L
     private var lastPushedMetered: Boolean? = null
     private var lastPushedVpnActive: Boolean? = null
     private var lastPushedNetworkKey: String? = null
@@ -33,28 +42,11 @@ internal class AndroidNetworkTracker(
      */
     fun register() {
         unregister()
+        registerEpoch.incrementAndGet()
+        registered = true
         try {
-            val manager = activity.getSystemService(ConnectivityManager::class.java)
-            val defaultCallback = object : ConnectivityManager.NetworkCallback() {
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    val metered = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                        effectiveMetered(manager, network)
-                    } else {
-                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    }
-                    pushMetered(metered)
-                    pushVpn(
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-                        networkPathKey(network),
-                    )
-                }
-
-                override fun onLost(network: Network) {
-                    pushCurrentNetworkState()
-                }
-            }
-            defaultNetworkCallback = defaultCallback
-            manager.registerDefaultNetworkCallback(defaultCallback)
+            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return
+            seedPhysicalNetworks(manager)
 
             // 默认网络回调在 VPN 下只报告隧道；额外跟踪物理网络，
             // 把隧道底层的 Wi-Fi↔蜂窝切换也纳入网络路径标识。
@@ -86,31 +78,82 @@ internal class AndroidNetworkTracker(
                     pushCurrentNetworkState()
                 }
             }
-            physicalNetworkCallback = physicalCallback
             manager.registerNetworkCallback(physicalRequest, physicalCallback)
+            physicalNetworkCallback = physicalCallback
 
-            seedPhysicalNetworks(manager)
+            val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    val mSeq = meteredSeq.incrementAndGet()
+                    val vSeq = vpnSeq.incrementAndGet()
+                    val metered = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        effectiveMetered(manager, network)
+                    } else {
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    }
+                    pushMetered(metered, mSeq)
+                    pushVpn(
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                        networkPathKey(network),
+                        vSeq,
+                    )
+                }
+
+                override fun onLost(network: Network) {
+                    pushCurrentNetworkState()
+                }
+            }
+            manager.registerDefaultNetworkCallback(defaultCallback)
+            defaultNetworkCallback = defaultCallback
+
             pushCurrentNetworkState()
         } catch (error: Exception) {
+            unregister()
             android.util.Log.w("JoyManga", "读取网络计费状态失败", error)
         }
     }
 
     fun unregister() {
-        try {
-            val manager = activity.getSystemService(ConnectivityManager::class.java)
-            defaultNetworkCallback?.let { manager.unregisterNetworkCallback(it) }
-            physicalNetworkCallback?.let { manager.unregisterNetworkCallback(it) }
-        } catch (_: Exception) {}
+        registered = false
+        registerEpoch.incrementAndGet()
+        meteredSeq.incrementAndGet()
+        vpnSeq.incrementAndGet()
+        val manager = try {
+            activity.getSystemService(ConnectivityManager::class.java)
+        } catch (_: Exception) {
+            null
+        }
+        defaultNetworkCallback?.let { callback ->
+            try {
+                manager?.unregisterNetworkCallback(callback)
+            } catch (_: Exception) {}
+        }
+        physicalNetworkCallback?.let { callback ->
+            try {
+                manager?.unregisterNetworkCallback(callback)
+            } catch (_: Exception) {}
+        }
         defaultNetworkCallback = null
         physicalNetworkCallback = null
+        physicalNetworks.clear()
     }
 
     /** 启动/换网/物理网络变化时统一推送一次当前状态。 */
     fun pushCurrentNetworkState() {
-        val manager = activity.getSystemService(ConnectivityManager::class.java)
-        pushMetered(effectiveMetered(manager))
-        pushCurrentVpn(manager)
+        if (!registered) return
+        val epoch = registerEpoch.get()
+        val mSeq = meteredSeq.incrementAndGet()
+        val vSeq = vpnSeq.incrementAndGet()
+        mainHandler.post {
+            if (!registered || epoch != registerEpoch.get()) return@post
+            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return@post
+            if (mSeq == meteredSeq.get()) {
+                applyMetered(epoch, effectiveMetered(manager))
+            }
+            if (vSeq == vpnSeq.get()) {
+                val network = manager.activeNetwork
+                applyVpn(epoch, isVpnActive(manager, network), networkPathKey(network))
+            }
+        }
     }
 
     fun isMetered(): Boolean =
@@ -183,8 +226,9 @@ internal class AndroidNetworkTracker(
      * 从未存在过的 (active, networkKey) 组合。
      */
     private fun pushCurrentVpn(manager: ConnectivityManager) {
+        val vSeq = vpnSeq.incrementAndGet()
         val network = manager.activeNetwork
-        pushVpn(isVpnActive(manager, network), networkPathKey(network))
+        pushVpn(isVpnActive(manager, network), networkPathKey(network), vSeq)
     }
 
     /**
@@ -256,18 +300,36 @@ internal class AndroidNetworkTracker(
         else -> 2
     }
 
-    private fun pushMetered(metered: Boolean) {
-        activity.runOnUiThread {
-            if (lastPushedMetered == metered) return@runOnUiThread
-            lastPushedMetered = metered
-            try {
-                webViewProvider()?.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('jm-network-metered', {detail:$metered}))",
-                    null,
-                )
-            } catch (error: Exception) {
-                android.util.Log.w("JoyManga", "推送计费状态失败", error)
-            }
+    private fun resetLastPushedIfNeeded(epoch: Long) {
+        if (lastAppliedEpoch != epoch) {
+            lastAppliedEpoch = epoch
+            lastPushedMetered = null
+            lastPushedVpnActive = null
+            lastPushedNetworkKey = null
+        }
+    }
+
+    private fun pushMetered(metered: Boolean, seq: Long) {
+        if (!registered) return
+        val epoch = registerEpoch.get()
+        mainHandler.post {
+            if (!registered || epoch != registerEpoch.get() || seq != meteredSeq.get()) return@post
+            applyMetered(epoch, metered)
+        }
+    }
+
+    private fun applyMetered(epoch: Long, metered: Boolean) {
+        val webView = webViewProvider() ?: return
+        resetLastPushedIfNeeded(epoch)
+        if (lastPushedMetered == metered) return
+        lastPushedMetered = metered
+        try {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('jm-network-metered', {detail:$metered}))",
+                null,
+            )
+        } catch (error: Exception) {
+            android.util.Log.w("JoyManga", "推送计费状态失败", error)
         }
     }
 
@@ -278,21 +340,32 @@ internal class AndroidNetworkTracker(
      * 不按 `visible` 过滤：下载在后台 Service 侧继续，换网/VPN 变化必须送到 Rust，
      * 否则后台下载会一直沿用旧路径。WebView 已销毁时推送失败只记日志。
      */
-    private fun pushVpn(active: Boolean, networkKey: String?) {
-        activity.runOnUiThread {
-            if (lastPushedVpnActive == active && lastPushedNetworkKey == networkKey) return@runOnUiThread
-            lastPushedVpnActive = active
-            lastPushedNetworkKey = networkKey
-            // 用 JSONObject 生成整个 detail，避免把 Network.toString() 直接拼进脚本。
-            val detail = JSONObject().put("active", active).put("networkKey", networkKey ?: JSONObject.NULL)
-            try {
-                webViewProvider()?.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('jm-network-vpn', {detail:$detail}))",
-                    null,
-                )
-            } catch (error: Exception) {
-                android.util.Log.w("JoyManga", "推送 VPN 状态失败", error)
-            }
+    private fun pushVpn(active: Boolean, networkKey: String?, seq: Long) {
+        if (!registered) return
+        val epoch = registerEpoch.get()
+        mainHandler.post {
+            if (!registered || epoch != registerEpoch.get() || seq != vpnSeq.get()) return@post
+            applyVpn(epoch, active, networkKey)
+        }
+    }
+
+    private fun applyVpn(epoch: Long, active: Boolean, networkKey: String?) {
+        val webView = webViewProvider() ?: return
+        resetLastPushedIfNeeded(epoch)
+        if (lastPushedVpnActive == active && lastPushedNetworkKey == networkKey) return
+        lastPushedVpnActive = active
+        lastPushedNetworkKey = networkKey
+        // 用 JSONObject 生成整个 detail，避免把 Network.toString() 直接拼进脚本。
+        val detail = escapeJsonForJs(
+            JSONObject().put("active", active).put("networkKey", networkKey ?: JSONObject.NULL).toString(),
+        )
+        try {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('jm-network-vpn', {detail:$detail}))",
+                null,
+            )
+        } catch (error: Exception) {
+            android.util.Log.w("JoyManga", "推送 VPN 状态失败", error)
         }
     }
 }

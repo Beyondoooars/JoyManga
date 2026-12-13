@@ -103,11 +103,18 @@ internal object AndroidDownloadNotifications {
 
     fun onServicePromoted(service: DownloadService) {
         state.serviceStartPending = false
+        state.foregroundServiceSuppressed = false
         foregroundService = service
     }
 
     fun onServiceStopped(service: DownloadService) {
         if (foregroundService === service) foregroundService = null
+    }
+
+    fun onForegroundServiceUnavailable(context: Context) {
+        state.serviceStartPending = false
+        state.foregroundServiceSuppressed = true
+        showFallback(context)
     }
 
     fun showFallback(context: Context) {
@@ -148,10 +155,13 @@ internal object AndroidDownloadNotifications {
                 context.startService(intent)
             }
             state.serviceStartPending = component != null
-            if (!state.serviceStartPending) showFallback(context)
+            if (!state.serviceStartPending) {
+                state.foregroundServiceSuppressed = true
+                showFallback(context)
+            }
         } catch (error: RuntimeException) {
             Log.w("JoyManga", "下载前台服务启动失败", error)
-            showFallback(context)
+            onForegroundServiceUnavailable(context)
         }
     }
 

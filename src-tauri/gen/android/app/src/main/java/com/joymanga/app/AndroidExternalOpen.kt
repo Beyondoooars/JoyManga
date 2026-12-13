@@ -122,21 +122,26 @@ internal object AndroidExternalOpen {
     }
 
     fun acknowledgeDiscard(context: Context, webView: WebView, id: String): Boolean {
+        var stagingReleased = false
         val consumed = queue.acknowledgeDiscard(webView, id) { request ->
-            try {
-                val deadline = savedRequests[request.id]
-                if (deadline != null) {
-                    completions(context).record(request.id, deadline, System.currentTimeMillis())
-                }
-                savedRequests.remove(request.id)
-                true
-            } catch (error: Exception) {
-                Log.w("JoyManga", "保存外部打开完成记录失败", error)
-                showError(context, "无法保存打开记录，暂存文件仍保留")
-                false
+            val deadline = savedRequests[request.id]
+            if (deadline != null) {
+                val stagingDir = File(AndroidStagingFiles(context).openRoot(), request.id)
+                stagingReleased = recordDiscardCompletionWithRetry(
+                    record = { completions(context).record(request.id, deadline, System.currentTimeMillis()) },
+                    releaseStagingSync = { deleteStaging(request.id, stagingDir) },
+                    onRetryFailure = { error ->
+                        Log.w("JoyManga", "保存外部打开完成记录失败", error)
+                        showError(context, "无法保存打开记录，已清理暂存文件并继续后续请求")
+                    },
+                )
             }
+            savedRequests.remove(request.id)
+            true
         } ?: return false
-        releaseStaging(consumed.request.id, consumed.payload.getOrThrow().parentFile)
+        if (!stagingReleased) {
+            releaseStaging(consumed.request.id, consumed.payload.getOrNull()?.parentFile)
+        }
         pump(context)
         return true
     }
@@ -181,9 +186,9 @@ internal object AndroidExternalOpen {
             reject(context, attempt, error.message ?: "未知错误")
             return
         }
-        val id = JSONObject.quote(attempt.id)
-        val path = JSONObject.quote(file.absolutePath)
-        val page = attempt.pageId?.let(JSONObject::quote) ?: "null"
+        val id = escapeJsonForJs(JSONObject.quote(attempt.id))
+        val path = escapeJsonForJs(JSONObject.quote(file.absolutePath))
+        val page = attempt.pageId?.let { escapeJsonForJs(JSONObject.quote(it)) } ?: "null"
         try {
             attempt.receiver.evaluateJavascript(
                 "!window.dispatchEvent(new CustomEvent('jm-open-file',{cancelable:true,detail:{id:$id,path:$path,pageId:$page}}))",
@@ -260,4 +265,23 @@ private fun isStagingId(id: String): Boolean = try {
     UUID.fromString(id).toString() == id
 } catch (_: IllegalArgumentException) {
     false
+}
+
+internal fun recordDiscardCompletionWithRetry(
+    record: () -> Unit,
+    releaseStagingSync: () -> Unit,
+    onRetryFailure: (Exception) -> Unit,
+): Boolean {
+    try {
+        record()
+        return false
+    } catch (_: Exception) {
+        releaseStagingSync()
+        try {
+            record()
+        } catch (retryError: Exception) {
+            onRetryFailure(retryError)
+        }
+        return true
+    }
 }

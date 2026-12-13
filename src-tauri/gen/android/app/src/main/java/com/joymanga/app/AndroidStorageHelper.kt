@@ -284,8 +284,12 @@ internal class AndroidStorageHelper(
             return
         }
         val uris = buildList {
-            data.clipData?.let { clip -> for (index in 0 until clip.itemCount) add(clip.getItemAt(index).uri) }
-            if (isEmpty()) data.data?.let { add(it) }
+            data.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) {
+                    clip.getItemAt(index).uri?.let(::add)
+                }
+            }
+            if (isEmpty()) data.data?.let(::add)
         }
         if (uris.isEmpty()) {
             result(picker, cancelled = true)
@@ -344,7 +348,9 @@ internal class AndroidStorageHelper(
     private fun copyProgress(picker: Picker) {
         activity.runOnUiThread {
             if (!isCurrentPickerPage(picker) || importOwners[picker.id] !== picker || picker.delivered) return@runOnUiThread
-            val detail = JSONObject().put("requestId", picker.id).put("phase", "copying")
+            val detail = escapeJsonForJs(
+                JSONObject().put("requestId", picker.id).put("phase", "copying").toString(),
+            )
             try {
                 picker.receiver.evaluateJavascript(
                     "window.dispatchEvent(new CustomEvent('jm-mobile-result', {detail:$detail}))", null,
@@ -389,10 +395,13 @@ internal class AndroidStorageHelper(
         exported: Int? = null,
     ) {
         val id = picker.id
-        val payload = JSONObject().put("requestId", id).put("cancelled", cancelled)
-        if (paths != null) payload.put("paths", JSONArray(paths))
-        if (error != null) payload.put("error", error)
-        if (exported != null) payload.put("exported", exported)
+        val payload = escapeJsonForJs(
+            JSONObject().put("requestId", id).put("cancelled", cancelled).apply {
+                if (paths != null) put("paths", JSONArray(paths))
+                if (error != null) put("error", error)
+                if (exported != null) put("exported", exported)
+            }.toString(),
+        )
         activity.runOnUiThread {
             if (!isCurrentPickerPage(picker)) {
                 if (importOwners[id] === picker) {
@@ -482,23 +491,34 @@ internal class AndroidStorageHelper(
         )
         files.transfer.checkActive()
         activity.contentResolver.query(children, projection, null, null, null, files.transfer.signal)?.use { cursor ->
+            val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            if (idIndex < 0) return@use
+            val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             while (cursor.moveToNext()) {
                 files.transfer.advanced()
                 require(++counter[0] <= 10000) { "目录中文件过多" }
-                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
-                val name = safeFileName(cursor.getString(1) ?: "file")
-                val type = cursor.getString(2)
-                val size = if (!cursor.isNull(3)) cursor.getLong(3) else null
+                val documentId = if (!cursor.isNull(idIndex)) cursor.getString(idIndex)?.takeIf { it.isNotBlank() } else null
+                if (documentId == null) continue
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, documentId)
+                val rawName = if (nameIndex >= 0 && !cursor.isNull(nameIndex)) cursor.getString(nameIndex) else null
+                val type = if (mimeIndex >= 0 && !cursor.isNull(mimeIndex)) cursor.getString(mimeIndex) else null
+                val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex).takeIf { it >= 0L } else null
                 if (type == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    val directory = uniqueFile(target, name).apply { mkdirs() }
+                    if (rawName?.trimStart()?.startsWith(".") == true) continue
+                    val directory = uniqueFile(target, safeFileName(rawName ?: "file")).apply { mkdirs() }
                     copyTree(files, tree, uri, directory, depth + 1, counter)
-                } else if (name.endsWith(".cbz", true) || listOf(".jpg", ".jpeg", ".png", ".webp", ".gif").any { name.endsWith(it, true) }) {
-                    files.copyUri(
-                        uri,
-                        uniqueFile(target, name),
-                        if (name.endsWith(".cbz", true)) 2 * 1024 * 1024 * 1024L else 32 * 1024 * 1024L,
-                        knownSize = size,
-                    )
+                } else {
+                    val name = safeFileName(rawName ?: "file")
+                    if (name.endsWith(".cbz", true) || listOf(".jpg", ".jpeg", ".png", ".webp", ".gif").any { name.endsWith(it, true) }) {
+                        files.copyUri(
+                            uri,
+                            uniqueFile(target, name),
+                            if (name.endsWith(".cbz", true)) 2 * 1024 * 1024 * 1024L else 32 * 1024 * 1024L,
+                            knownSize = size,
+                        )
+                    }
                 }
             }
         } ?: throw IOException("文件提供器无法读取目录")
@@ -637,3 +657,7 @@ internal class SafPickerRequests<T : Any> {
         const val LAST_CODE = 8191
     }
 }
+
+/** Escapes U+2028/U+2029 so JSON literals embedded in evaluateJavascript stay valid on older WebViews. */
+internal fun escapeJsonForJs(json: String): String =
+    json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
