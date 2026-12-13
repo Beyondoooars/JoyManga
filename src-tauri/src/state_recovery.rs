@@ -22,12 +22,6 @@ pub fn background_failure(
 }
 
 /// 备用文件仅用于隔离上一次未能隔离的损坏原件；下次启动先回读完好的原件。
-pub fn active_path(path: &Path, stem: &str) -> PathBuf {
-    active_path_with(path, stem, |bytes| {
-        serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
-    })
-}
-
 pub fn active_path_with(path: &Path, stem: &str, valid: impl Fn(&[u8]) -> bool) -> PathBuf {
     let fallback = path.with_file_name(format!(".{stem}.runtime.json"));
     if !fallback.is_file() {
@@ -45,12 +39,6 @@ pub fn active_path_with(path: &Path, stem: &str, valid: impl Fn(&[u8]) -> bool) 
         tracing::error!(path = %path.display(), fallback = %fallback.display(), "原状态与备用状态均无法读取，保留原路径以便隔离");
         path.to_path_buf()
     }
-}
-
-/// 原文件已经不可用时，固定备用文件才是当前状态；备份、事务恢复和诊断共用该路径。
-pub fn existing_path(path: &Path, stem: &str) -> PathBuf {
-    // 与启动加载使用同一条合并规则，备份/回滚不能又读回旧备用副本。
-    active_path(path, stem)
 }
 
 /// 原子写恢复是启动提示，不是启动失败。多个备份不做猜测，原文件仍保留。

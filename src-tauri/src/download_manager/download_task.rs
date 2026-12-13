@@ -1,6 +1,6 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -74,6 +74,7 @@ pub(crate) struct DownloadTask {
     pub(crate) total_img_count: Arc<AtomicU32>,
     pub(crate) error_message: Arc<RwLock<Option<String>>>,
     pub(crate) stage: Arc<RwLock<TaskStage>>,
+    pub(crate) archiving_started: Arc<AtomicBool>,
     pub(crate) failure: Arc<RwLock<Option<TaskFailure>>>,
     pub(crate) attempts: Arc<AtomicU32>,
     pub(crate) image_failures: Arc<Mutex<Vec<FailureCount>>>,
@@ -119,6 +120,7 @@ impl DownloadTask {
             total_img_count: Arc::new(AtomicU32::new(0)),
             error_message: Arc::new(RwLock::new(None)),
             stage: Arc::new(RwLock::new(TaskStage::Queued)),
+            archiving_started: Arc::new(AtomicBool::new(false)),
             failure: Arc::new(RwLock::new(None)),
             // 第一次执行也算一次尝试；图片重试会在此基础上累加。
             attempts: Arc::new(AtomicU32::new(1)),
@@ -143,30 +145,15 @@ impl DownloadTask {
         self.emit_download_task_create_event();
 
         let download_comic_task = self.download_chapter();
-        tokio::pin!(download_comic_task);
-
-        let mut state_receiver = self.state_sender.subscribe();
-        state_receiver.mark_changed();
-        let mut permit = None;
-        loop {
-            let state_is_downloading = *state_receiver.borrow() == DownloadTaskState::Downloading;
-            let state_is_pending = *state_receiver.borrow() == DownloadTaskState::Pending;
-            tokio::select! {
-                () = &mut download_comic_task, if state_is_downloading && permit.is_some() => break,
-                control_flow = self.acquire_chapter_permit(&mut permit), if state_is_pending => {
-                    match control_flow {
-                        ControlFlow::Continue(()) => continue,
-                        ControlFlow::Break(()) => break,
-                    }
-                },
-                _ = state_receiver.changed() => {
-                    match self.handle_state_change(&mut permit, &mut state_receiver) {
-                        ControlFlow::Continue(()) => continue,
-                        ControlFlow::Break(()) => break,
-                    }
-                }
-            }
-        }
+        let state_receiver = self.state_sender.subscribe();
+        run_task_state_machine(
+            download_comic_task,
+            state_receiver,
+            &self.archiving_started,
+            |has_permit| self.acquire_chapter_permit(has_permit),
+            |permit, receiver| self.handle_state_change(permit, receiver),
+        )
+        .await;
 
         self.download_manager.finish_task(&self);
     }
@@ -309,6 +296,7 @@ impl DownloadTask {
         };
 
         // 图片全部下载并反混淆校验完成，打包为CBZ并清理临时散图目录
+        self.archiving_started.store(true, Ordering::Release);
         self.set_stage(TaskStage::Archiving);
         let archive_started = Instant::now();
         let pack_result = {
@@ -455,7 +443,10 @@ impl DownloadTask {
         Some(urls_with_block_num)
     }
 
-    async fn acquire_chapter_permit(&self, permit: &mut Option<DownloadPermit>) -> ControlFlow<()> {
+    async fn acquire_chapter_permit(
+        &self,
+        has_permit: bool,
+    ) -> ControlFlow<(), Option<DownloadPermit>> {
         let comic_title = &self.comic.name;
         let chapter_title = &self.chapter_info.chapter_title;
 
@@ -468,14 +459,16 @@ impl DownloadTask {
             })
             .await;
         }
-        if permit.is_none() {
-            *permit = Some(self.download_manager.chapter_sem.acquire().await);
-        }
+        let acquired = if has_permit {
+            None
+        } else {
+            Some(self.download_manager.chapter_sem.acquire().await)
+        };
         self.change_state(
             DownloadTaskState::Downloading,
             &[DownloadTaskState::Pending],
         );
-        ControlFlow::Continue(())
+        ControlFlow::Continue(acquired)
     }
 
     fn handle_state_change(
@@ -506,7 +499,11 @@ impl DownloadTask {
         }
     }
 
-    pub(crate) fn change_state(&self, state: DownloadTaskState, allowed: &[DownloadTaskState]) {
+    pub(crate) fn change_state(
+        &self,
+        state: DownloadTaskState,
+        allowed: &[DownloadTaskState],
+    ) -> bool {
         let _guard = self.event_lock.lock();
         let current = *self.state_sender.borrow();
         if allowed.contains(&current) {
@@ -516,6 +513,9 @@ impl DownloadTask {
             }
             self.state_sender.send_replace(state);
             self.publish_update();
+            true
+        } else {
+            false
         }
     }
 
@@ -713,6 +713,68 @@ impl DownloadTask {
     }
 }
 
+pub(super) fn should_poll_download_task(
+    state: DownloadTaskState,
+    has_permit: bool,
+    archiving_started: bool,
+) -> bool {
+    match state {
+        DownloadTaskState::Downloading => has_permit || archiving_started,
+        DownloadTaskState::Paused | DownloadTaskState::Pending => archiving_started,
+        DownloadTaskState::Cancelled | DownloadTaskState::Failed | DownloadTaskState::Completed => {
+            false
+        }
+    }
+}
+
+async fn run_task_state_machine<DFut, AFut>(
+    download_future: DFut,
+    mut state_receiver: watch::Receiver<DownloadTaskState>,
+    archiving_started: &AtomicBool,
+    mut acquire_permit: impl FnMut(bool) -> AFut,
+    mut on_state_change: impl FnMut(
+        &mut Option<DownloadPermit>,
+        &mut watch::Receiver<DownloadTaskState>,
+    ) -> ControlFlow<()>,
+) where
+    DFut: std::future::Future<Output = ()>,
+    AFut: std::future::Future<Output = ControlFlow<(), Option<DownloadPermit>>>,
+{
+    tokio::pin!(download_future);
+    state_receiver.mark_changed();
+    let mut permit = None;
+    loop {
+        let state = *state_receiver.borrow();
+        let archiving = archiving_started.load(Ordering::Acquire);
+        let poll_download = should_poll_download_task(state, permit.is_some(), archiving);
+        let poll_acquire = state == DownloadTaskState::Pending && !archiving;
+        let has_permit = permit.is_some();
+        tokio::select! {
+            () = &mut download_future, if poll_download => break,
+            control_flow = acquire_permit(has_permit), if poll_acquire => {
+                match control_flow {
+                    ControlFlow::Continue(acquired) => {
+                        if let Some(new_permit) = acquired {
+                            permit = Some(new_permit);
+                        }
+                        continue;
+                    }
+                    ControlFlow::Break(()) => break,
+                }
+            },
+            changed = state_receiver.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                match on_state_change(&mut permit, &mut state_receiver) {
+                    ControlFlow::Continue(()) => continue,
+                    ControlFlow::Break(()) => break,
+                }
+            }
+        }
+    }
+}
+
 impl Comic {
     /// 根据下载设置更新 `comic_download_dir` 与 `chapter_infos.chapter_download_dir`。
     ///
@@ -863,5 +925,175 @@ mod file_write_tests {
         assert!(writes
             .run::<()>(|| panic!("取消后的阻塞任务仍在写文件"))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod state_machine_tests {
+    use super::*;
+    use crate::download_scheduler::DownloadLimiter;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn pause_during_archiving_releases_permit_and_converges_to_completed() {
+        let limiter = DownloadLimiter::new(1);
+        let (state_sender, state_receiver) = watch::channel(DownloadTaskState::Pending);
+        let archiving_started = Arc::new(AtomicBool::new(false));
+        let (entered_archiving_tx, entered_archiving_rx) = oneshot::channel();
+        let (finish_pack_tx, finish_pack_rx) = oneshot::channel::<()>();
+
+        let task_archiving = Arc::clone(&archiving_started);
+        let task_sender = state_sender.clone();
+        let download_future = async move {
+            task_archiving.store(true, Ordering::Release);
+            let _ = entered_archiving_tx.send(());
+            let _ = finish_pack_rx.await;
+            if !matches!(
+                *task_sender.borrow(),
+                DownloadTaskState::Cancelled
+                    | DownloadTaskState::Failed
+                    | DownloadTaskState::Completed
+            ) {
+                task_sender.send_replace(DownloadTaskState::Completed);
+            }
+        };
+
+        let machine = tokio::spawn({
+            let limiter = limiter.clone();
+            let archiving = Arc::clone(&archiving_started);
+            let sender = state_sender.clone();
+            async move {
+                run_task_state_machine(
+                    download_future,
+                    state_receiver,
+                    &archiving,
+                    |has_permit| {
+                        let limiter = limiter.clone();
+                        let sender = sender.clone();
+                        async move {
+                            let acquired = if has_permit {
+                                None
+                            } else {
+                                Some(limiter.acquire().await)
+                            };
+                            if *sender.borrow() == DownloadTaskState::Pending {
+                                sender.send_replace(DownloadTaskState::Downloading);
+                            }
+                            ControlFlow::Continue(acquired)
+                        }
+                    },
+                    |permit, receiver| match *receiver.borrow() {
+                        DownloadTaskState::Paused => {
+                            drop(permit.take());
+                            ControlFlow::Continue(())
+                        }
+                        DownloadTaskState::Cancelled
+                        | DownloadTaskState::Failed
+                        | DownloadTaskState::Completed => ControlFlow::Break(()),
+                        _ => ControlFlow::Continue(()),
+                    },
+                )
+                .await;
+            }
+        });
+
+        entered_archiving_rx.await.unwrap();
+        assert_eq!(*state_sender.borrow(), DownloadTaskState::Downloading);
+
+        // 打包期间暂停，释放章节许可。
+        state_sender.send_replace(DownloadTaskState::Paused);
+        let reacquired = tokio::time::timeout(std::time::Duration::from_secs(1), limiter.acquire())
+            .await
+            .expect("暂停打包期间应释放章节许可");
+        drop(reacquired);
+
+        // 后台打包完成后，状态机必须继续 poll 并收敛至 Completed。
+        finish_pack_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), machine)
+            .await
+            .expect("打包完成后任务不应卡死在 Paused")
+            .unwrap();
+        assert_eq!(*state_sender.borrow(), DownloadTaskState::Completed);
+    }
+
+    #[tokio::test]
+    async fn cancel_during_archiving_exits_as_cancelled_and_pause_before_archiving_waits() {
+        assert!(!should_poll_download_task(
+            DownloadTaskState::Paused,
+            false,
+            false
+        ));
+        assert!(should_poll_download_task(
+            DownloadTaskState::Paused,
+            false,
+            true
+        ));
+        assert!(!should_poll_download_task(
+            DownloadTaskState::Cancelled,
+            false,
+            true
+        ));
+
+        let limiter = DownloadLimiter::new(1);
+        let (state_sender, state_receiver) = watch::channel(DownloadTaskState::Pending);
+        let archiving_started = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (_hold_tx, hold_rx) = oneshot::channel::<()>();
+
+        let task_archiving = Arc::clone(&archiving_started);
+        let task_sender = state_sender.clone();
+        let download_future = async move {
+            task_archiving.store(true, Ordering::Release);
+            let _ = entered_tx.send(());
+            let _ = hold_rx.await;
+            task_sender.send_replace(DownloadTaskState::Completed);
+        };
+
+        let machine = tokio::spawn({
+            let limiter = limiter.clone();
+            let archiving = Arc::clone(&archiving_started);
+            let sender = state_sender.clone();
+            async move {
+                run_task_state_machine(
+                    download_future,
+                    state_receiver,
+                    &archiving,
+                    |has_permit| {
+                        let limiter = limiter.clone();
+                        let sender = sender.clone();
+                        async move {
+                            let acquired = if has_permit {
+                                None
+                            } else {
+                                Some(limiter.acquire().await)
+                            };
+                            if *sender.borrow() == DownloadTaskState::Pending {
+                                sender.send_replace(DownloadTaskState::Downloading);
+                            }
+                            ControlFlow::Continue(acquired)
+                        }
+                    },
+                    |permit, receiver| match *receiver.borrow() {
+                        DownloadTaskState::Paused => {
+                            drop(permit.take());
+                            ControlFlow::Continue(())
+                        }
+                        DownloadTaskState::Cancelled
+                        | DownloadTaskState::Failed
+                        | DownloadTaskState::Completed => ControlFlow::Break(()),
+                        _ => ControlFlow::Continue(()),
+                    },
+                )
+                .await;
+            }
+        });
+
+        entered_rx.await.unwrap();
+        state_sender.send_replace(DownloadTaskState::Cancelled);
+        tokio::time::timeout(std::time::Duration::from_secs(1), machine)
+            .await
+            .expect("取消应立即退出状态机")
+            .unwrap();
+        assert_eq!(*state_sender.borrow(), DownloadTaskState::Cancelled);
     }
 }

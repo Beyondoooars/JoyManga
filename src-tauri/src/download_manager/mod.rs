@@ -558,18 +558,51 @@ impl DownloadManager {
         let comic_id = task.comic.id;
         let root = self.app.get_config().read().download_dir.clone();
         let same_root = task.settings.ensure_current_root(&root).is_ok();
+        let intents = self
+            .app
+            .state::<crate::archive_intents::ArchiveIntentStore>();
         if same_root
-            && (completed
-                || self
-                    .app
-                    .state::<crate::archive_intents::ArchiveIntentStore>()
-                    .has_independent_work(comic_id, &root))
+            && (completed || has_pending_archive_work(&self.queue, &intents, comic_id, &root))
+            && !has_blocking_task_for_comic(&tasks, comic_id)
         {
             if let Some(run) = self
                 .app
                 .state::<crate::archive_finalize::ArchiveFinalizeState>()
                 .begin_with_downloads_locked(&tasks, comic_id, &root)
             {
+                crate::archive_finalize::spawn_registered_finalize(self.app.clone(), run);
+            }
+        }
+    }
+
+    fn maybe_spawn_archive_finalize(&self, comic_ids: impl IntoIterator<Item = i64>) {
+        let comic_ids: std::collections::HashSet<i64> = comic_ids.into_iter().collect();
+        if comic_ids.is_empty() {
+            return;
+        }
+        let Some(intents) = self
+            .app
+            .try_state::<crate::archive_intents::ArchiveIntentStore>()
+        else {
+            return;
+        };
+        let Some(finalize) = self
+            .app
+            .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
+        else {
+            return;
+        };
+        let tasks = self.download_tasks.read();
+        let root = self.app.get_config().read().download_dir.clone();
+        for comic_id in comic_ids {
+            if let Some(run) = try_begin_finalize_for_comic(
+                &tasks,
+                &self.queue,
+                &intents,
+                &finalize,
+                comic_id,
+                &root,
+            ) {
                 crate::archive_finalize::spawn_registered_finalize(self.app.clone(), run);
             }
         }
@@ -582,25 +615,33 @@ impl DownloadManager {
             .get(&chapter_id)
             .cloned()
             .ok_or_else(|| anyhow!("未找到章节ID为`{chapter_id}`的下载任务"))?;
-        task.change_state(
+        let paused = task.change_state(
             DownloadTaskState::Paused,
             &[DownloadTaskState::Pending, DownloadTaskState::Downloading],
         );
+        if paused {
+            self.maybe_spawn_archive_finalize([task.comic.id]);
+        }
         Ok(())
     }
 
     /// 当开启「仅 Wi-Fi 下载」且处于计费网络时，自动暂停所有排队中/下载中的任务。
     pub fn pause_active_tasks_for_metered_network(&self) -> usize {
         let tasks: Vec<_> = self.download_tasks.read().values().cloned().collect();
-        let snapshots: Vec<_> = tasks
-            .iter()
-            .filter_map(DownloadTask::pause_for_metered_network)
-            .collect();
+        let mut snapshots = Vec::new();
+        let mut paused_comics = std::collections::HashSet::new();
+        for task in &tasks {
+            if let Some(snapshot) = task.pause_for_metered_network() {
+                paused_comics.insert(snapshot.comic.id);
+                snapshots.push(snapshot);
+            }
+        }
         let count = snapshots.len();
         let updated = self.queue.update_many(snapshots);
         for snapshot in updated {
             DownloadTask::emit_update_event(&self.app, snapshot);
         }
+        self.maybe_spawn_archive_finalize(paused_comics);
         count
     }
 
@@ -722,6 +763,48 @@ impl DownloadManager {
             let _ = DownloadSpeedEvent { speed }.emit(&self.app);
         }
     }
+}
+
+fn is_task_state_blocking_finalize(state: DownloadTaskState, archiving_started: bool) -> bool {
+    matches!(
+        state,
+        DownloadTaskState::Pending | DownloadTaskState::Downloading
+    ) || (state == DownloadTaskState::Paused && archiving_started)
+}
+
+fn has_blocking_task_for_comic(tasks: &HashMap<i64, DownloadTask>, comic_id: i64) -> bool {
+    tasks.values().any(|task| {
+        task.comic.id == comic_id
+            && is_task_state_blocking_finalize(
+                *task.state_sender.borrow(),
+                task.archiving_started.load(Ordering::Acquire),
+            )
+    })
+}
+
+fn has_pending_archive_work(
+    queue: &DownloadQueue,
+    intents: &crate::archive_intents::ArchiveIntentStore,
+    comic_id: i64,
+    root: &Path,
+) -> bool {
+    queue.has_pending_auto_archive(comic_id, root) || intents.has_independent_work(comic_id, root)
+}
+
+fn try_begin_finalize_for_comic(
+    tasks: &HashMap<i64, DownloadTask>,
+    queue: &DownloadQueue,
+    intents: &crate::archive_intents::ArchiveIntentStore,
+    finalize: &crate::archive_finalize::ArchiveFinalizeState,
+    comic_id: i64,
+    root: &Path,
+) -> Option<crate::archive_finalize::ArchiveRun> {
+    if has_blocking_task_for_comic(tasks, comic_id)
+        || !has_pending_archive_work(queue, intents, comic_id, root)
+    {
+        return None;
+    }
+    finalize.begin_with_downloads_locked(tasks, comic_id, root)
 }
 
 #[cfg(test)]
@@ -946,5 +1029,99 @@ mod regression_tests {
         let mut img_copy = test_img.clone();
         assert_eq!(stitch_img(&mut img_copy, 0).as_raw(), test_img.as_raw());
         assert_eq!(stitch_img(&mut img_copy, 999).as_raw(), test_img.as_raw());
+    }
+
+    #[test]
+    fn pending_auto_archive_triggers_finalize_after_sibling_fails_cancels_or_pauses() {
+        let root = std::env::temp_dir().join(format!("jm-mgr-arch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lib_root = root.join("library");
+        std::fs::create_dir_all(&lib_root).unwrap();
+
+        let queue = DownloadQueue::load(root.join("download-queue.json")).unwrap();
+        let intents =
+            crate::archive_intents::ArchiveIntentStore::load(root.join("archive-intents.json"))
+                .unwrap();
+        let tasks = HashMap::new();
+
+        let comic = Arc::new(Comic {
+            id: 55,
+            name: "测试本".into(),
+            ..Comic::default()
+        });
+        let make_entry =
+            |chapter_id: i64, state: DownloadTaskState, stage: TaskStage| StoredDownload {
+                archive_on_completion: true,
+                settings: DownloadSettings {
+                    download_dir: lib_root.clone(),
+                },
+                snapshot: DownloadTaskSnapshot {
+                    task_id: uuid::Uuid::new_v4().to_string(),
+                    revision: 0,
+                    state,
+                    comic: comic.clone(),
+                    chapter_info: Box::new(ChapterInfo {
+                        chapter_id,
+                        chapter_title: format!("第{chapter_id}话"),
+                        order: chapter_id,
+                        is_downloaded: None,
+                        chapter_download_dir: None,
+                    }),
+                    downloaded_img_count: 1,
+                    total_img_count: 1,
+                    error_message: None,
+                    stage,
+                    failure: None,
+                    attempts: 0,
+                    image_failures: Vec::new(),
+                },
+            };
+
+        // 仅存在未完成/失败/取消/暂停章节且无已完成章节时，不触发整理。
+        queue
+            .insert(make_entry(
+                2,
+                DownloadTaskState::Failed,
+                TaskStage::Downloading,
+            ))
+            .unwrap();
+        let finalize = crate::archive_finalize::ArchiveFinalizeState::default();
+        assert!(
+            try_begin_finalize_for_comic(&tasks, &queue, &intents, &finalize, 55, &lib_root)
+                .is_none()
+        );
+
+        // 第一章 Completed + Done，第二章分别为 Failed / Cancelled / Paused 后均能判定待归档并触发整理。
+        let completed = make_entry(1, DownloadTaskState::Completed, TaskStage::Done);
+        for sibling_state in [
+            DownloadTaskState::Failed,
+            DownloadTaskState::Cancelled,
+            DownloadTaskState::Paused,
+        ] {
+            let sibling = make_entry(2, sibling_state, TaskStage::Downloading);
+            queue
+                .replace_entries(vec![completed.clone(), sibling])
+                .unwrap();
+            let finalize = crate::archive_finalize::ArchiveFinalizeState::default();
+            assert!(has_pending_archive_work(&queue, &intents, 55, &lib_root));
+            assert!(
+                try_begin_finalize_for_comic(&tasks, &queue, &intents, &finalize, 55, &lib_root)
+                    .is_some(),
+                "expected finalize trigger when sibling is {sibling_state:?}"
+            );
+            assert!(finalize.is_any_running());
+        }
+
+        // Paused 但仍在 Archiving 阶段时延后触发，待 finish_task 收敛；普通 Paused 不阻塞。
+        assert!(is_task_state_blocking_finalize(
+            DownloadTaskState::Paused,
+            true
+        ));
+        assert!(!is_task_state_blocking_finalize(
+            DownloadTaskState::Paused,
+            false
+        ));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

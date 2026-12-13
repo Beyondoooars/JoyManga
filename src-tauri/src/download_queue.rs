@@ -165,6 +165,8 @@ pub struct DownloadQueue {
     persist_lock: Mutex<()>,
     #[cfg(test)]
     save_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    on_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn should_restore(state: DownloadTaskState) -> bool {
@@ -316,6 +318,8 @@ impl DownloadQueue {
                 persist_lock: Mutex::new(()),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                on_write: Mutex::new(None),
             },
             notices,
         ))
@@ -355,9 +359,10 @@ impl DownloadQueue {
             return Ok(Vec::new());
         }
         let _persist = self.persist_lock.lock();
-        let (base_seq, candidate_revision, candidate_entries, file, mut snapshots) = {
+        let (base_seq, base_revision, candidate_revision, candidate_entries, file, mut snapshots) = {
             let state = self.state.lock();
             let base_seq = state.mutation_seq;
+            let base_revision = state.revision;
             let mut candidate_revision = state.revision;
             let mut candidate_entries = state.entries.clone();
             let mut snapshots = Vec::with_capacity(entries.len());
@@ -375,6 +380,7 @@ impl DownloadQueue {
             let file = build_queue_file(&candidate_entries);
             (
                 base_seq,
+                base_revision,
                 candidate_revision,
                 candidate_entries,
                 file,
@@ -384,7 +390,7 @@ impl DownloadQueue {
         self.write_queue_file(&file)?;
         let need_follow_up_flush = {
             let mut state = self.state.lock();
-            if state.mutation_seq == base_seq {
+            if state.mutation_seq == base_seq && state.revision == base_revision {
                 state.revision = candidate_revision;
                 state.entries = candidate_entries;
                 state.mutation_seq += 1;
@@ -392,6 +398,7 @@ impl DownloadQueue {
                 state.dirty = false;
                 false
             } else {
+                let seq_unchanged = state.mutation_seq == base_seq;
                 snapshots.clear();
                 for mut entry in entries {
                     let id = entry.snapshot.chapter_info.chapter_id;
@@ -402,14 +409,30 @@ impl DownloadQueue {
                 }
                 trim_finished_entries(&mut state.entries);
                 state.mutation_seq += 1;
-                state.dirty = true;
-                true
+                if seq_unchanged {
+                    state.persisted_seq = state.mutation_seq;
+                    state.dirty = false;
+                    false
+                } else {
+                    state.dirty = true;
+                    true
+                }
             }
         };
         if need_follow_up_flush {
             self.flush_with_persist_guard();
         }
         Ok(snapshots)
+    }
+
+    pub(crate) fn has_pending_auto_archive(&self, comic_id: i64, root: &Path) -> bool {
+        self.state.lock().entries.values().any(|entry| {
+            entry.archive_on_completion
+                && entry.settings.download_dir == root
+                && entry.snapshot.comic.id == comic_id
+                && entry.snapshot.state == DownloadTaskState::Completed
+                && entry.snapshot.stage == TaskStage::Done
+        })
     }
 
     /// 归档文件与清理回执已提交，只有当前书库已经完成的任务可以结算。
@@ -566,7 +589,13 @@ impl DownloadQueue {
         #[cfg(test)]
         self.save_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        atomic_fs::write(&self.path, serde_json::to_vec_pretty(file)?).context("保存下载队列失败")
+        atomic_fs::write(&self.path, serde_json::to_vec_pretty(file)?)
+            .context("保存下载队列失败")?;
+        #[cfg(test)]
+        if let Some(hook) = self.on_write.lock().take() {
+            hook();
+        }
+        Ok(())
     }
 }
 
@@ -816,6 +845,8 @@ mod tests {
             persist_lock: Mutex::new(()),
             #[cfg(test)]
             save_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            on_write: Mutex::new(None),
         };
         assert!(blocked
             .insert(entry(2, DownloadTaskState::Pending))
@@ -1154,6 +1185,103 @@ mod tests {
             .update(cancelled)
             .expect("Cancelled transition from Failed must succeed");
         assert_eq!(updated.state, DownloadTaskState::Cancelled);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn insert_many_preserves_concurrent_progress_and_monotonic_revision() {
+        let root = std::env::temp_dir().join(format!("jm-queue-rev-{}", uuid::Uuid::new_v4()));
+        let path = root.join("queue.json");
+        let queue = Arc::new(DownloadQueue::load(path.clone()).unwrap());
+        let first = queue
+            .insert(entry(1, DownloadTaskState::Downloading))
+            .unwrap();
+        let initial_rev = first.revision;
+
+        let progress_rev = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let hook_queue = Arc::clone(&queue);
+        let hook_progress_rev = Arc::clone(&progress_rev);
+        let mut progress_update = first;
+        progress_update.downloaded_img_count = 4;
+        *queue.on_write.lock() = Some(Box::new(move || {
+            let updated = hook_queue
+                .update(progress_update)
+                .expect("concurrent progress update must apply");
+            hook_progress_rev.store(updated.revision, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        let inserted = queue
+            .insert_many(vec![entry(2, DownloadTaskState::Pending)], true)
+            .unwrap();
+        let mid_rev = progress_rev.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(mid_rev > initial_rev);
+        assert_eq!(inserted.len(), 1);
+        assert!(
+            inserted[0].revision > mid_rev,
+            "new task revision {} must exceed concurrent progress revision {}",
+            inserted[0].revision,
+            mid_rev
+        );
+
+        let entries = queue.entries();
+        let task1 = entries
+            .iter()
+            .find(|e| e.snapshot.chapter_info.chapter_id == 1)
+            .unwrap();
+        assert_eq!(task1.snapshot.downloaded_img_count, 4);
+        assert_eq!(task1.snapshot.revision, mid_rev);
+
+        let persisted = DownloadQueue::load(path).unwrap().entries();
+        assert_eq!(persisted.len(), 2);
+        assert!(persisted
+            .iter()
+            .any(|e| e.snapshot.chapter_info.chapter_id == 2));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn has_pending_auto_archive_detects_done_chapter_across_sibling_outcomes() {
+        let root = std::env::temp_dir().join(format!("jm-queue-arch-{}", uuid::Uuid::new_v4()));
+        let queue = DownloadQueue::load(root.join("queue.json")).unwrap();
+        let lib_root = PathBuf::from("downloads");
+        let comic = Arc::new(Comic {
+            id: 77,
+            name: "测试漫画".into(),
+            ..Comic::default()
+        });
+
+        let mut completed = entry(1, DownloadTaskState::Completed);
+        completed.snapshot.comic = comic.clone();
+        completed.snapshot.stage = TaskStage::Done;
+        completed.archive_on_completion = true;
+
+        for sibling_state in [
+            DownloadTaskState::Failed,
+            DownloadTaskState::Cancelled,
+            DownloadTaskState::Paused,
+        ] {
+            let mut sibling = entry(2, sibling_state);
+            sibling.snapshot.comic = comic.clone();
+            sibling.archive_on_completion = true;
+            queue
+                .replace_entries(vec![completed.clone(), sibling])
+                .unwrap();
+            assert!(queue.has_pending_auto_archive(77, &lib_root));
+            assert!(!queue.has_pending_auto_archive(77, Path::new("other")));
+            assert!(!queue.has_pending_auto_archive(78, &lib_root));
+        }
+
+        queue.settle_archived(&lib_root, 77);
+        assert!(!queue.has_pending_auto_archive(77, &lib_root));
+
+        let mut unarchived = completed.clone();
+        unarchived.archive_on_completion = false;
+        let mut not_done = completed;
+        not_done.snapshot.chapter_info.chapter_id = 3;
+        not_done.snapshot.stage = TaskStage::Archiving;
+        queue.replace_entries(vec![unarchived, not_done]).unwrap();
+        assert!(!queue.has_pending_auto_archive(77, &lib_root));
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -255,7 +255,7 @@ impl DownloadImgTask {
             comic_title,
             chapter_title,
             "图片成功保存到`{}`",
-            save_path.display()
+            page.path.display()
         );
 
         // 统计实际网络接收量；命中本地页面的任务保持为 0，便于对比下载吞吐。
@@ -400,6 +400,8 @@ fn elapsed_nanos(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
+const MAX_WEBP_DIMENSION: u32 = 16_384;
+
 pub(super) async fn save_img(
     save_path: &Path,
     block_num: u32,
@@ -408,7 +410,7 @@ pub(super) async fn save_img(
     file_writes: Arc<TaskFileWrites>,
     validator: Option<PageValidator>,
 ) -> anyhow::Result<SavedImage> {
-    let path = save_path.to_path_buf();
+    let mut path = save_path.to_path_buf();
     let process_img = move || -> anyhow::Result<SavedImage> {
         let started = Instant::now();
         let (page, output) = if src_format == ImageFormat::Gif || block_num == 0 {
@@ -419,8 +421,16 @@ pub(super) async fn save_img(
                 .context("解码图片失败")?
                 .into_rgb8();
             let dst_img = stitch_img(&mut src_img, block_num);
+            // WebP 规范宽高上限为 16,384 px，超限条漫回退 PNG 编码并同步更新路径扩展名。
+            let encode_format =
+                if dst_img.width() > MAX_WEBP_DIMENSION || dst_img.height() > MAX_WEBP_DIMENSION {
+                    path.set_extension("png");
+                    ImageFormat::Png
+                } else {
+                    ImageFormat::WebP
+                };
             let mut encoded = Vec::new();
-            dst_img.write_to(&mut Cursor::new(&mut encoded), ImageFormat::WebP)?;
+            dst_img.write_to(&mut Cursor::new(&mut encoded), encode_format)?;
             (
                 VerifiedPage::from_encoded(path.clone(), &encoded)?,
                 Bytes::from(encoded),
@@ -489,7 +499,7 @@ fn source_extension(format: ImageFormat) -> &'static str {
 /// 页面落盘扩展名，必须与实际写入的字节一致。
 ///
 /// GIF 由 `save_img` 原样保存、不参与反混淆，扩展名恒为 `gif`；
-/// 未混淆的页面保留源格式；需要反混淆的页面统一编码为 WebP。
+/// 未混淆的页面保留源格式；需要反混淆的页面默认编码为 WebP，超 16,384 px 时由 `save_img` 回退为 `png`。
 fn saved_page_extension(format: ImageFormat, block_num: u32) -> &'static str {
     if format == ImageFormat::Gif || block_num == 0 {
         source_extension(format)
@@ -849,6 +859,49 @@ mod save_metrics_tests {
             ImageFormat::WebP
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_scrambled_image_falls_back_to_png_and_passes_verify_page() {
+        let root = std::env::temp_dir().join(format!("jm-tall-png-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let webp_path = root.join("0001.webp");
+        let mut source = Cursor::new(Vec::new());
+        image::RgbImage::new(64, 16_500)
+            .write_to(&mut source, ImageFormat::Png)
+            .unwrap();
+        let url = "https://example.test/tall.png";
+        let validator = PageValidator {
+            source: source_id(url, 10),
+            etag: r#""tall-etag""#.into(),
+        };
+
+        let metrics = save_img(
+            &webp_path,
+            10,
+            Bytes::from(source.into_inner()),
+            ImageFormat::Png,
+            Arc::default(),
+            Some(validator),
+        )
+        .await
+        .unwrap();
+
+        let png_path = root.join("0001.png");
+        assert_eq!(metrics.page.path, png_path);
+        assert!(!webp_path.exists());
+        assert!(png_path.is_file());
+        assert_eq!(
+            image::guess_format(&std::fs::read(&png_path).unwrap()).unwrap(),
+            ImageFormat::Png
+        );
+        let verified = verified_file(&metrics.page.path).unwrap();
+        assert_eq!(
+            verified.for_revalidation(url, 10).unwrap().etag,
+            r#""tall-etag""#
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

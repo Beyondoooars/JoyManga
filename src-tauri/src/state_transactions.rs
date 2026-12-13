@@ -97,62 +97,76 @@ fn optional_metadata(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> 
     }
 }
 
-fn restore_moves(journal: &RemovalJournal) -> anyhow::Result<()> {
-    for (original, staged) in journal.moves.iter().rev() {
-        validate_move(original, staged)?;
-        let Some(meta) = optional_metadata(staged)? else {
-            if journal.empty_dirs.is_some() {
-                ensure!(
-                    optional_metadata(original)?.is_some(),
-                    "原文件与隔离件均无法定位，保留恢复日志"
-                );
-            }
-            continue;
-        };
-        if let Some(current) = optional_metadata(original)? {
-            // 老 FUSE 的独占复制可能在读回成功后、删除隔离件前中断。
-            // 原名内容确实完整相同时只回收副本，绝不覆盖原名。
+fn restore_single_move(original: &Path, staged: &Path, has_empty_dirs: bool) -> anyhow::Result<()> {
+    validate_move(original, staged)?;
+    let Some(meta) = optional_metadata(staged)? else {
+        if has_empty_dirs {
             ensure!(
-                journal.empty_dirs.is_some()
-                    && meta.is_file()
-                    && current.is_file()
-                    && original.canonicalize()? == *original
-                    && staged.canonicalize()? == *staged,
-                "原路径已出现其他内容，保留双方等待确认"
+                optional_metadata(original)?.is_some(),
+                "原文件与隔离件均无法定位，保留恢复日志"
             );
-            let original_hash = FileFingerprint::read(original)?.context("原文件已变化")?;
-            ensure!(
-                FileFingerprint::read(staged)? == Some(original_hash),
-                "原路径已出现其他文件，保留隔离文件等待确认"
-            );
-            std::fs::remove_file(staged)?;
-            continue;
         }
-        if journal.empty_dirs.is_none() {
-            std::fs::rename(staged, original).context("恢复旧隔离文件失败")?;
-        } else {
-            ensure!(
-                meta.is_file() && staged.canonicalize()? == *staged,
-                "隔离文件路径已改变"
-            );
-            match atomic_fs::move_file_no_replace(staged, original) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-                    // 旧 FUSE 不支持独占改名：只向独占新建的原路径复制，保留隔离件直到读回成功。
-                    let mut out = std::fs::File::create_new(original)?;
-                    let copied = FileFingerprint::stream(std::fs::File::open(staged)?, &mut out)?;
-                    out.sync_all()?;
-                    drop(out);
-                    ensure!(
-                        FileFingerprint::read(original)? == Some(copied),
-                        "恢复文件读回不一致"
-                    );
-                    std::fs::remove_file(staged)?;
-                }
-                Err(error) => return Err(error).context("恢复隔离文件失败"),
+        return Ok(());
+    };
+    if let Some(current) = optional_metadata(original)? {
+        // 老 FUSE 的独占复制可能在读回成功后、删除隔离件前中断。
+        // 原名内容确实完整相同时只回收副本，绝不覆盖原名。
+        ensure!(
+            has_empty_dirs
+                && meta.is_file()
+                && current.is_file()
+                && original.canonicalize()? == *original
+                && staged.canonicalize()? == *staged,
+            "原路径已出现其他内容，保留双方等待确认"
+        );
+        let original_hash = FileFingerprint::read(original)?.context("原文件已变化")?;
+        ensure!(
+            FileFingerprint::read(staged)? == Some(original_hash),
+            "原路径已出现其他文件，保留隔离文件等待确认"
+        );
+        std::fs::remove_file(staged)?;
+        return Ok(());
+    }
+    if !has_empty_dirs {
+        std::fs::rename(staged, original).context("恢复旧隔离文件失败")?;
+    } else {
+        ensure!(
+            meta.is_file() && staged.canonicalize()? == *staged,
+            "隔离文件路径已改变"
+        );
+        match atomic_fs::move_file_no_replace(staged, original) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                // 旧 FUSE 不支持独占改名：只向独占新建的原路径复制，保留隔离件直到读回成功。
+                let mut out = std::fs::File::create_new(original)?;
+                let copied = FileFingerprint::stream(std::fs::File::open(staged)?, &mut out)?;
+                out.sync_all()?;
+                drop(out);
+                ensure!(
+                    FileFingerprint::read(original)? == Some(copied),
+                    "恢复文件读回不一致"
+                );
+                std::fs::remove_file(staged)?;
             }
+            Err(error) => return Err(error).context("恢复隔离文件失败"),
         }
     }
+    Ok(())
+}
+
+fn restore_moves(journal: &RemovalJournal) -> anyhow::Result<()> {
+    let has_empty_dirs = journal.empty_dirs.is_some();
+    let mut errors = Vec::new();
+    for (original, staged) in journal.moves.iter().rev() {
+        if let Err(error) = restore_single_move(original, staged, has_empty_dirs) {
+            errors.push(format!("{}: {error:#}", original.display()));
+        }
+    }
+    ensure!(
+        errors.is_empty(),
+        "部分隔离文件恢复失败：{}",
+        errors.join("；")
+    );
     Ok(())
 }
 
@@ -379,25 +393,21 @@ fn recover_state_replace(config_path: &Path, state_path: &Path) -> anyhow::Resul
             .context("恢复下载队列失败，事务日志已保留")?;
         if journal.intents_managed {
             let intents_path = crate::archive_intents::intents_path(config_path);
-            match crate::archive_intents::restore_intents_file(
-                &intents_path,
-                journal.previous_intents.as_ref(),
-            ) {
-                Ok(()) => {}
-                Err(error) => {
-                    // 旧版本记录的备份格式不再受支持时，原件仍保持不动；隔离日志并保留其内容，
-                    // 避免每次启动都重复回滚用户后来修改的配置。磁盘写回错误则保留活动日志重试。
-                    let invalid_snapshot = journal
-                        .previous_intents
-                        .as_ref()
-                        .is_some_and(|value| value.get("version") != Some(&serde_json::json!(1)));
-                    if invalid_snapshot {
-                        quarantine(state_path);
-                        return Err(error).context("归档意图备份版本不受支持，事务日志已隔离保留");
-                    }
-                    return Err(error).context("恢复归档意图失败，事务日志已保留");
+            if let Some(previous_intents) = journal.previous_intents.as_ref() {
+                if let Err(error) =
+                    crate::archive_intents::parse_intent_value(previous_intents.clone())
+                {
+                    // 语义非法的归档意图快照不能再写回；隔离日志并保留原件，
+                    // 避免每次启动都重复回滚用户后来修改的配置。磁盘写回错误则保留日志重试。
+                    quarantine(state_path);
+                    return Err(error).context("归档意图备份无效，事务日志已隔离保留");
                 }
             }
+            crate::archive_intents::restore_intents_file(
+                &intents_path,
+                journal.previous_intents.as_ref(),
+            )
+            .context("恢复归档意图失败，事务日志已保留")?;
         }
     }
     std::fs::remove_file(state_path)?;
@@ -847,6 +857,140 @@ mod tests {
                 .unwrap(),
             "plain_super_secret"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_moves_recovers_all_intact_files_even_when_last_move_fails() {
+        let root = std::env::temp_dir().join(format!("jm-restore-all-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+
+        let file1 = root.join("0001.png");
+        let file2 = root.join("0002.png");
+        let file3 = root.join("0003.png");
+        let staged1 = root.join(format!(".0001.png.trash-{}", uuid::Uuid::new_v4()));
+        let staged2 = root.join(format!(".0002.png.trash-{}", uuid::Uuid::new_v4()));
+        let staged3 = root.join(format!(".0003.png.trash-{}", uuid::Uuid::new_v4()));
+
+        std::fs::write(&staged1, b"page1").unwrap();
+        std::fs::write(&staged2, b"page2").unwrap();
+        // 最后一项（倒序最先处理）在原路径出现不同内容，制造冲突；前两项应继续恢复。
+        std::fs::write(&staged3, b"page3").unwrap();
+        std::fs::write(&file3, b"conflict").unwrap();
+
+        let journal = RemovalJournal {
+            previous_catalog: serde_json::Value::Null,
+            catalog_undo: None,
+            catalog_restored: true,
+            moves: vec![
+                (file1.clone(), staged1.clone()),
+                (file2.clone(), staged2.clone()),
+                (file3.clone(), staged3.clone()),
+            ],
+            empty_dirs: Some(vec![root.clone()]),
+            fingerprints: BTreeMap::new(),
+            direct_deletes: Vec::new(),
+            committed: false,
+        };
+
+        let err = restore_moves(&journal).unwrap_err();
+        assert!(err.to_string().contains("部分隔离文件恢复失败"));
+        assert_eq!(std::fs::read(&file1).unwrap(), b"page1");
+        assert_eq!(std::fs::read(&file2).unwrap(), b"page2");
+        assert!(!staged1.exists());
+        assert!(!staged2.exists());
+        assert_eq!(std::fs::read(&file3).unwrap(), b"conflict");
+        assert_eq!(std::fs::read(&staged3).unwrap(), b"page3");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn semantic_invalid_archive_intents_with_version_1_are_quarantined() {
+        let root = std::env::temp_dir().join(format!("jm-state-v1bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config_path = root.join("config.json");
+        let state_path = root.join(".state-replace.json");
+        let intents_path = crate::archive_intents::intents_path(&config_path);
+        let original = serde_json::json!({
+            "version": 1,
+            "entries": { "2": "perChapter" },
+        });
+        std::fs::write(&intents_path, serde_json::to_vec(&original).unwrap()).unwrap();
+
+        let journal = StateJournal {
+            previous_config: crate::config::Config::default(&root),
+            previous_queue: None,
+            previous_intents: Some(serde_json::json!({
+                "version": 1,
+                "scoped": [{ "comic_id": 7, "root": "relative/path", "manual": true }]
+            })),
+            intents_managed: true,
+            committed: false,
+        };
+        journal.save(&state_path).unwrap();
+
+        recover(&config_path);
+
+        assert!(!state_path.exists(), "version=1 但语义非法的日志必须被隔离");
+        assert!(std::fs::read_dir(&root).unwrap().any(|entry| {
+            entry.is_ok_and(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".state-replace.json.corrupt-")
+            })
+        }));
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&intents_path).unwrap()).unwrap();
+        assert_eq!(stored, original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn archive_intents_omitting_version_restore_normally() {
+        let root = std::env::temp_dir().join(format!("jm-state-nover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config_path = root.join("config.json");
+        let state_path = root.join(".state-replace.json");
+        let intents_path = crate::archive_intents::intents_path(&config_path);
+        std::fs::write(
+            &intents_path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "entries": { "9": "merge" },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let journal = StateJournal {
+            previous_config: crate::config::Config::default(&root),
+            previous_queue: None,
+            previous_intents: Some(serde_json::json!({
+                "entries": { "1": "merge" },
+            })),
+            intents_managed: true,
+            committed: false,
+        };
+        journal.save(&state_path).unwrap();
+
+        recover(&config_path);
+
+        assert!(!state_path.exists());
+        assert!(!std::fs::read_dir(&root).unwrap().any(|entry| {
+            entry.is_ok_and(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".state-replace.json.corrupt-")
+            })
+        }));
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&intents_path).unwrap()).unwrap();
+        assert_eq!(restored["entries"]["1"], "merge");
+        assert!(restored["entries"].get("9").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
