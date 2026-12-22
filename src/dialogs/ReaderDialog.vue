@@ -6,15 +6,7 @@ import ReaderPageGrid from './ReaderPageGrid.vue'
 import { getErrorMessage } from '../utils/errors.ts'
 import { imageUrlFor } from '../utils/imageCache.ts'
 import { bookmarkId, type BookViewer, type ReadingBookmark, type ReadingProgress } from '../utils/readingState.ts'
-import {
-  PhX,
-  PhCaretLeft,
-  PhCaretRight,
-  PhSlidersHorizontal,
-  PhBookmarkSimple,
-  PhListBullets,
-  PhCornersOut,
-} from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
 import {
@@ -545,20 +537,20 @@ onUnmounted(() => {
         <div class="header-actions">
           <button type="button" :class="['action-btn', { active: currentIsBookmarked }]"
             :title="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'" @click="toggleCurrentBookmark">
-            <PhBookmarkSimple :size="18" :weight="currentIsBookmarked ? 'fill' : 'regular'" />
+            <JmIcon name="bookmark" :size="18" :variant="currentIsBookmarked ? 'solid' : 'outline'" />
           </button>
           <button type="button" :class="['action-btn', { active: panel === 'bookmarks' }]"
-            title="查看本书书签" @click="togglePanel('bookmarks')"><PhListBullets :size="18" /></button>
+            title="查看本书书签" @click="togglePanel('bookmarks')"><JmIcon name="list" :size="18" /></button>
 
           <button type="button" :class="['action-btn', { active: panel === 'settings' }]" title="阅读设置" aria-label="阅读设置"
-            :aria-expanded="panel === 'settings'" @click="togglePanel('settings')"><PhSlidersHorizontal :size="18" /></button>
+            :aria-expanded="panel === 'settings'" @click="togglePanel('settings')"><JmIcon name="sliders" :size="18" /></button>
 
           <button
             type="button"
             :class="['action-btn', { active: fullscreen }]"
             :title="fullscreen ? '退出全屏' : '全屏阅读'"
             @click="toggleFullscreen">
-            <PhCornersOut :size="18" />
+            <JmIcon name="maximize" :size="18" />
           </button>
 
           <button
@@ -566,7 +558,7 @@ onUnmounted(() => {
             class="action-btn close-btn"
             title="关闭"
             @click="store.closeReader">
-            <PhX :size="18" />
+            <JmIcon name="close" :size="18" />
           </button>
         </div>
       </header>
@@ -580,7 +572,7 @@ onUnmounted(() => {
           <button type="button" @click="jumpToBookmark(bookmark)">
             {{ bookmark.chapterTitle }} · 第 {{ bookmark.page }} 页
           </button>
-          <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)"><PhX :size="14" /></button>
+          <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)"><JmIcon name="close" :size="14" /></button>
         </div>
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
@@ -661,7 +653,7 @@ onUnmounted(() => {
             @touchend="onTouchEnd"
             @touchcancel="onTouchCancel">
             <div v-show="zoom.scale <= 1.01" class="click-zone click-prev" @click="!justSwiped && tapLeft()" title="上一页 (← / A)">
-              <PhCaretLeft :size="38" class="zone-icon" />
+              <JmIcon name="chevron-left" :size="38" class="zone-icon" />
             </div>
 
             <div
@@ -696,7 +688,7 @@ onUnmounted(() => {
             </div>
 
             <div v-show="zoom.scale <= 1.01" class="click-zone click-next" @click="!justSwiped && tapRight()" title="下一页 (→ / D / 空格)">
-              <PhCaretRight :size="38" class="zone-icon" />
+              <JmIcon name="chevron-right" :size="38" class="zone-icon" />
             </div>
           </div>
         </template>

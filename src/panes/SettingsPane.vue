@@ -1,13 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import {
-  PhBookOpenText,
-  PhCaretRight,
-  PhDatabase,
-  PhFolderSimple,
-  PhInfo,
-  PhWifiHigh,
-} from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
@@ -208,47 +201,47 @@ const readingSummary = computed(() => {
       <template v-if="openPanel === null">
         <div class="group">
           <button type="button" class="nav-row" @click="openPanel = 'storage'">
-            <span class="row-icon is-brand"><PhFolderSimple :size="19" weight="duotone" /></span>
+            <span class="row-icon is-brand"><JmIcon name="folder" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>下载与保存</strong>
               <span>{{ store.config.downloadDir }}</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'network'">
-            <span class="row-icon is-accent"><PhWifiHigh :size="19" weight="duotone" /></span>
+            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>网络</strong>
               <span>{{ domainStatus ? domainStatus.message : '正在读取线路状态…' }}</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'reading'">
-            <span class="row-icon is-brand"><PhBookOpenText :size="19" weight="duotone" /></span>
+            <span class="row-icon is-brand"><JmIcon name="book-open-text" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>阅读</strong>
               <span>{{ readingSummary }}</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </div>
 
         <div class="group">
           <button type="button" class="nav-row" @click="openPanel = 'data'">
-            <span class="row-icon is-neutral"><PhDatabase :size="19" weight="duotone" /></span>
+            <span class="row-icon is-neutral"><JmIcon name="database" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>数据</strong>
               <span>备份、缓存与诊断包</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'about'">
-            <span class="row-icon is-neutral"><PhInfo :size="19" weight="duotone" /></span>
+            <span class="row-icon is-neutral"><JmIcon name="info" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>关于</strong>
               <span>{{ appVersion ? 'v' + appVersion : 'JoyManga' }}</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </div>
       </template>
@@ -367,7 +360,7 @@ const readingSummary = computed(() => {
               <strong>开源许可</strong>
               <span>第三方组件与许可证全文</span>
             </div>
-            <PhCaretRight :size="16" aria-hidden="true" />
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </section>
         <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />

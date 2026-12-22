@@ -4,17 +4,7 @@ import { computed, h, onActivated, onDeactivated, onMounted, onScopeDispose, ref
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
 import { NCheckbox, useDialog, useMessage } from 'naive-ui'
-import {
-  PhArchive,
-  PhArrowClockwise,
-  PhFolderOpen,
-  PhFunnel,
-  PhImage,
-  PhPlus,
-  PhTrash,
-  PhWarningCircle,
-  PhX,
-} from '@phosphor-icons/vue'
+import JmIcon from '../../components/JmIcon.vue'
 import ProgressesPane from '../ProgressesPane/ProgressesPane.vue'
 import { getErrorMessage } from '../../utils/errors.ts'
 import { hasAllFilesAccess, requestAllFilesAccessAndWait, withAndroidSelection } from '../../utils/androidStorage.ts'
@@ -446,7 +436,7 @@ const pendingCount = computed(() => {
         aria-label="刷新书库"
         title="刷新书库"
         @click="refreshLibrary">
-        <PhArrowClockwise :size="19" :class="{ 'jm-spin': loading }" />
+        <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
       </button>
     </div>
 
@@ -467,13 +457,13 @@ const pendingCount = computed(() => {
       </button>
 
       <div v-if="libraryProblem && currentPageComics.length > 0" class="inline-warning" role="status">
-        <PhWarningCircle :size="17" weight="fill" aria-hidden="true" />
+        <JmIcon name="alert-circle" :size="17" variant="duotone" aria-hidden="true" />
         <div>{{ libraryProblem }}</div>
         <button type="button" class="jm-btn" :disabled="loading" @click="retryLibraryProblem">重试</button>
       </div>
 
       <div v-if="partialWarning" class="inline-warning" role="status">
-        <PhWarningCircle :size="17" weight="fill" aria-hidden="true" />
+        <JmIcon name="alert-circle" :size="17" variant="duotone" aria-hidden="true" />
         <div>
           <strong>{{ partialWarning.message }}</strong>
           <ul v-if="partialWarning.skipped.length">
@@ -481,7 +471,7 @@ const pendingCount = computed(() => {
           </ul>
         </div>
         <button type="button" class="warning-close" aria-label="关闭提示" @click="dismissPartialWarning">
-          <PhX :size="15" weight="bold" />
+          <JmIcon name="close" :size="15" />
         </button>
       </div>
 
@@ -495,7 +485,7 @@ const pendingCount = computed(() => {
             placeholder="搜索书名、作者或 JM 号"
             aria-label="搜索书库" />
           <button v-if="searchQuery" type="button" class="search-clear" aria-label="清空搜索" @click="searchQuery = ''">
-            <PhX :size="14" weight="bold" />
+            <JmIcon name="close" :size="14" />
           </button>
         </div>
         <button
@@ -505,11 +495,11 @@ const pendingCount = computed(() => {
           :aria-expanded="filterSheetOpen"
           aria-label="筛选与排序"
           @click="filterSheetOpen = !filterSheetOpen">
-          <PhFunnel :size="16" weight="bold" />
+          <JmIcon name="filter" :size="16" />
           <span>{{ activeFilterLabel }}</span>
         </button>
         <button type="button" class="jm-icon-btn add-btn" aria-label="导入漫画" title="导入漫画" :disabled="importing" @click="importComics(false)">
-          <PhPlus :size="19" weight="bold" />
+          <JmIcon name="plus" :size="19" />
         </button>
         <button
           type="button"
@@ -518,7 +508,7 @@ const pendingCount = computed(() => {
           title="导入文件夹"
           :disabled="importing"
           @click="importComics(true)">
-          <PhFolderOpen :size="19" weight="bold" aria-hidden="true" />
+          <JmIcon name="folder-open" :size="19" aria-hidden="true" />
         </button>
       </div>
 
@@ -558,7 +548,7 @@ const pendingCount = computed(() => {
       <!-- 选择模式工具条：移动端大拇指热区，极简批量删除 -->
       <div v-if="selectionMode" class="selection-bar">
         <button type="button" class="sel-btn" @click="clearSelection">
-          <PhX :size="16" weight="bold" />
+          <JmIcon name="close" :size="16" />
           退出
         </button>
         <span class="sel-count">已选 {{ checkedIds.size }} 本</span>
@@ -566,7 +556,7 @@ const pendingCount = computed(() => {
           {{ allChecked ? '取消全选' : '全选' }}
         </button>
         <button type="button" class="sel-icon is-danger" title="删除所选漫画" @click="deleteDownloadedComics">
-          <PhTrash :size="17" weight="bold" />
+          <JmIcon name="trash" :size="17" />
           删除 ({{ checkedIds.size }})
         </button>
       </div>
@@ -583,7 +573,7 @@ const pendingCount = computed(() => {
 
         <div v-else-if="currentPageComics.length === 0" class="jm-empty">
           <div class="jm-empty-icon is-muted">
-            <PhArchive :size="28" weight="duotone" />
+            <JmIcon name="archive" :size="28" variant="duotone" />
           </div>
           <strong v-if="store.libraryRefreshError && !store.downloadedComicsLoaded">暂时无法读取书库</strong>
           <strong v-else-if="searchQuery.trim()">没有匹配「{{ searchQuery.trim() }}」的漫画</strong>
@@ -615,7 +605,7 @@ const pendingCount = computed(() => {
             </template>
             <template v-else>
               <button type="button" class="jm-btn is-primary" :disabled="importing" @click="importComics(false)">
-                <PhImage :size="17" />
+                <JmIcon name="image" :size="17" />
                 导入 CBZ
               </button>
               <button type="button" class="jm-btn" :disabled="importing" @click="importComics(true)">导入文件夹</button>

@@ -6,7 +6,7 @@ import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'
 import FavoriteUpdates from '../components/FavoriteUpdates.vue'
-import { PhArrowsClockwise, PhFolderSimple, PhHeart, PhSignIn, PhWarningCircle } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 
 const store = useStore()
@@ -197,12 +197,12 @@ function pickFolder(folderId: number) {
   <div class="favorite-page">
     <!-- 未登录 -->
     <div v-if="store.userProfile === undefined" class="jm-empty favorite-guest">
-      <div class="jm-empty-icon"><PhHeart :size="29" weight="duotone" /></div>
+      <div class="jm-empty-icon"><JmIcon name="heart" :size="29" variant="duotone" /></div>
       <strong>登录后查看收藏</strong>
       <p>登录即可同步你在 JM 的收藏夹，收藏状态会自动保持同步。</p>
       <div class="jm-empty-actions">
         <button type="button" class="jm-btn is-primary" @click="emit('open-login')">
-          <PhSignIn :size="17" weight="bold" />
+          <JmIcon name="log-in" :size="17" />
           立即登录
         </button>
       </div>
@@ -218,7 +218,7 @@ function pickFolder(folderId: number) {
           :aria-expanded="folderMenuOpen"
           :aria-label="`收藏夹：${activeFolderLabel}`"
           @click="folderMenuOpen = !folderMenuOpen">
-          <PhFolderSimple :size="17" weight="duotone" />
+          <JmIcon name="folder" :size="17" variant="duotone" />
           <span class="jm-truncate">{{ activeFolderLabel }}</span>
           <span v-if="folders.length > 0" class="folder-count">{{ folders.length }}</span>
         </button>
@@ -229,7 +229,7 @@ function pickFolder(folderId: number) {
           aria-label="同步收藏夹"
           title="同步收藏夹"
           @click="syncFavoriteFolder">
-          <PhArrowsClockwise :size="19" :class="{ 'jm-spin': syncing }" />
+          <JmIcon name="sync" :size="19" :class="{ 'jm-spin': syncing }" />
         </button>
       </div>
 
@@ -281,7 +281,7 @@ function pickFolder(folderId: number) {
         </div>
 
         <div v-else-if="errorMessage" class="jm-empty">
-          <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
+          <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
           <strong>加载收藏失败</strong>
           <p>{{ errorMessage }}</p>
           <div class="jm-empty-actions">
@@ -305,7 +305,7 @@ function pickFolder(folderId: number) {
         <div
           v-else-if="store.getFavoriteResult && store.getFavoriteResult.list.length === 0 && pageSelected <= 1"
           class="jm-empty">
-          <div class="jm-empty-icon is-muted"><PhHeart :size="28" weight="duotone" /></div>
+          <div class="jm-empty-icon is-muted"><JmIcon name="heart" :size="28" variant="duotone" /></div>
           <strong>这里还没有收藏</strong>
           <p>在漫画详情页点收藏，或到 JM 添加收藏后回来同步。</p>
           <div class="jm-empty-actions">

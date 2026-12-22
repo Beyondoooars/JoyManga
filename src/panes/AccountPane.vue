@@ -7,7 +7,7 @@ import DailyCheckInCard from '../components/DailyCheckInCard.vue'
 import { useStore } from '../store.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { compactNumber, expProgress } from '../utils/dailyCheckIn.ts'
-import { PhCaretRight, PhCoin, PhGearSix, PhHeart, PhSignIn, PhSignOut, PhTrendUp, PhUser } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 
 const store = useStore()
 const message = useMessage()
@@ -226,14 +226,14 @@ async function clearUsernameAndPasswordInConfig() {
             <span class="hero-uid">UID {{ userProfile?.uid }} · 云端已同步</span>
           </div>
           <button type="button" class="hero-settings" aria-label="打开设置" @click="store.openSettings()">
-            <PhGearSix :size="19" weight="duotone" />
+            <JmIcon name="settings" :size="19" variant="duotone" />
           </button>
         </div>
 
         <div class="hero-stats">
           <div class="hero-stat">
             <span class="stat-value">
-              <PhCoin :size="15" weight="duotone" class="stat-coin" />
+              <JmIcon name="coin" :size="15" variant="duotone" class="stat-coin" />
               {{ compactNumber(userProfile?.coin ?? 0) }}
             </span>
             <span class="stat-label">金币</span>
@@ -241,7 +241,7 @@ async function clearUsernameAndPasswordInConfig() {
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
             <span class="stat-value">
-              <PhTrendUp :size="15" weight="duotone" class="stat-exp" />
+              <JmIcon name="trending-up" :size="15" variant="duotone" class="stat-exp" />
               {{ exp.current }}
             </span>
             <span class="stat-label">经验{{ exp.target > 0 ? ` / ${exp.target}` : '' }}</span>
@@ -249,7 +249,7 @@ async function clearUsernameAndPasswordInConfig() {
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
             <span class="stat-value">
-              <PhHeart :size="15" weight="duotone" class="stat-heart" />
+              <JmIcon name="heart" :size="15" variant="duotone" class="stat-heart" />
               {{ compactNumber(userProfile?.album_favorites ?? 0) }}
             </span>
             <span class="stat-label">云端收藏</span>
@@ -270,7 +270,7 @@ async function clearUsernameAndPasswordInConfig() {
       <DailyCheckInCard />
 
       <button type="button" class="logout-row" :disabled="loggingIn || loggingOut" @click="handleLogout">
-        <PhSignOut :size="18" />
+        <JmIcon name="log-out" :size="18" />
         <span>退出登录</span>
         <span class="logout-note">同时清除记住的账密</span>
       </button>
@@ -280,7 +280,7 @@ async function clearUsernameAndPasswordInConfig() {
     <template v-else>
       <section class="guest-hero">
         <span class="guest-mark" aria-hidden="true">
-          <PhUser :size="26" weight="duotone" />
+          <JmIcon name="user" :size="26" variant="duotone" />
         </span>
         <strong>登录 JoyManga</strong>
         <p>登录后同步云端收藏，在「发现」里一键收藏喜欢的漫画。</p>
@@ -302,7 +302,7 @@ async function clearUsernameAndPasswordInConfig() {
           <button type="button" class="clear-cred-btn" @click="clearUsernameAndPasswordInConfig">清除保存的账密</button>
         </div>
         <n-button type="primary" class="submit-login-btn" :loading="loggingIn" :disabled="loggingIn" @click="onLogin">
-          <template #icon><PhSignIn :size="18" weight="bold" /></template>
+          <template #icon><JmIcon name="log-in" :size="18" /></template>
           立即登录
         </n-button>
         <n-button v-if="loggingIn" size="small" quaternary @click="cancelLogin">取消登录</n-button>
@@ -313,9 +313,9 @@ async function clearUsernameAndPasswordInConfig() {
       </section>
 
       <button type="button" class="settings-row" @click="openSettings">
-        <PhGearSix :size="18" />
+        <JmIcon name="settings" :size="18" />
         <span>设置</span>
-        <PhCaretRight :size="16" class="row-chevron" />
+        <JmIcon name="chevron-right" :size="16" class="row-chevron" />
       </button>
     </template>
   </div>

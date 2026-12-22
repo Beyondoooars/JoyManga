@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PhArrowLeft } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 
 withDefaults(
   defineProps<{
@@ -16,7 +16,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 <template>
   <header class="page-header">
     <button type="button" class="back-btn" :aria-label="backLabel" :title="backLabel" @click="emit('back')">
-      <PhArrowLeft :size="20" weight="bold" aria-hidden="true" />
+      <JmIcon name="arrow-left" :size="20" aria-hidden="true" />
     </button>
     <div class="page-heading">
       <h1>{{ title }}</h1>

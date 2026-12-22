@@ -4,7 +4,7 @@ import { useStore } from '../../store.ts'
 import UncompletedProgresses from './components/UncompletedProgresses.vue'
 import CompletedProgresses from './components/CompletedProgresses.vue'
 import { useMessage } from 'naive-ui'
-import { PhArrowClockwise, PhWarningCircle } from '@phosphor-icons/vue'
+import JmIcon from '../../components/JmIcon.vue'
 
 const store = useStore()
 const message = useMessage()
@@ -37,10 +37,10 @@ onMounted(() => {
 <template>
   <div v-if="store.config !== undefined" class="progress-pane">
     <div v-if="taskLoadError" class="queue-error" role="alert">
-      <PhWarningCircle :size="16" weight="fill" aria-hidden="true" />
+      <JmIcon name="alert-circle" :size="16" variant="duotone" aria-hidden="true" />
       <span>{{ taskLoadError }}</span>
       <button type="button" class="queue-retry" :disabled="loadingTasks" @click="loadTaskSnapshots">
-        <PhArrowClockwise :size="14" :class="{ 'jm-spin': loadingTasks }" />
+        <JmIcon name="refresh" :size="14" :class="{ 'jm-spin': loadingTasks }" />
         重新读取
       </button>
     </div>

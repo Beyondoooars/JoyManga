@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { PhX } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 // 许可全文随应用打包，保证离线也能查看；仓库内同一份文件见 third_party/
 import converterLicense from '../../third_party/opencc-fmmseg-LICENSE.txt?raw'
 import dictionaryLicense from '../../third_party/opencc-dictionaries-LICENSE.txt?raw'
+import iconLicense from '../../third_party/iconmcp-LICENSE.txt?raw'
 
 const show = defineModel<boolean>('show', { required: true })
 
@@ -19,13 +20,21 @@ OpenCC 词典（由 opencc-fmmseg 内嵌）
 Copyright © OpenCC contributors
 Apache License 2.0
 
+IconMCP 图标（界面图标）
+Copyright (c) 2026 UI8
+MIT License
+
 ────────────────────────────────────────
 
 ${converterLicense}
 
 ────────────────────────────────────────
 
-${dictionaryLicense}`
+${dictionaryLicense}
+
+────────────────────────────────────────
+
+${iconLicense}`
 
 useBackHandler(() => {
   if (!show.value) return false
@@ -44,7 +53,7 @@ useBackHandler(() => {
           class="notices-close"
           aria-label="关闭开源许可"
           @click="show = false">
-          <PhX :size="20" aria-hidden="true" />
+          <JmIcon name="close" :size="20" aria-hidden="true" />
         </button>
       </header>
       <pre class="notices-body" tabindex="0">{{ attribution }}</pre>

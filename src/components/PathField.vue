@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PhCopy } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { copyPathWithToast } from '../utils/clipboard.ts'
 
@@ -31,7 +31,7 @@ async function copyPath() {
       :aria-label="`复制${props.label}`"
       :title="`复制${props.label}到剪贴板`"
       @click="copyPath">
-      <PhCopy :size="19" />
+      <JmIcon name="copy" :size="19" />
     </button>
   </div>
 </template>

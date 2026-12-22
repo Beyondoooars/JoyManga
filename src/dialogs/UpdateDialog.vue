@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, watch } from 'vue'
 import { NModal, NButton } from 'naive-ui'
-import { PhDownloadSimple, PhX } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useAppUpdate } from '../composables/useAppUpdate.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
 import { registerBackHandler } from '../composables/useAndroidBack.ts'
@@ -70,7 +70,7 @@ onUnmounted(() => {
         <span class="update-version">v{{ latestVersion }}</span>
         <span v-if="currentVersion" class="update-current">当前 v{{ currentVersion }}</span>
         <button type="button" class="update-close" aria-label="关闭" @click="showUpdateDialog = false">
-          <PhX :size="16" weight="bold" aria-hidden="true" />
+          <JmIcon name="close" :size="16" aria-hidden="true" />
         </button>
       </header>
 
@@ -81,7 +81,7 @@ onUnmounted(() => {
       <footer class="update-footer">
         <n-button type="primary" block class="update-action" @click="downloadUpdate">
           <template #icon>
-            <PhDownloadSimple :size="16" aria-hidden="true" />
+            <JmIcon name="download" :size="16" aria-hidden="true" />
           </template>
           {{ isAndroid ? '浏览器下载更新' : '下载新版本' }}
         </n-button>

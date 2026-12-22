@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { commands, type DownloadAllFavoritesEvent, events } from '../bindings.ts'
 import { type MessageReactive, useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
-import { PhDownloadSimple } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 import { useStore } from '../store.ts'
 
 const props = withDefaults(defineProps<{ folderId?: number }>(), { folderId: 0 })
@@ -123,7 +123,7 @@ async function run() {
     :disabled="running"
     :title="folderId === 0 ? '把全部收藏加入下载队列' : '把当前收藏夹加入下载队列'"
     @click="run">
-    <PhDownloadSimple :size="16" weight="bold" :class="{ 'jm-spin': running }" />
+    <JmIcon name="download" :size="16" :class="{ 'jm-spin': running }" />
     <span>{{ folderId === 0 ? '全部下载' : '下载本夹' }}</span>
   </button>
 </template>

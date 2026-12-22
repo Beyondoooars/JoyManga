@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PhHeart } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { useStore } from '../store.ts'
 import { getErrorMessage } from '../utils/errors.ts'
@@ -67,7 +67,7 @@ async function act() {
     :aria-pressed="selected"
     :disabled="pending"
     @click.stop="act">
-    <PhHeart :size="variant === 'icon' ? 18 : 21" :weight="selected ? 'fill' : 'regular'" />
+    <JmIcon name="heart" :size="variant === 'icon' ? 18 : 21" :variant="selected ? 'solid' : 'outline'" />
     <span v-if="variant === 'labeled'">
       {{ pending ? '处理中' : selected ? '已收藏' : !store.userProfile ? '收藏' : known === undefined ? '确认收藏' : '收藏' }}
     </span>

@@ -10,18 +10,7 @@ import { useStore } from '../../../store.ts'
 import { useDialogBack } from '../../../composables/useDialogBack.ts'
 import { useBackHandler } from '../../../composables/useAndroidBack.ts'
 import { useLongPress } from '../../../composables/useLongPress.ts'
-import {
-  PhPause,
-  PhChecks,
-  PhTrash,
-  PhCaretRight,
-  PhCloudArrowDown,
-  PhClock,
-  PhWarningCircle,
-  PhTray,
-  PhArrowClockwise,
-  PhX,
-} from '@phosphor-icons/vue'
+import JmIcon from '../../../components/JmIcon.vue'
 
 const store = useStore()
 const message = useMessage()
@@ -293,7 +282,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 <template>
   <div class="transfer-scroll">
     <div v-if="uncompletedProgresses.length === 0" class="jm-empty transfer-empty">
-      <div class="jm-empty-icon is-muted"><PhTray :size="28" weight="duotone" /></div>
+      <div class="jm-empty-icon is-muted"><JmIcon name="inbox" :size="28" variant="duotone" /></div>
       <strong>队列空空如也</strong>
       <p>在漫画详情页勾选章节，就会出现在这里。</p>
     </div>
@@ -302,38 +291,38 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
       <div class="transfer-toolbar">
         <template v-if="selectionMode">
           <button type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="clearSelection">
-            <PhX :size="13" weight="bold" />
+            <JmIcon name="close" :size="13" />
             退出
           </button>
           <span class="sel-count">已选 {{ selectedIds.size }} 个</span>
           <button type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="toggleSelectAll">
-            <PhChecks :size="13" weight="bold" />
+            <JmIcon name="checks" :size="13" />
             {{ allSelected ? '取消全选' : '全选' }}
           </button>
           <button type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeSelected">
-            <PhCaretRight :size="13" weight="bold" />
+            <JmIcon name="play" :size="13" />
             继续
           </button>
           <button type="button" class="batch-btn" :disabled="batchOperating" @click="pauseSelected">
-            <PhPause :size="13" weight="bold" />
+            <JmIcon name="pause" :size="13" />
             暂停
           </button>
           <button type="button" class="batch-btn is-danger" :disabled="batchOperating" @click="cancelSelected">
-            <PhTrash :size="13" weight="bold" />
+            <JmIcon name="trash" :size="13" />
             取消
           </button>
         </template>
         <template v-else>
           <button v-if="hasActiveTasks && !onlyFailed" type="button" class="batch-btn" :disabled="batchOperating" @click="pauseAll">
-            <PhPause :size="13" weight="bold" />
+            <JmIcon name="pause" :size="13" />
             全部暂停
           </button>
           <button v-if="hasPausedTasks && !onlyFailed" type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeAll">
-            <PhCaretRight :size="13" weight="bold" />
+            <JmIcon name="play" :size="13" />
             全部继续
           </button>
           <button v-if="hasFailedTasks" type="button" class="batch-btn is-danger" :disabled="batchOperating" @click="retryAllFailed">
-            <PhArrowClockwise :size="13" weight="bold" />
+            <JmIcon name="refresh" :size="13" />
             重试失败
           </button>
           <button v-if="hasFailedTasks || onlyFailed" type="button" class="batch-btn" :aria-pressed="onlyFailed" @click="onlyFailed = !onlyFailed">{{ onlyFailed ? '显示全部' : '只看失败' }}</button>
@@ -360,10 +349,10 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
               @pointercancel="endPress">
               <div class="task-head">
                 <span class="task-state-icon" :data-state="state">
-                  <PhCloudArrowDown v-if="state === 'Downloading'" :size="14" weight="bold" />
-                  <PhClock v-else-if="state === 'Pending'" :size="14" weight="bold" />
-                  <PhPause v-else-if="state === 'Paused'" :size="14" weight="bold" />
-                  <PhWarningCircle v-else-if="state === 'Failed'" :size="14" weight="bold" />
+                  <JmIcon name="cloud-download" v-if="state === 'Downloading'" :size="14" />
+                  <JmIcon name="clock" v-else-if="state === 'Pending'" :size="14" />
+                  <JmIcon name="pause" v-else-if="state === 'Paused'" :size="14" />
+                  <JmIcon name="alert-circle" v-else-if="state === 'Failed'" :size="14" />
                 </span>
                 <div class="task-titles">
                   <strong :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</strong>
@@ -379,9 +368,9 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                   :title="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
                   :aria-label="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
                   @click.stop="handleProgressDoubleClick(state, chapterId)">
-                  <PhPause v-if="state === 'Downloading' || state === 'Pending'" :size="13" weight="bold" />
-                  <PhCaretRight v-else-if="state === 'Paused'" :size="13" weight="fill" />
-                  <PhArrowClockwise v-else-if="state === 'Failed'" :size="13" weight="bold" />
+                  <JmIcon name="pause" v-if="state === 'Downloading' || state === 'Pending'" :size="13" />
+                  <JmIcon name="play" v-else-if="state === 'Paused'" :size="13" />
+                  <JmIcon name="refresh" v-else-if="state === 'Failed'" :size="13" />
                 </button>
               </div>
 

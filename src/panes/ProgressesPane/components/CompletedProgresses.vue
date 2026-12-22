@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { useStore } from '../../../store.ts'
 import { type Comic } from '../../../bindings.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
-import { PhBookOpen, PhCheckCircle, PhFolderOpen, PhTrash } from '@phosphor-icons/vue'
+import JmIcon from '../../../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 
 const store = useStore()
@@ -37,7 +37,7 @@ async function showComicDir(comic: Comic) {
 <template>
   <div class="completed-pane">
     <div v-if="chapterCount === 0" class="jm-empty transfer-empty">
-      <div class="jm-empty-icon is-muted"><PhCheckCircle :size="28" weight="duotone" /></div>
+      <div class="jm-empty-icon is-muted"><JmIcon name="circle-check" :size="28" variant="duotone" /></div>
       <strong>暂无已完成任务</strong>
       <p>下载完成的章节会保留在这里，方便回看。</p>
     </div>
@@ -46,7 +46,7 @@ async function showComicDir(comic: Comic) {
       <div class="completed-head">
         <span>共 {{ chapterCount }} 个已完成章节</span>
         <button type="button" class="clear-btn" @click="clearCompleted">
-          <PhTrash :size="13" />
+          <JmIcon name="trash" :size="13" />
           清空记录
         </button>
       </div>
@@ -63,7 +63,7 @@ async function showComicDir(comic: Comic) {
               </div>
               <div class="completed-actions">
                 <button type="button" class="row-action is-brand" :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`" @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
-                  <PhBookOpen :size="17" />
+                  <JmIcon name="book-open" :size="17" />
                 </button>
                 <button
                   v-if="comic.comicDownloadDir"
@@ -72,7 +72,7 @@ async function showComicDir(comic: Comic) {
                   aria-label="复制下载目录"
                   title="复制下载目录"
                   @click="showComicDir(comic)">
-                  <PhFolderOpen :size="17" />
+                  <JmIcon name="folder-open" :size="17" />
                 </button>
               </div>
             </div>

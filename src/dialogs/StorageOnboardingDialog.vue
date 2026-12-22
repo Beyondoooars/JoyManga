@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { PhFolderOpen, PhShieldCheck, PhX } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
@@ -91,12 +91,12 @@ onBeforeUnmount(clearAuthorizationWatcher)
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <section class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-header">
-        <h2 id="onboarding-title"><PhFolderOpen :size="20" aria-hidden="true" />选择漫画保存位置</h2>
-        <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false"><PhX :size="20" aria-hidden="true" /></button>
+        <h2 id="onboarding-title"><JmIcon name="folder-open" :size="20" aria-hidden="true" />选择漫画保存位置</h2>
+        <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false"><JmIcon name="close" :size="20" aria-hidden="true" /></button>
       </header>
       <div class="onboarding-body">
         <div v-if="publicStorageAvailable" class="onboarding-option">
-          <h3><PhShieldCheck :size="18" aria-hidden="true" />公共下载（推荐）</h3>
+          <h3><JmIcon name="shield-check" :size="18" aria-hidden="true" />公共下载（推荐）</h3>
           <p>漫画存到 <strong>Download/JoyManga</strong>：文件管理器直接可见，卸载应用不会删除漫画文件，方便备份。需要授予「所有文件访问」权限。</p>
         </div>
         <div class="onboarding-option">

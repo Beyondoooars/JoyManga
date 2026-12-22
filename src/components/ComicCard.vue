@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { CategoryRespData, CategorySubRespData, commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import FavoriteButton from './FavoriteButton.vue'
-import { PhCheckCircle, PhDownloadSimple, PhImageBroken } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 
@@ -85,11 +85,11 @@ watch(coverSrc, () => {
           loading="lazy"
           referrerpolicy="no-referrer"
           @error="coverFailed = true" />
-        <span v-else class="cover-fallback"><PhImageBroken :size="26" weight="duotone" /></span>
+        <span v-else class="cover-fallback"><JmIcon name="image-broken" :size="26" variant="duotone" /></span>
       </button>
 
       <span v-if="isDownloaded" class="downloaded-mark" title="已入库">
-        <PhCheckCircle :size="13" weight="fill" />
+        <JmIcon name="check" :size="13" />
       </span>
       <span v-else-if="downloadStatus === null" class="downloaded-mark is-unknown" title="本地下载状态未知">本地状态未知</span>
 
@@ -124,7 +124,7 @@ watch(coverSrc, () => {
           :title="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : '下载全部章节'"
           :aria-label="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`"
           @click.stop="downloadComic">
-          <PhDownloadSimple :size="17" weight="bold" />
+          <JmIcon name="download" :size="17" />
         </button>
       </div>
     </div>

@@ -4,7 +4,7 @@ import { commands, type GetWeeklyInfoRespData } from '../bindings.ts'
 import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
-import { PhArrowClockwise, PhCaretDown, PhWarningCircle } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { getErrorMessage } from '../utils/errors.ts'
 
 const store = useStore()
@@ -185,7 +185,7 @@ async function getWeekly() {
 
     <!-- 不可用 -->
     <div v-else-if="infoUnavailable" class="jm-empty">
-      <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
+      <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
       <strong>本周榜单还没准备好</strong>
       <p>新的精选内容稍后上线，先去搜索想看的漫画吧。</p>
       <div class="jm-empty-actions">
@@ -205,7 +205,7 @@ async function getWeekly() {
             scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单期数">
               <span>{{ activeIssueLabel || '选择期数' }}</span>
-              <PhCaretDown :size="13" weight="bold" aria-hidden="true" />
+              <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
           </n-popselect>
           <n-popselect
@@ -216,7 +216,7 @@ async function getWeekly() {
             scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单分类">
               <span>{{ activeTypeLabel || '选择分类' }}</span>
-              <PhCaretDown :size="13" weight="bold" aria-hidden="true" />
+              <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
           </n-popselect>
         </div>
@@ -227,7 +227,7 @@ async function getWeekly() {
           aria-label="刷新榜单"
           title="刷新榜单"
           @click="getWeekly">
-          <PhArrowClockwise :size="19" :class="{ 'jm-spin': loading }" />
+          <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
         </button>
       </header>
 
@@ -239,7 +239,7 @@ async function getWeekly() {
       </div>
 
       <div v-else-if="loadError && store.getWeeklyResult === undefined" class="jm-empty">
-        <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
+        <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
         <strong>获取榜单失败</strong>
         <p>{{ loadError }}</p>
         <div class="jm-empty-actions">
@@ -249,7 +249,7 @@ async function getWeekly() {
 
       <div v-else-if="store.getWeeklyResult" class="weekly-body" :aria-busy="loading">
         <div v-if="store.getWeeklyResult.list.length === 0" class="jm-empty">
-          <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
+          <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
           <strong>该期该分类暂无内容</strong>
           <p>可选择其他期数或分类。</p>
         </div>

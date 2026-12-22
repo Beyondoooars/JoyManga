@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent } from 'vue'
 import type { Component } from 'vue'
 import { useMessage } from 'naive-ui'
-import { PhBooks, PhCompass, PhDownloadSimple, PhHeart, PhUser } from '@phosphor-icons/vue'
+import JmIcon from './components/JmIcon.vue'
 import { useStore } from './store.ts'
 import icon from './assets/icon.png'
 import type { CurrentTabName } from './types.ts'
@@ -106,7 +106,7 @@ const {
           class="download-chip"
           :aria-label="`${store.activeDownloadCount} 个章节正在下载，查看传输`"
           @click="store.openTransfers()">
-          <PhDownloadSimple :size="15" weight="bold" />
+          <JmIcon name="download" :size="15" />
           <span class="download-chip-count">{{ store.activeDownloadCount }}</span>
           <span v-if="store.downloadSpeed" class="download-chip-speed">{{ store.downloadSpeed }}</span>
         </button>
@@ -146,7 +146,7 @@ const {
         :class="{ 'is-active': store.currentTabName === 'search' }"
         :aria-current="store.currentTabName === 'search' ? 'page' : undefined"
         @click="navigateToTab('search')">
-        <span class="tab-icon"><PhCompass :size="23" :weight="store.currentTabName === 'search' ? 'fill' : 'regular'" /></span>
+        <span class="tab-icon"><JmIcon name="compass" :size="23" :variant="store.currentTabName === 'search' ? 'duotone' : 'outline'" /></span>
         <span class="tab-label">发现</span>
       </button>
 
@@ -156,7 +156,7 @@ const {
         :class="{ 'is-active': store.currentTabName === 'favorite' }"
         :aria-current="store.currentTabName === 'favorite' ? 'page' : undefined"
         @click="navigateToTab('favorite')">
-        <span class="tab-icon"><PhHeart :size="23" :weight="store.currentTabName === 'favorite' ? 'fill' : 'regular'" /></span>
+        <span class="tab-icon"><JmIcon name="heart" :size="23" :variant="store.currentTabName === 'favorite' ? 'duotone' : 'outline'" /></span>
         <span class="tab-label">收藏</span>
       </button>
 
@@ -167,7 +167,7 @@ const {
         :aria-current="store.currentTabName === 'downloaded' ? 'page' : undefined"
         @click="navigateToTab('downloaded')">
         <span class="tab-icon">
-          <PhBooks :size="23" :weight="store.currentTabName === 'downloaded' ? 'fill' : 'regular'" />
+          <JmIcon name="books" :size="23" :variant="store.currentTabName === 'downloaded' ? 'duotone' : 'outline'" />
           <span v-if="store.activeDownloadCount > 0" class="tab-badge">{{ store.activeDownloadCount > 99 ? '99+' : store.activeDownloadCount }}</span>
         </span>
         <span class="tab-label">书库</span>
@@ -179,7 +179,7 @@ const {
         :class="{ 'is-active': store.currentTabName === 'account' }"
         :aria-current="store.currentTabName === 'account' ? 'page' : undefined"
         @click="navigateToTab('account')">
-        <span class="tab-icon"><PhUser :size="23" :weight="store.currentTabName === 'account' ? 'fill' : 'regular'" /></span>
+        <span class="tab-icon"><JmIcon name="user" :size="23" :variant="store.currentTabName === 'account' ? 'duotone' : 'outline'" /></span>
         <span class="tab-label">我的</span>
       </button>
     </nav>

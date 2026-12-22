@@ -3,7 +3,7 @@ import FavoriteButton from '../components/FavoriteButton.vue'
 import { computed, ref, watch, watchEffect } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../bindings.ts'
 import { useStore } from '../store.ts'
-import { PhArrowClockwise, PhArrowLeft, PhBookOpen, PhDownloadSimple, PhFolderOpen } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { copyPathWithToast } from '../utils/clipboard.ts'
@@ -246,7 +246,7 @@ function isDownloading(state: State) {
         title="返回列表"
         aria-label="返回列表"
         @click="handleBack">
-        <PhArrowLeft :size="20" weight="bold" />
+        <JmIcon name="arrow-left" :size="20" />
       </button>
 
       <!-- 作品信息卡 -->
@@ -362,7 +362,7 @@ function isDownloading(state: State) {
             :initial-state="store.pickedComic.is_favorite"
             :initial-epoch="store.pickedComicFavoriteEpoch" />
           <button type="button" class="jm-icon-btn" title="刷新章节" aria-label="刷新章节" :disabled="refreshing" @click="refreshChapters">
-            <PhArrowClockwise :size="19" :class="{ 'jm-spin': refreshing }" />
+            <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': refreshing }" />
           </button>
           <button
             v-if="comicDownloaded && store.pickedComic.comicDownloadDir"
@@ -371,7 +371,7 @@ function isDownloading(state: State) {
             title="复制下载目录"
             aria-label="复制下载目录"
             @click="copyComicDownloadDir">
-            <PhFolderOpen :size="19" />
+            <JmIcon name="folder-open" :size="19" />
           </button>
         </div>
 
@@ -381,7 +381,7 @@ function isDownloading(state: State) {
           class="dock-cta-btn is-download"
           :disabled="downloadingSelected"
           @click="downloadChapters">
-          <PhDownloadSimple :size="18" weight="bold" />
+          <JmIcon name="download" :size="18" />
           <span>{{ downloadingSelected ? '正在加入…' : `下载勾选 (${checkedIds.length})` }}</span>
         </button>
         <button
@@ -390,7 +390,7 @@ function isDownloading(state: State) {
           class="dock-cta-btn is-read"
           :disabled="store.isArchiving(store.pickedComic.id)"
           @click="openFirstDownloadedChapterReader">
-          <PhBookOpen :size="18" weight="bold" />
+          <JmIcon name="book-open" :size="18" />
           <span>{{ hasReadingProgress ? '继续阅读' : '开始阅读' }}</span>
         </button>
         <button
@@ -398,7 +398,7 @@ function isDownloading(state: State) {
           type="button"
           class="dock-cta-btn is-download"
           @click="toggleSelectAllUndownloaded">
-          <PhDownloadSimple :size="18" weight="bold" />
+          <JmIcon name="download" :size="18" />
           <span>选择章节下载</span>
         </button>
       </nav>

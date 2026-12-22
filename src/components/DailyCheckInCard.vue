@@ -12,7 +12,7 @@ import {
   isTodayDate,
   monthlyCheckInText,
 } from '../utils/dailyCheckIn.ts'
-import { PhArrowClockwise, PhCheck, PhCoin, PhGift, PhTrendUp } from '@phosphor-icons/vue'
+import JmIcon from './JmIcon.vue'
 
 const store = useStore()
 const message = useMessage()
@@ -141,7 +141,7 @@ function dayClass(day: DailyCheckInRecordDay) {
   <section class="check-in-card">
     <header class="check-in-head">
       <div class="check-in-title">
-        <PhGift :size="17" weight="duotone" class="check-in-icon" />
+        <JmIcon name="gift" :size="17" variant="duotone" class="check-in-icon" />
         <h4>{{ state?.eventName || '每日签到' }}</h4>
         <span v-if="progressText" class="check-in-progress">{{ progressText }}</span>
       </div>
@@ -152,7 +152,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         aria-label="刷新签到状态"
         :disabled="loading || signing"
         @click="load">
-        <PhArrowClockwise :size="15" :class="{ spinning: loading }" />
+        <JmIcon name="refresh" :size="15" :class="{ spinning: loading }" />
       </button>
     </header>
 
@@ -176,8 +176,8 @@ function dayClass(day: DailyCheckInRecordDay) {
               class="check-in-day"
               :class="dayClass(day)"
               :title="`${day.date} 日${day.signed === true ? ' · 已签到' : day.bonus ? ' · 奖励日' : ''}`">
-              <PhCheck v-if="day.signed === true" :size="13" weight="bold" />
-              <PhGift v-else-if="day.bonus" :size="12" weight="duotone" />
+              <JmIcon name="check" v-if="day.signed === true" :size="13" />
+              <JmIcon name="gift" v-else-if="day.bonus" :size="12" variant="duotone" />
               <template v-else>{{ day.date }}</template>
             </span>
           </template>
@@ -190,13 +190,13 @@ function dayClass(day: DailyCheckInRecordDay) {
         </div>
         <div class="check-in-bonus-legend">
           <span>
-            <PhCoin :size="13" weight="duotone" />
+            <JmIcon name="coin" :size="13" variant="duotone" />
             连签 3 天
             <template v-if="state.threeDaysCoin">+{{ state.threeDaysCoin }}</template>
             <template v-if="state.threeDaysExp">/{{ state.threeDaysExp }} exp</template>
           </span>
           <span>
-            <PhTrendUp :size="13" weight="duotone" />
+            <JmIcon name="trending-up" :size="13" variant="duotone" />
             连签 7 天
             <template v-if="state.sevenDaysCoin">+{{ state.sevenDaysCoin }}</template>
             <template v-if="state.sevenDaysExp">/{{ state.sevenDaysExp }} exp</template>

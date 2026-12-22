@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { type ArchiveStage, type Comic, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { PhArchive, PhCheck, PhDotsThree, PhFolderOpen, PhImage, PhTrash } from '@phosphor-icons/vue'
+import JmIcon from '../../../components/JmIcon.vue'
 import { computed, h, ref, watch } from 'vue'
 import { NDropdown, useMessage } from 'naive-ui'
 import { isMergeableComic, localChapters } from '../../../utils/mergeableComics.ts'
@@ -118,15 +118,15 @@ useBackHandler(() => {
 }, 30)
 
 const menuOptions = computed(() => [
-  { label: '复制下载目录', key: 'dir', icon: () => h(PhFolderOpen, { size: 16 }) },
+  { label: '复制下载目录', key: 'dir', icon: () => h(JmIcon, { name: 'folder-open', size: 16 }) },
   ...(isMergeableComic(props.comic)
-    ? [{ label: archiving.value ? '正在整理…' : '整理为整本 CBZ', key: 'merge', disabled: archiving.value || merging.value, icon: () => h(PhArchive, { size: 16 }) }]
+    ? [{ label: archiving.value ? '正在整理…' : '整理为整本 CBZ', key: 'merge', disabled: archiving.value || merging.value, icon: () => h(JmIcon, { name: 'archive', size: 16 }) }]
     : []),
-  { label: '选择', key: 'select', icon: () => h(PhCheck, { size: 16 }) },
+  { label: '选择', key: 'select', icon: () => h(JmIcon, { name: 'check', size: 16 }) },
   {
     label: '删除',
     key: 'delete',
-    icon: () => h(PhTrash, { size: 16 }),
+    icon: () => h(JmIcon, { name: 'trash', size: 16 }),
     props: { style: 'color: var(--jm-danger)' },
   },
 ])
@@ -216,7 +216,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
         referrerpolicy="no-referrer"
         @error="coverFailed = true" />
       <span v-else class="tile-placeholder">
-        <PhImage :size="24" weight="duotone" />
+        <JmIcon name="image" :size="24" variant="duotone" />
       </span>
 
       <span v-if="selectionMode" class="tile-check" :class="{ 'is-on': checked }" aria-hidden="true"></span>
@@ -239,7 +239,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
         </div>
       </div>
       <button v-if="!selectionMode" type="button" class="tile-more" aria-label="更多操作" title="更多操作" @click="openMenu">
-        <PhDotsThree :size="17" weight="bold" />
+        <JmIcon name="more" :size="17" />
       </button>
     </div>
 

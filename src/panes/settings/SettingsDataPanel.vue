@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRaw, watch } from 'vue'
-import { PhCaretRight } from '@phosphor-icons/vue'
+import JmIcon from '../../components/JmIcon.vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { commands, type LogLevel, type Value } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
@@ -222,7 +222,7 @@ watch(advancedData, (open) => {
           <strong>导出备份</strong>
           <span>设置、任务、阅读进度与书签，不含漫画文件和账号密码</span>
         </div>
-        <PhCaretRight v-if="dataBusy !== 'backup'" :size="16" aria-hidden="true" />
+        <JmIcon name="chevron-right" v-if="dataBusy !== 'backup'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="restore">
@@ -230,7 +230,7 @@ watch(advancedData, (open) => {
           <strong>恢复备份</strong>
           <span>从备份还原设置、任务、阅读进度与归档设置</span>
         </div>
-        <PhCaretRight v-if="dataBusy !== 'restore'" :size="16" aria-hidden="true" />
+        <JmIcon name="chevron-right" v-if="dataBusy !== 'restore'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="clearCache">
@@ -238,7 +238,7 @@ watch(advancedData, (open) => {
           <strong>清理缓存</strong>
           <span>漫画与阅读记录保留</span>
         </div>
-        <PhCaretRight v-if="dataBusy !== 'cache'" :size="16" aria-hidden="true" />
+        <JmIcon name="chevron-right" v-if="dataBusy !== 'cache'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="exportLogs">
@@ -246,7 +246,7 @@ watch(advancedData, (open) => {
           <strong>导出诊断包</strong>
           <span>日志、任务与脱敏配置，保存到书库 logs</span>
         </div>
-        <PhCaretRight v-if="dataBusy !== 'logs'" :size="16" aria-hidden="true" />
+        <JmIcon name="chevron-right" v-if="dataBusy !== 'logs'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
     </section>
@@ -261,7 +261,7 @@ watch(advancedData, (open) => {
           <strong>更多维护</strong>
           <span>日志等级、清理日志、重置设置</span>
         </div>
-        <PhCaretRight :size="16" class="chevron" :class="{ expanded: advancedData }" aria-hidden="true" />
+        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: advancedData }" aria-hidden="true" />
       </button>
       <div v-if="advancedData" class="field-stack">
         <div class="field">

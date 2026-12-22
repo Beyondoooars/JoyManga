@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PhCaretDown, PhCaretRight } from '@phosphor-icons/vue'
+import JmIcon from '../../../components/JmIcon.vue'
 import type { TransferGroup } from '../../../utils/transferGroups.ts'
 
 const props = defineProps<{ group: TransferGroup; onlyFailed?: boolean; completedTab?: boolean }>()
@@ -28,7 +28,7 @@ function showFailures() {
   <section class="transfer-group">
     <div class="group-heading">
       <button type="button" class="group-toggle" :aria-expanded="!!open" :disabled="onlyFailed" @click="toggle">
-        <component :is="open ? PhCaretDown : PhCaretRight" :size="15" />
+        <JmIcon :name="open ? 'chevron-down' : 'chevron-right'" :size="15" />
         <span class="group-copy"><strong>{{ group.title }}</strong><small>队列中 {{ group.completed }}/{{ group.total }} 话完成</small></span>
       </button>
       <button v-if="!completedTab && group.failed" type="button" class="group-failures" :aria-label="`查看《${group.title}》失败的 ${group.failed} 话`" @click="showFailures">{{ group.failed }} 话失败</button>

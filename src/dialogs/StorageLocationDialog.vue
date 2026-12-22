@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { PhArrowLeft, PhFolder, PhFolderPlus, PhX } from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { commands, type DirectoryEntry } from '../bindings.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
@@ -147,12 +147,12 @@ async function createFolder() {
     <section class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
       <header class="storage-header">
         <h2 id="storage-title">选择漫画保存位置</h2>
-        <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false"><PhX :size="20" aria-hidden="true" /></button>
+        <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false"><JmIcon name="close" :size="20" aria-hidden="true" /></button>
       </header>
       <div class="storage-scroll" role="region" aria-label="目录浏览" tabindex="0">
         <div class="storage-toolbar">
           <button class="storage-back" type="button" :disabled="currentPath === STORAGE_ROOT || loading || selecting || folderCreating" aria-label="返回上一级目录" @click="navigate(parentPath(currentPath))">
-            <PhArrowLeft :size="18" aria-hidden="true" /><span>上一级</span>
+            <JmIcon name="arrow-left" :size="18" aria-hidden="true" /><span>上一级</span>
           </button>
           <p class="storage-path" aria-label="当前所在目录">{{ currentPath }}</p>
         </div>
@@ -163,7 +163,7 @@ async function createFolder() {
         <ul v-if="entries.length" class="storage-list" aria-label="子目录列表">
           <li v-for="entry in entries" :key="entry.path">
             <button type="button" class="storage-entry" :disabled="loading || selecting || folderCreating" :aria-label="`进入文件夹 ${entry.name}`" @click="navigate(entry.path)">
-              <PhFolder :size="20" aria-hidden="true" />
+              <JmIcon name="folder" :size="20" aria-hidden="true" />
               <span>{{ entry.name }}</span>
             </button>
           </li>
@@ -178,7 +178,7 @@ async function createFolder() {
         </div>
         <div class="storage-actions">
           <n-button secondary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
-            <template #icon><PhFolderPlus :size="16" aria-hidden="true" /></template>
+            <template #icon><JmIcon name="folder-plus" :size="16" aria-hidden="true" /></template>
             新建文件夹
           </n-button>
           <n-button type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">选择此目录</n-button>

@@ -9,14 +9,7 @@ import {
 import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import WeeklyPane from './WeeklyPane.vue'
-import {
-  PhArrowLeft,
-  PhArrowRight,
-  PhClockCounterClockwise,
-  PhSparkle,
-  PhWarningCircle,
-  PhX,
-} from '@phosphor-icons/vue'
+import JmIcon from '../components/JmIcon.vue'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { getErrorMessage } from '../utils/errors.ts'
@@ -481,13 +474,13 @@ function goToPage(page: number) {
           class="search-clear"
           aria-label="清空搜索"
           @click="clearSearch">
-          <PhX :size="16" weight="bold" />
+          <JmIcon name="close" :size="16" />
         </button>
       </div>
 
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
         <div class="history-head">
-          <span><PhClockCounterClockwise :size="14" weight="bold" /> 最近搜索</span>
+          <span><JmIcon name="history" :size="14" /> 最近搜索</span>
           <button type="button" class="jm-link" @mousedown.prevent="clearHistory">清空</button>
         </div>
         <div class="history-chips">
@@ -511,7 +504,7 @@ function goToPage(page: number) {
       <!-- 搜索结果 -->
       <template v-else>
         <div v-if="currentSession === null" class="jm-empty">
-          <div class="jm-empty-icon"><PhSparkle :size="28" weight="duotone" /></div>
+          <div class="jm-empty-icon"><JmIcon name="sparkle" :size="28" variant="duotone" /></div>
           <strong>找到下一部想看的漫画</strong>
           <p>输入标题、作者，或直接粘贴 JM 编号。</p>
         </div>
@@ -565,7 +558,7 @@ function goToPage(page: number) {
           </div>
 
           <div v-if="fatalError !== null" class="jm-empty">
-            <div class="jm-empty-icon is-muted"><PhWarningCircle :size="28" weight="duotone" /></div>
+            <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
             <strong>搜索失败</strong>
             <p>{{ fatalError }}</p>
             <div class="empty-actions">
@@ -634,7 +627,7 @@ function goToPage(page: number) {
                 :disabled="searchPage <= 1 || searching"
                 aria-label="上一页"
                 @click="goToPage(searchPage - 1)">
-                <PhArrowLeft :size="17" weight="bold" />
+                <JmIcon name="arrow-left" :size="17" />
               </button>
               <span class="pager-info">
                 <template v-if="isExhausted">{{ searchPage }} / {{ pageCount }}</template>
@@ -646,7 +639,7 @@ function goToPage(page: number) {
                 :disabled="!hasNextPage || searching"
                 aria-label="下一页"
                 @click="goToPage(searchPage + 1)">
-                <PhArrowRight :size="17" weight="bold" />
+                <JmIcon name="arrow-right" :size="17" />
               </button>
             </nav>
           </template>

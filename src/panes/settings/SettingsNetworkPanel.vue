@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { PhArrowClockwise, PhCaretRight } from '@phosphor-icons/vue'
+import JmIcon from '../../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import {
   commands,
@@ -316,7 +316,7 @@ async function checkNetwork() {
           <strong>手动设置线路</strong>
           <span>加载异常时更换</span>
         </div>
-        <PhCaretRight :size="16" class="chevron" :class="{ expanded: manualNetwork }" aria-hidden="true" />
+        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: manualNetwork }" aria-hidden="true" />
       </button>
       <div v-if="manualNetwork" class="field-stack">
         <div class="speed-test">
@@ -370,7 +370,7 @@ async function checkNetwork() {
             placeholder="图片服务器域名，不含 https://" />
         </div>
         <n-button secondary :loading="checking" @click="checkNetwork">
-          <template #icon><PhArrowClockwise :size="16" aria-hidden="true" /></template>
+          <template #icon><JmIcon name="refresh" :size="16" aria-hidden="true" /></template>
           检查连接
         </n-button>
         <n-alert v-if="networkError" type="error" :show-icon="false">{{ networkError }}</n-alert>
@@ -405,7 +405,7 @@ async function checkNetwork() {
             {{ proxyMode === 'Custom' ? '手动 HTTP 代理' : proxyMode === 'NoProxy' ? '直接连接' : '跟随系统' }}
           </span>
         </div>
-        <PhCaretRight :size="16" class="chevron" :class="{ expanded: advancedNetwork }" aria-hidden="true" />
+        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: advancedNetwork }" aria-hidden="true" />
       </button>
       <div v-if="advancedNetwork" class="field-stack">
         <n-select v-model:value="proxyMode" :options="proxyOptions" />
