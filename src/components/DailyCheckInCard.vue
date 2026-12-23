@@ -196,7 +196,7 @@ function dayClass(day: DailyCheckInRecordDay) {
             <template v-if="state.threeDaysExp">/{{ state.threeDaysExp }} exp</template>
           </span>
           <span>
-            <JmIcon name="trending-up" :size="13" variant="duotone" />
+            <JmIcon name="trending-up" :size="13" />
             连签 7 天
             <template v-if="state.sevenDaysCoin">+{{ state.sevenDaysCoin }}</template>
             <template v-if="state.sevenDaysExp">/{{ state.sevenDaysExp }} exp</template>

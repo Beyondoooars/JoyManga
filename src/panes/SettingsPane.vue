@@ -209,7 +209,7 @@ const readingSummary = computed(() => {
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'network'">
-            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
+            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" /></span>
             <div class="nav-copy">
               <strong>网络</strong>
               <span>{{ domainStatus ? domainStatus.message : '正在读取线路状态…' }}</span>

@@ -241,7 +241,7 @@ async function clearUsernameAndPasswordInConfig() {
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
             <span class="stat-value">
-              <JmIcon name="trending-up" :size="15" variant="duotone" class="stat-exp" />
+              <JmIcon name="trending-up" :size="15" class="stat-exp" />
               {{ exp.current }}
             </span>
             <span class="stat-label">经验{{ exp.target > 0 ? ` / ${exp.target}` : '' }}</span>
