@@ -72,6 +72,14 @@ impl JmClient {
         self.updated_api_domains.read().clone()
     }
 
+    /// 手动强制刷新动态域名池：绕过 10 分钟节流，清空历史冷却与上次成功绑定。
+    pub async fn force_refresh_api_domains(&self) -> Vec<String> {
+        *self.domain_refresh_at.write() = None;
+        *self.last_success_domain.write() = None;
+        self.domain_health.clear();
+        self.refresh_api_domains().await
+    }
+
     /// 全部候选线路失败后调用：后台静默重新解析域名列表，供后续请求与自动重试使用。
     /// 10 分钟节流内的重复调用只做快速检查，不产生额外网络请求。
     pub(super) fn spawn_domain_refresh_in_background(&self) {
@@ -169,12 +177,12 @@ fn build_api_domain_candidates(
             push_unique(&mut list, last);
         }
     }
-    // 只有当动态列表为空，或当前配置预设仍在官方最新列表中且未持续失效时，
-    // 才把配置线路放在动态域名前面；已从官方列表淘汰的预设退为兜底，
-    // 避免冷启动或换网后总是先撞一遍停放/过期域名。
+    // 自动优选模式不强行将任一静态预设钉在动态列表前面，完全交由动态池与健康度/延迟择优；
+    // 用户显式选中某条预设线路（Domain1..5）时，若动态列表为空或该预设仍在动态列表内且未失效，则优先该线路。
     let current_in_updated = updated_domains.iter().any(|domain| domain == current);
-    let prefer_current =
-        (updated_domains.is_empty() || current_in_updated) && !domain_health.is_failing(current);
+    let prefer_current = mode != ApiDomainMode::Auto
+        && (updated_domains.is_empty() || current_in_updated)
+        && !domain_health.is_failing(current);
     if prefer_current {
         push_unique(&mut list, current);
     }
@@ -468,5 +476,31 @@ mod tests {
         assert_eq!(demoted[0], "www.cdnutc.cc");
         let btd_pos = demoted.iter().position(|d| d == "www.cdnbtd.cc").unwrap();
         assert!(btd_pos > 0);
+    }
+
+    #[test]
+    fn auto_mode_prioritizes_fastest_dynamic_domain_without_pinning_static_preset() {
+        let health = DomainHealthStore::new();
+        let updated = vec!["www.cdnutc.cc".to_string(), "www.cdnbtd.cc".to_string()];
+        // Auto 模式下即使 current 为 www.cdnbtd.cc 且在动态池中，也不强钉首位，按动态池与延迟择优
+        let initial = build_api_domain_candidates(
+            ApiDomainMode::Auto,
+            "www.cdnbtd.cc",
+            None,
+            &updated,
+            &health,
+        );
+        assert_eq!(initial[0], "www.cdnutc.cc");
+
+        health.record_success("www.cdnutc.cc", Duration::from_millis(240));
+        health.record_success("www.cdnbtd.cc", Duration::from_millis(65));
+        let by_latency = build_api_domain_candidates(
+            ApiDomainMode::Auto,
+            "www.cdnbtd.cc",
+            None,
+            &updated,
+            &health,
+        );
+        assert_eq!(by_latency[0], "www.cdnbtd.cc");
     }
 }

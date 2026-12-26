@@ -33,6 +33,16 @@ function page(path, index) {
 
 self.addEventListener('fetch', (event) => {
   const { pathname } = new URL(event.request.url)
+  const decodedPath = decodeURIComponent(pathname)
+  const proxiedCoverMatch = decodedPath.match(/^\/__online_cover__\/(\d+)$/)
+  if (proxiedCoverMatch) {
+    event.respondWith(
+      new Response(cover(Number(proxiedCoverMatch[1])), {
+        headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' },
+      }),
+    )
+    return
+  }
   const coverMatch = pathname.match(/\/media\/albums\/(-?\d+)_3x4\.jpg$/)
   if (coverMatch) {
     event.respondWith(

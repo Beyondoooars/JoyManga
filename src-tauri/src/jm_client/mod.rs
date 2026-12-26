@@ -865,8 +865,10 @@ impl JmClient {
     ) -> anyhow::Result<LoginRespData> {
         // 登录客户端在开始时按当时的 VPN/代理路径构建；路径变化后整轮结果作废。
         let network_epoch = crate::network_state::network_epoch();
+        let login_timeout =
+            Duration::from_secs(u64::from(config.network_timeout_secs.clamp(8, 35)));
         let client = config
-            .apply_proxy(jm_api_client_builder(Duration::from_secs(12)))?
+            .apply_proxy(jm_api_client_builder(login_timeout))?
             .build()?;
         let form = json!({"username": username.trim(), "password": password});
         let candidates = self.api_domain_candidates();
@@ -926,9 +928,11 @@ impl JmClient {
                         candidate,
                         attempt_started.elapsed(),
                     );
-                    // 成功线路对应内置预设时同步保存该模式；动态域名只记入内存，
-                    // 之后的请求会自动优先复用这条可用线路。
-                    let mode = if candidate == &config.get_api_domain() {
+                    // 自动优选模式下保持 Auto，不把配置锁定到单条预设；
+                    // 用户手动选某条预设时，若换线落到另一内置预设则同步该预设。
+                    let mode = if config.api_domain_mode == ApiDomainMode::Auto
+                        || candidate == &config.get_api_domain()
+                    {
                         config.api_domain_mode
                     } else {
                         preset_mode_for_domain(candidate).unwrap_or(config.api_domain_mode)
@@ -1008,10 +1012,12 @@ impl JmClient {
         let config = self.app.get_config();
         {
             let current = config.read();
-            let settings_unchanged = current.get_api_domain() == base.get_api_domain()
+            let settings_unchanged = current.api_domain_mode == base.api_domain_mode
+                && current.get_api_domain() == base.get_api_domain()
                 && current.proxy_mode == base.proxy_mode
                 && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port;
+                && current.proxy_port == base.proxy_port
+                && current.bypass_proxy_when_vpn == base.bypass_proxy_when_vpn;
             if !settings_unchanged {
                 return Err(crate::errors::login_settings_changed());
             }
@@ -1027,10 +1033,12 @@ impl JmClient {
                 return Err(self.cancelled_login_error(generation));
             }
             let current = config.read().clone();
-            let network_unchanged = current.get_api_domain() == base.get_api_domain()
+            let network_unchanged = current.api_domain_mode == base.api_domain_mode
+                && current.get_api_domain() == base.get_api_domain()
                 && current.proxy_mode == base.proxy_mode
                 && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port;
+                && current.proxy_port == base.proxy_port
+                && current.bypass_proxy_when_vpn == base.bypass_proxy_when_vpn;
             if !network_unchanged {
                 return Err(crate::errors::login_settings_changed());
             }
@@ -1665,9 +1673,11 @@ async fn read_limited_image_body(http_resp: reqwest::Response) -> anyhow::Result
 }
 
 pub(super) fn timed_client_builder(total_timeout: Duration) -> reqwest::ClientBuilder {
+    let connect_secs = (total_timeout.as_secs() / 2).clamp(4, 15);
+    let read_secs = total_timeout.as_secs().saturating_add(10).clamp(15, 45);
     crate::tls::client_builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(read_secs))
         .timeout(total_timeout)
 }
 
@@ -1697,10 +1707,11 @@ fn create_api_reqwest_client(app: &AppHandle) -> reqwest::Client {
 }
 
 fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
-    let builder = jm_api_client_builder(Duration::from_secs(20));
-    app.get_config()
-        .read()
-        .apply_proxy_best_effort(builder, "JmClient")
+    let config = app.get_config();
+    let config = config.read();
+    let timeout = Duration::from_secs(u64::from(config.network_timeout_secs.clamp(5, 60)));
+    let builder = jm_api_client_builder(timeout);
+    config.apply_proxy_best_effort(builder, "JmClient")
 }
 
 pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {

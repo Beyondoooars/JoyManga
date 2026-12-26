@@ -59,6 +59,8 @@ static IMPORTED_CBZ_INDEX: OnceLock<Mutex<Option<ImportedCbzIndex>>> = OnceLock:
 
 /// 前端读取页面图片使用的自定义协议；Android 上地址为 `http://jmimg.localhost/<path>`。
 pub const IMAGE_SCHEME: &str = "jmimg";
+/// 在线漫画封面代理前缀：开启手动 HTTP/SOCKS5 代理或直连封面失败时，经 Rust 客户端与本地磁盘缓存加载。
+pub const ONLINE_COVER_PREFIX: &str = "__online_cover__/";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -437,6 +439,109 @@ pub(crate) mod thumb_cache {
     }
 }
 
+pub(crate) mod online_cover_cache {
+    use std::path::{Path, PathBuf};
+
+    use crate::disk_cache::DiskCache;
+
+    static CACHE: DiskCache = DiskCache::new(600, 64, "img", false);
+
+    pub fn set_dir(dir: Option<PathBuf>) {
+        CACHE.set_dir(dir);
+    }
+
+    pub fn dir() -> Option<PathBuf> {
+        CACHE.dir()
+    }
+
+    pub fn read(comic_id: i64) -> Option<Vec<u8>> {
+        if comic_id <= 0 {
+            return None;
+        }
+        let key = format!("album-{comic_id}");
+        let (cache_path, bytes) = CACHE.read_raw(Path::new(&key), (comic_id as u64, 0), &[])?;
+        if super::sniffed_mime(&bytes).is_some() {
+            DiskCache::touch(&cache_path);
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    pub fn write(comic_id: i64, bytes: &[u8]) {
+        if comic_id <= 0 {
+            return;
+        }
+        let key = format!("album-{comic_id}");
+        CACHE.write_raw(Path::new(&key), (comic_id as u64, 0), &[], bytes);
+    }
+}
+
+pub fn parse_online_cover_comic_id(request: &tauri::http::Request<Vec<u8>>) -> Option<i64> {
+    let url = tauri::Url::parse(&request.uri().to_string()).ok()?;
+    let decoded = image_path_from_url(&url).ok()?;
+    let id_str = decoded.strip_prefix(ONLINE_COVER_PREFIX)?;
+    id_str.parse::<i64>().ok().filter(|&id| id > 0)
+}
+
+pub async fn serve_online_cover(app: &AppHandle, comic_id: i64) -> tauri::http::Response<Vec<u8>> {
+    let respond = |status: u16, mime: &str, body: Vec<u8>| {
+        let cache_control = if status == 200 {
+            "private, max-age=600"
+        } else {
+            "no-store"
+        };
+        tauri::http::Response::builder()
+            .status(status)
+            .header(tauri::http::header::CONTENT_TYPE, mime)
+            .header(tauri::http::header::CACHE_CONTROL, cache_control)
+            .header("X-Content-Type-Options", "nosniff")
+            .body(body)
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+    };
+    if let Some(cached) = online_cover_cache::read(comic_id) {
+        if let Some(mime) = sniffed_mime(&cached) {
+            return respond(200, mime, cached);
+        }
+    }
+    static ONLINE_COVER_SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    let sem = ONLINE_COVER_SEM.get_or_init(|| tokio::sync::Semaphore::new(6));
+    let Ok(_permit) = sem.acquire().await else {
+        return respond(503, "text/plain; charset=utf-8", b"unavailable".to_vec());
+    };
+    if let Some(cached) = online_cover_cache::read(comic_id) {
+        if let Some(mime) = sniffed_mime(&cached) {
+            return respond(200, mime, cached);
+        }
+    }
+    let domains = {
+        let config = app.get_config();
+        let cfg = config.read();
+        let mut list = vec![cfg.get_image_domain()];
+        if cfg.image_auto_failover {
+            list.extend(cfg.fallback_image_domains().into_iter().take(2));
+        }
+        list
+    };
+    let client = app.get_jm_client();
+    for domain in domains {
+        let url = format!("https://{domain}/media/albums/{comic_id}_3x4.jpg");
+        if let Ok(crate::jm_client::ImageResponse::Downloaded { data, .. }) =
+            client.get_img_data_and_format(&url, None).await
+        {
+            if let Some(mime) = sniffed_mime(&data) {
+                online_cover_cache::write(comic_id, &data);
+                return respond(200, mime, data.to_vec());
+            }
+        }
+    }
+    respond(
+        404,
+        "text/plain; charset=utf-8",
+        b"cover unavailable".to_vec(),
+    )
+}
+
 /// 判断 CBZ 是否来自「导入」：书库记录里登记过的外部归档。
 ///
 /// 阅读时每页都会调用，所以结果按记录文件的修改时间缓存，避免逐页同步读盘。
@@ -697,6 +802,34 @@ mod tests {
     fn image_url_rejects_other_schemes() {
         let url = tauri::Url::parse("http://localhost/a.cbz").unwrap();
         assert!(image_path_from_url(&url).is_err());
+    }
+
+    #[test]
+    fn online_cover_url_parses_only_positive_numeric_comic_ids() {
+        let valid = tauri::http::Request::builder()
+            .uri("jmimg://localhost/__online_cover__%2F350234")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(parse_online_cover_comic_id(&valid), Some(350234));
+
+        let unencoded = tauri::http::Request::builder()
+            .uri("jmimg://localhost/__online_cover__/422866")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(parse_online_cover_comic_id(&unencoded), Some(422866));
+
+        for invalid_uri in [
+            "jmimg://localhost/__online_cover__/0",
+            "jmimg://localhost/__online_cover__/-12",
+            "jmimg://localhost/__online_cover__/350234/../../etc",
+            "jmimg://localhost/storage/emulated/0/book.cbz",
+        ] {
+            let req = tauri::http::Request::builder()
+                .uri(invalid_uri)
+                .body(Vec::new())
+                .unwrap();
+            assert_eq!(parse_online_cover_comic_id(&req), None, "{invalid_uri}");
+        }
     }
 
     #[test]

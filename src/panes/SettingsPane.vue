@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
-import JmBrandLogo from '../components/JmBrandLogo.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
-import { type NetworkProbe, type ReadingDirection, type ReadingMode } from '../bindings.ts'
+import {
+  type NetworkProbe,
+  type ReaderFitMode,
+  type ReadingDirection,
+  type ReadingMode,
+  type SearchSort,
+} from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'
 import { isAndroid as isAndroidDevice } from '../composables/useIsMobile.ts'
-import { useAppUpdate } from '../composables/useAppUpdate.ts'
 import { getErrorMessage } from '../utils/errors.ts'
+import { formatNetworkSummary } from '../utils/networkDraft.ts'
+import { FIT_MODE_LABELS } from '../utils/readerZoom.ts'
 import PathField from '../components/PathField.vue'
 import StorageLocationDialog from '../dialogs/StorageLocationDialog.vue'
 import ThirdPartyNoticesDialog from '../dialogs/ThirdPartyNoticesDialog.vue'
@@ -22,28 +28,19 @@ const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
 const { openDialogWithBack } = useDialogBack()
-// vue-tsc 3.3.14 在多分支模板中会对导入布尔值触发误解包（TS2551），保留 computed 规避
 const isAndroid = computed(() => isAndroidDevice)
 const emit = defineEmits<{ (e: 'back'): void }>()
 
 const showStoragePicker = ref(false)
 const showThirdPartyNotices = ref(false)
-// 二级面板：设置主页只列分类，点进去才看到具体项，避免一屏塞满所有输入框。
-const openPanel = ref<'storage' | 'network' | 'reading' | 'data' | 'about' | null>(null)
+// 扁平化五大分类：网络与线路 / 阅读与操控 / 下载与存储 / 浏览与通用 / 数据与关于
+const openPanel = ref<'network' | 'reading' | 'storage' | 'general' | 'data' | null>(null)
 let disposed = false
 
 const domainStatus = ref<NetworkProbe>()
 const appVersion = ref('')
-const {
-  checking: updateChecking,
-  hasUpdate: updateHasUpdate,
-  latestVersion: updateLatestVersion,
-  errorMessage: updateError,
-  showUpdateDialog,
-  checkForUpdates,
-} = useAppUpdate()
 
-// 返回键：先退二级面板，再退出设置页
+// 返回键：先退弹窗，再退二级面板，最后退出设置页
 useBackHandler(() => {
   if (showThirdPartyNotices.value) {
     showThirdPartyNotices.value = false
@@ -75,7 +72,18 @@ onMounted(() => {
     })
 })
 
-const readingDirectionOptions = [
+const readingModeOptions: Array<{ label: string; value: ReadingMode }> = [
+  { label: '单页翻页', value: 'Paginated' },
+  { label: '上下滚动', value: 'Scroll' },
+]
+const readingMode = computed({
+  get: () => store.config?.readingMode ?? 'Paginated',
+  set: (value: ReadingMode) => {
+    if (store.config) store.config.readingMode = value
+  },
+})
+
+const readingDirectionOptions: Array<{ label: string; value: ReadingDirection }> = [
   { label: '从右往左', value: 'RightToLeft' },
   { label: '从左往右', value: 'LeftToRight' },
 ]
@@ -85,14 +93,24 @@ const readingDirection = computed({
     if (store.config) store.config.readingDirection = value
   },
 })
-const readingModeOptions = [
-  { label: '单页翻页', value: 'Paginated' },
-  { label: '上下滚动', value: 'Scroll' },
+
+const fitModeOptions: Array<{ label: string; value: ReaderFitMode }> = [
+  { label: '适合宽度', value: 'width' },
+  { label: '适合高度', value: 'height' },
+  { label: '适合屏幕', value: 'screen' },
+  { label: '原始尺寸', value: 'original' },
 ]
-const readingMode = computed({
-  get: () => store.config?.readingMode ?? 'Paginated',
-  set: (value: ReadingMode) => {
-    if (store.config) store.config.readingMode = value
+const defaultFitMode = computed<ReaderFitMode>({
+  get: () => store.config?.defaultFitMode ?? 'width',
+  set: (value) => {
+    if (store.config) store.config.defaultFitMode = value
+  },
+})
+
+const readerFullscreen = computed({
+  get: () => store.config?.readerFullscreen ?? true,
+  set: (value: boolean) => {
+    if (store.config) store.config.readerFullscreen = value
   },
 })
 const keepScreenOn = computed({
@@ -107,14 +125,19 @@ const volumeKeyPaging = computed({
     if (store.config) store.config.volumeKeyPaging = value
   },
 })
+const invertVolumePaging = computed({
+  get: () => store.config?.invertVolumePaging ?? false,
+  set: (value: boolean) => {
+    if (store.config) store.config.invertVolumePaging = value
+  },
+})
+
 const downloadOnlyWifi = computed({
   get: () => store.config?.downloadOnlyWifi ?? false,
   set: (value: boolean) => {
     if (store.config) store.config.downloadOnlyWifi = value
   },
 })
-// 并发上限与后端 validate() 保持一致：越界会让整份配置保存失败。
-// 输入框清空时 naive-ui 给 null，同样兜底到默认值而不是写入 0。
 const chapterConcurrency = computed({
   get: () => store.config?.chapterConcurrency ?? 2,
   set: (value: number | null) => {
@@ -132,7 +155,40 @@ const imgConcurrency = computed({
   },
 })
 
-/** 目录选择器确认后的书库位置变更 */
+const searchSortOptions: Array<{ label: string; value: SearchSort }> = [
+  { label: '最新', value: 'Latest' },
+  { label: '点击', value: 'View' },
+  { label: '页数', value: 'Picture' },
+  { label: '喜欢', value: 'Like' },
+]
+const defaultSearchSort = computed<SearchSort>({
+  get: () => store.config?.defaultSearchSort ?? 'Latest',
+  set: (value) => {
+    if (store.config) store.config.defaultSearchSort = value
+  },
+})
+
+const searchLanguageOptions = [
+  { label: '全部语言', value: 'all' },
+  { label: '中文', value: 'zh' },
+  { label: '日文', value: 'ja' },
+  { label: '英文', value: 'en' },
+  { label: '韩文', value: 'ko' },
+]
+const defaultSearchLanguage = computed({
+  get: () => store.config?.defaultSearchLanguage ?? 'all',
+  set: (value: string) => {
+    if (store.config) store.config.defaultSearchLanguage = value
+  },
+})
+
+const autoCheckUpdate = computed({
+  get: () => store.config?.autoCheckUpdate ?? true,
+  set: (value: boolean) => {
+    if (store.config) store.config.autoCheckUpdate = value
+  },
+})
+
 function chooseDownloadDir(path: string) {
   openDialogWithBack(dialog, {
     tone: 'info',
@@ -146,8 +202,6 @@ function chooseDownloadDir(path: string) {
       const previous = config.downloadDir
       config.downloadDir = path
       try {
-        // 立即落盘：位置变更关系到之后所有下载的落点，不能等 400ms 防抖，
-        // 否则保存失败时用户已经看到成功提示、前后端配置却已分叉。
         await store.saveConfigNow()
         message.success('书库位置已更新')
       } catch (error) {
@@ -160,16 +214,16 @@ function chooseDownloadDir(path: string) {
 
 const panelTitle = computed(() => {
   switch (openPanel.value) {
-    case 'storage':
-      return '下载与保存'
     case 'network':
-      return '网络'
+      return '网络与线路'
     case 'reading':
-      return '阅读'
+      return '阅读与操控'
+    case 'storage':
+      return '下载与存储'
+    case 'general':
+      return '浏览与通用'
     case 'data':
-      return '数据'
-    case 'about':
-      return '关于'
+      return '数据与关于'
     default:
       return '设置'
   }
@@ -180,9 +234,20 @@ function goBack() {
   else emit('back')
 }
 
+const networkSummary = computed(() => formatNetworkSummary(store.config, store.vpnActive, store.apiDomainPresets))
+
 const readingSummary = computed(() => {
   if (readingMode.value === 'Scroll') return '上下滚动'
-  return readingDirection.value === 'RightToLeft' ? '单页 · 从右往左' : '单页 · 从左往右'
+  const dir = readingDirection.value === 'RightToLeft' ? '从右往左' : '从左往右'
+  const fit = FIT_MODE_LABELS[defaultFitMode.value] ?? '适合宽度'
+  return `单页 · ${dir} · ${fit}`
+})
+
+const generalSummary = computed(() => {
+  const sortLabel = searchSortOptions.find((item) => item.value === defaultSearchSort.value)?.label ?? '最新'
+  const langLabel =
+    searchLanguageOptions.find((item) => item.value === defaultSearchLanguage.value)?.label ?? '全部语言'
+  return `搜索${sortLabel} · ${langLabel}`
 })
 </script>
 
@@ -191,30 +256,38 @@ const readingSummary = computed(() => {
     <PageHeader :title="panelTitle" @back="goBack" />
 
     <div class="settings-scroll">
-      <!-- 一级：分类列表 -->
+      <!-- 一级：五大扁平分类 -->
       <template v-if="openPanel === null">
         <div class="group">
-          <button type="button" class="nav-row" @click="openPanel = 'storage'">
-            <span class="row-icon is-brand"><JmIcon name="folder" :size="19" variant="duotone" /></span>
-            <div class="nav-copy">
-              <strong>下载与保存</strong>
-              <span>{{ store.config.downloadDir }}</span>
-            </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
-          </button>
           <button type="button" class="nav-row" @click="openPanel = 'network'">
             <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
-              <strong>网络</strong>
-              <span>{{ domainStatus ? domainStatus.message : '自动' }}</span>
+              <strong>网络与线路</strong>
+              <span>{{ networkSummary }}</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'reading'">
             <span class="row-icon is-brand"><JmIcon name="book-open-text" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
-              <strong>阅读</strong>
+              <strong>阅读与操控</strong>
               <span>{{ readingSummary }}</span>
+            </div>
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+          </button>
+          <button type="button" class="nav-row" @click="openPanel = 'storage'">
+            <span class="row-icon is-brand"><JmIcon name="folder" :size="19" variant="duotone" /></span>
+            <div class="nav-copy">
+              <strong>下载与存储</strong>
+              <span>{{ store.config.downloadDir }}</span>
+            </div>
+            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+          </button>
+          <button type="button" class="nav-row" @click="openPanel = 'general'">
+            <span class="row-icon is-accent"><JmIcon name="sliders" :size="19" variant="duotone" /></span>
+            <div class="nav-copy">
+              <strong>浏览与通用</strong>
+              <span>{{ generalSummary }}</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
@@ -224,22 +297,55 @@ const readingSummary = computed(() => {
           <button type="button" class="nav-row" @click="openPanel = 'data'">
             <span class="row-icon is-neutral"><JmIcon name="database" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
-              <strong>数据</strong>
-            </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
-          </button>
-          <button type="button" class="nav-row" @click="openPanel = 'about'">
-            <span class="row-icon is-neutral"><JmIcon name="info" :size="19" variant="duotone" /></span>
-            <div class="nav-copy">
-              <strong>关于</strong>
-              <span v-if="appVersion">v{{ appVersion }}</span>
+              <strong>数据与关于</strong>
+              <span>备份、缓存清理{{ appVersion ? ` · v${appVersion}` : '' }}</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </div>
       </template>
 
-      <!-- 二级：下载与保存 -->
+      <!-- 二级：阅读与操控 -->
+      <template v-else-if="openPanel === 'reading'">
+        <section class="group">
+          <div class="field">
+            <label class="field-label">阅读方式</label>
+            <n-select v-model:value="readingMode" :options="readingModeOptions" />
+          </div>
+          <div v-if="readingMode === 'Paginated'" class="field">
+            <label class="field-label">翻页方向</label>
+            <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
+          </div>
+          <div class="field">
+            <label class="field-label">默认图片适配</label>
+            <n-select v-model:value="defaultFitMode" :options="fitModeOptions" />
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="row">
+            <div class="row-copy"><strong>默认沉浸全屏</strong></div>
+            <n-switch v-model:value="readerFullscreen" aria-label="默认沉浸全屏" />
+          </div>
+          <div class="row">
+            <div class="row-copy"><strong>屏幕常亮</strong></div>
+            <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
+          </div>
+          <div v-if="isAndroid" class="row">
+            <div class="row-copy"><strong>音量键翻页</strong></div>
+            <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
+          </div>
+          <div v-if="isAndroid && volumeKeyPaging" class="row">
+            <div class="row-copy">
+              <strong>反转音量键方向</strong>
+              <span>音量加翻下一页，音量减翻上一页</span>
+            </div>
+            <n-switch v-model:value="invertVolumePaging" aria-label="反转音量键方向" />
+          </div>
+        </section>
+      </template>
+
+      <!-- 二级：下载与存储 -->
       <template v-else-if="openPanel === 'storage'">
         <section class="group">
           <div class="field">
@@ -270,67 +376,31 @@ const readingSummary = computed(() => {
         </section>
       </template>
 
-      <!-- 二级：阅读 -->
-      <template v-else-if="openPanel === 'reading'">
+      <!-- 二级：浏览与通用 -->
+      <template v-else-if="openPanel === 'general'">
         <section class="group">
           <div class="field">
-            <label class="field-label">阅读方式</label>
-            <n-select v-model:value="readingMode" :options="readingModeOptions" />
+            <label class="field-label">默认搜索排序</label>
+            <n-select v-model:value="defaultSearchSort" :options="searchSortOptions" />
           </div>
-          <div v-if="readingMode === 'Paginated'" class="field">
-            <label class="field-label">翻页方向</label>
-            <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
-          </div>
-          <div class="row">
-            <div class="row-copy"><strong>屏幕常亮</strong></div>
-            <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
-          </div>
-          <div v-if="isAndroid" class="row">
-            <div class="row-copy">
-              <strong>音量键翻页</strong>
-            </div>
-            <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
-          </div>
-        </section>
-      </template>
-
-      <!-- 二级：关于 -->
-      <template v-else-if="openPanel === 'about'">
-        <section class="group">
-          <div class="brand-row">
-            <JmBrandLogo :size="42" class="brand-mark" />
-            <div class="brand-copy">
-              <strong>JoyManga</strong>
-              <span v-if="appVersion" class="jm-tabular">v{{ appVersion }}</span>
-            </div>
+          <div class="field">
+            <label class="field-label">默认搜索语言</label>
+            <n-select v-model:value="defaultSearchLanguage" :options="searchLanguageOptions" />
           </div>
           <div class="row">
-            <span>版本更新</span>
-            <div class="update-cell">
-              <span v-if="updateHasUpdate" class="update-new">v{{ updateLatestVersion }}</span>
-              <span v-else-if="updateError" class="update-error">{{ updateError }}</span>
-              <span v-else-if="!updateChecking && updateLatestVersion" class="update-ok">已是最新</span>
-              <n-button v-if="updateHasUpdate" type="primary" size="small" @click="showUpdateDialog = true">
-                查看
-              </n-button>
-              <n-button size="small" secondary :loading="updateChecking" @click="checkForUpdates(false)">
-                检查更新
-              </n-button>
-            </div>
+            <div class="row-copy"><strong>启动时自动检查更新</strong></div>
+            <n-switch v-model:value="autoCheckUpdate" aria-label="启动时自动检查更新" />
           </div>
-          <button type="button" class="nav-row inner" @click="showThirdPartyNotices = true">
-            <div class="nav-copy">
-              <strong>开源许可</strong>
-            </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
-          </button>
         </section>
-        <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />
       </template>
 
       <!-- 保留 KeepAlive 期间的激活/失活钩子，避免离开设置页后测速定时器与 VPN 监听漂移 -->
       <SettingsNetworkPanel v-show="openPanel === 'network'" v-model:domain-status="domainStatus" />
-      <SettingsDataPanel v-show="openPanel === 'data'" />
+      <SettingsDataPanel
+        v-show="openPanel === 'data'"
+        v-model:show-third-party-notices="showThirdPartyNotices"
+        :app-version="appVersion" />
+      <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />
     </div>
   </div>
 </template>
@@ -393,74 +463,14 @@ const readingSummary = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.brand-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 12px;
-}
-
-.brand-mark {
-  width: 44px;
-  height: 44px;
-  flex: 0 0 auto;
-  border-radius: var(--jm-r-md);
-}
-
-.brand-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.brand-copy strong {
-  font-size: var(--jm-fs-title);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-
-.brand-copy span {
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-}
-
-.update-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  font-variant-numeric: tabular-nums;
-}
-
-.update-new {
-  color: var(--jm-brand);
-  font-size: var(--jm-fs-xs);
-  font-weight: 600;
-}
-
-.update-ok {
-  color: var(--jm-success);
-  font-size: var(--jm-fs-xs);
-}
-
-.update-error {
-  color: var(--jm-danger);
-  font-size: var(--jm-fs-xs);
-}
-
-/* 触控尺寸：控件统一 46dp。
-   关键是同时改 --n-height——naive-ui 把它作为**内联样式**写在 select/input
-   根元素上，内层 label、文字行、后缀箭头全按它排版；只把外层 min-height
-   拉到 46px 会让文字贴顶、箭头被 top:50% 顶到偏上。作者样式的 !important
-   能压过内联声明，所以这里要带 !important。 */
+/* 触控尺寸：控件统一 46dp */
 .settings-page :deep(.n-base-selection),
 .settings-page :deep(.n-input) {
   --n-height: 46px !important;
   min-height: 46px;
 }
 
-.settings-page :deep(.n-button) {
+.settings-page :deep(.n-button:not(.inline-action-btn)) {
   min-height: 42px;
 }
 </style>

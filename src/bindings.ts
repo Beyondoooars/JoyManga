@@ -11,11 +11,12 @@ export const commands = {
   getImageDomainPresets: () => __TAURI_INVOKE<ImageDomainPreset[]>('get_image_domain_presets'),
   checkNetwork: (config: Config, comicId: number | null) =>
     typedError<NetworkCheckReport, CommandError>(__TAURI_INVOKE('check_network', { config, comicId })),
-  testImageDownloadSpeed: (config: Config, comicId: number) =>
+  testImageDownloadSpeed: (config: Config, comicId: number | null) =>
     typedError<ImageSpeedReport, CommandError>(__TAURI_INVOKE('test_image_download_speed', { config, comicId })),
   /**  请求停止正在进行的图片线路测速；前端离开设置页或改动线路时调用。 */
   cancelImageSpeedTest: () => __TAURI_INVOKE<void>('cancel_image_speed_test'),
   getApiDomainStatus: () => typedError<NetworkProbe, CommandError>(__TAURI_INVOKE('get_api_domain_status')),
+  refreshApiDomainsNow: () => typedError<NetworkProbe, CommandError>(__TAURI_INVOKE('refresh_api_domains_now')),
   initializeAndroidStorage: (libraryDir: string) =>
     typedError<Config, CommandError>(__TAURI_INVOKE('initialize_android_storage', { libraryDir })),
   getSession: () => __TAURI_INVOKE<SessionChangedEvent>('get_session'),
@@ -27,6 +28,7 @@ export const commands = {
     ),
   clearLogs: () => typedError<null, CommandError>(__TAURI_INVOKE('clear_logs')),
   clearCache: () => typedError<null, CommandError>(__TAURI_INVOKE('clear_cache')),
+  getCacheSize: () => typedError<number, CommandError>(__TAURI_INVOKE('get_cache_size')),
   resetAppState: () => typedError<Config, CommandError>(__TAURI_INVOKE('reset_app_state')),
   backupAppData: (readingState: Value | null) =>
     typedError<string, CommandError>(__TAURI_INVOKE('backup_app_data', { readingState })),
@@ -145,7 +147,7 @@ export const events = {
 }
 
 /* Types */
-export type ApiDomainMode = 'Domain1' | 'Domain2' | 'Domain3' | 'Domain4' | 'Domain5' | 'Custom'
+export type ApiDomainMode = 'Auto' | 'Domain1' | 'Domain2' | 'Domain3' | 'Domain4' | 'Domain5' | 'Custom'
 
 export type ApiDomainPreset = {
   mode: ApiDomainMode
@@ -407,6 +409,24 @@ export type Config = {
   downloadOnlyWifi?: boolean
   /**  文件日志收集等级：写入应用数据目录的滚动日志；`Off` 完全不落盘。 */
   logLevel?: LogLevel
+  /**  章节图片下载遇到单条 CDN 超时或断流时，自动切换备用内置图片线路重试。 */
+  imageAutoFailover?: boolean
+  /**  系统开启 VPN 时自动跳过软件内配置的手动代理。 */
+  bypassProxyWhenVpn?: boolean
+  /**  接口与登录请求的单线路超时秒数（5~60 秒，默认 20 秒）。 */
+  networkTimeoutSecs?: number
+  /**  阅读器默认图片适配方式。 */
+  defaultFitMode?: ReaderFitMode
+  /**  打开阅读器时默认进入沉浸全屏。 */
+  readerFullscreen?: boolean
+  /**  反转音量键翻页方向（音量加=下一页，音量减=上一页）。 */
+  invertVolumePaging?: boolean
+  /**  搜索页默认排序方式。 */
+  defaultSearchSort?: SearchSort
+  /**  搜索页默认语言过滤（`all` / `zh` / `ja` / `en` / `ko`）。 */
+  defaultSearchLanguage?: string
+  /**  启动应用后自动检查 GitHub Release 新版本。 */
+  autoCheckUpdate?: boolean
 }
 
 export type ConfigChangedEvent = {
@@ -764,7 +784,9 @@ export type PageSize = {
   height: number
 }
 
-export type ProxyMode = 'System' | 'NoProxy' | 'Custom'
+export type ProxyMode = 'System' | 'NoProxy' | 'Custom' | 'Socks5'
+
+export type ReaderFitMode = 'width' | 'height' | 'screen' | 'original'
 
 /**
  *  阅读方向：决定点击区域、键盘、滑动与"上一页/下一页"按钮的语义。

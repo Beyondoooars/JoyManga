@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, toRaw, watch } from 'vue'
+import { computed, onActivated, onMounted, ref, toRaw } from 'vue'
 import JmIcon from '../../components/JmIcon.vue'
+import JmBrandLogo from '../../components/JmBrandLogo.vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { commands, type LogLevel, type Value } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
 import { useDialogBack } from '../../composables/useDialogBack.ts'
+import { useAppUpdate } from '../../composables/useAppUpdate.ts'
 import {
   withAndroidSelection,
   exportToAndroidDownloads,
@@ -17,14 +19,25 @@ import { isAndroid } from '../../composables/useIsMobile.ts'
 import { getErrorMessage } from '../../utils/errors.ts'
 import { getFrontendErrorLogs } from '../../utils/frontendErrors.ts'
 
+defineProps<{
+  appVersion?: string
+}>()
+
+const showThirdPartyNotices = defineModel<boolean>('showThirdPartyNotices', { default: false })
+
 const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
 const { openDialogWithBack } = useDialogBack()
+const {
+  checking: updateChecking,
+  hasUpdate: updateHasUpdate,
+  latestVersion: updateLatestVersion,
+  errorMessage: updateError,
+  showUpdateDialog,
+  checkForUpdates,
+} = useAppUpdate()
 
-const advancedData = ref(false)
-// 与后端 LogLevel 枚举保持一致：恢复备份或手工编辑配置可能带入 TRACE/DEBUG，
-// 选项缺失时 naive-ui 只能回退显示原始字符串。
 const logLevelOptions: Array<{ label: string; value: LogLevel }> = [
   { label: 'TRACE', value: 'TRACE' },
   { label: 'DEBUG', value: 'DEBUG' },
@@ -33,6 +46,9 @@ const logLevelOptions: Array<{ label: string; value: LogLevel }> = [
   { label: 'ERROR', value: 'ERROR' },
   { label: '关闭', value: 'OFF' },
 ]
+
+const cacheSize = ref<number | undefined>(undefined)
+const cacheSizeLoading = ref(false)
 const logsDirSize = ref<number | undefined>(undefined)
 const logsSizeLoading = ref(false)
 const dataBusy = ref('')
@@ -44,6 +60,51 @@ const logLevel = computed({
     if (store.config) store.config.logLevel = value
   },
 })
+
+function formatBytes(bytes: number | undefined, loading: boolean, emptyText: string): string {
+  if (loading && bytes === undefined) return '统计中…'
+  if (bytes === undefined) return ''
+  if (bytes === 0) return emptyText
+  if (bytes < 1024 * 1024) return `${Math.max(0.1, bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / 1048576).toFixed(1)} MB`
+}
+
+const cacheSizeText = computed(() => formatBytes(cacheSize.value, cacheSizeLoading.value, '0 MB'))
+const logsSizeText = computed(() => formatBytes(logsDirSize.value, logsSizeLoading.value, '无日志'))
+
+async function refreshCacheSize() {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  cacheSizeLoading.value = true
+  try {
+    const result = await commands.getCacheSize()
+    if (result.status === 'ok') cacheSize.value = result.data
+  } catch {
+    /* 被动刷新不打断用户操作 */
+  } finally {
+    cacheSizeLoading.value = false
+  }
+}
+
+async function refreshLogsDirSize() {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  logsSizeLoading.value = true
+  try {
+    const result = await commands.getLogsDirSize()
+    if (result.status === 'ok') logsDirSize.value = result.data
+  } catch {
+    /* 被动刷新不打断用户操作 */
+  } finally {
+    logsSizeLoading.value = false
+  }
+}
+
+function refreshStorageSizes() {
+  void refreshCacheSize()
+  void refreshLogsDirSize()
+}
+
+onMounted(refreshStorageSizes)
+onActivated(refreshStorageSizes)
 
 async function dataAction(name: string, action: () => Promise<void>) {
   if (dataBusy.value) return
@@ -65,7 +126,6 @@ async function backup() {
     const readingState: Value = JSON.parse(JSON.stringify(toRaw(store.readingState)))
     const result = await commands.backupAppData(readingState)
     if (result.status === 'error') throw new Error(result.error.err_message)
-    // 书库本身就在公共下载时，备份文件已经可见；再发布只会产生「xxx (1).json」副本
     if (isUnderPublicDownloads(result.data)) {
       message.success(`备份已保存到 ${result.data}`)
       return
@@ -82,8 +142,6 @@ function restore() {
     content: '将用备份覆盖当前设置和任务队列。备份包含阅读记录或归档设置时，也会恢复这些内容。已下载的漫画文件将保留。',
     positiveText: '选择备份文件',
     negativeText: '取消',
-    // 确认后先选文件：Android 的导入文件会在选择回调返回后清理，
-    // 若把确认框放进回调里等用户点击，恢复时文件可能已经被删掉。
     onPositiveClick: () => {
       void dataAction('restore', async () => {
         await withAndroidSelection('backup', async (paths) => {
@@ -134,6 +192,7 @@ async function clearCache() {
     const result = await commands.clearCache()
     if (result.status === 'error') throw new Error(result.error.err_message)
     message.success('缓存已清理，漫画与阅读记录保留')
+    await refreshCacheSize()
   })
 }
 
@@ -172,7 +231,6 @@ async function exportLogs() {
     const logs = getFrontendErrorLogs()
     const result = await commands.exportLogs(logs)
     if (result.status === 'error') throw new Error(result.error.err_message)
-    // 书库位于公共下载目录时直接可见；若位于 Android 应用专用目录，同步导出到系统下载方便用户取出
     if (isUnderPublicDownloads(result.data.filePath)) {
       message.success(`诊断包已保存到 ${result.data.filePath}`)
       return
@@ -182,30 +240,8 @@ async function exportLogs() {
   })
 }
 
-async function refreshLogsDirSize() {
-  logsSizeLoading.value = true
-  try {
-    const result = await commands.getLogsDirSize()
-    if (result.status === 'ok') logsDirSize.value = result.data
-    else message.error(getErrorMessage(result.error))
-  } catch (error) {
-    message.error(getErrorMessage(error))
-  } finally {
-    logsSizeLoading.value = false
-  }
-}
-
-/** 日志占用的展示文案（含加载态），只依赖上面两个状态，不再单独维护第三份。 */
-const logsSizeText = computed(() => {
-  if (logsSizeLoading.value) return '统计中…'
-  if (logsDirSize.value === undefined) return ''
-  if (logsDirSize.value === 0) return '无日志'
-  return `${(logsDirSize.value / 1048576).toFixed(1)} MB`
-})
-
 async function clearLogsAction() {
   await dataAction('logs-clear', async () => {
-    // runConfigMaintenance 会取消待执行的防抖保存；先显式落盘，避免用户的设置改动被静默丢弃
     await store.saveConfigNow()
     const result = await store.runConfigMaintenance(() => commands.clearLogs())
     if (result.status === 'error') throw new Error(result.error.err_message)
@@ -213,15 +249,11 @@ async function clearLogsAction() {
     await refreshLogsDirSize()
   })
 }
-
-// 展开「更多维护」时统计一次；每次重新展开都刷新，避免展示过期的大小
-watch(advancedData, (open) => {
-  if (open) void refreshLogsDirSize()
-})
 </script>
 
 <template>
-  <div>
+  <div class="data-panel">
+    <!-- 1. 备份与恢复 -->
     <section class="group">
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="backup">
         <div class="nav-copy">
@@ -237,10 +269,15 @@ watch(advancedData, (open) => {
         <JmIcon name="chevron-right" v-if="dataBusy !== 'restore'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
+    </section>
+
+    <!-- 2. 缓存、日志与重置（直接平铺展示，无折叠套娃） -->
+    <section class="group">
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="clearCache">
         <div class="nav-copy">
           <strong>清理缓存</strong>
         </div>
+        <span v-if="cacheSizeText" class="row-metric">{{ cacheSizeText }}</span>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'cache'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
@@ -251,36 +288,132 @@ watch(advancedData, (open) => {
         <JmIcon name="chevron-right" v-if="dataBusy !== 'logs'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
       </button>
-    </section>
-
-    <section class="group">
-      <button type="button" class="nav-row inner" :aria-expanded="advancedData" @click="advancedData = !advancedData">
-        <div class="nav-copy">
-          <strong>更多维护</strong>
+      <div class="field">
+        <label class="field-label">日志等级</label>
+        <n-select v-model:value="logLevel" :options="logLevelOptions" />
+      </div>
+      <div class="row">
+        <div class="row-copy">
+          <strong>运行日志</strong>
+          <span v-if="logsSizeText" class="jm-tabular">{{ logsSizeText }}</span>
         </div>
-        <JmIcon
-          name="chevron-right"
-          :size="16"
-          class="chevron"
-          :class="{ expanded: advancedData }"
-          aria-hidden="true" />
-      </button>
-      <div v-if="advancedData" class="field-stack">
-        <div class="field">
-          <label class="field-label">日志等级</label>
-          <n-select v-model:value="logLevel" :options="logLevelOptions" />
-        </div>
-        <div class="row">
-          <span class="row-value">{{ logsSizeText }}</span>
-          <n-button :disabled="!!dataBusy" :loading="dataBusy === 'logs-clear'" @click="clearLogsAction">
-            清理日志
-          </n-button>
-        </div>
-        <n-button type="error" secondary :disabled="!!dataBusy" @click="resetSettings">重置设置</n-button>
+        <n-button
+          size="small"
+          secondary
+          :disabled="!!dataBusy"
+          :loading="dataBusy === 'logs-clear'"
+          @click="clearLogsAction">
+          清理日志
+        </n-button>
+      </div>
+      <div class="reset-wrap">
+        <n-button type="error" secondary block :disabled="!!dataBusy" @click="resetSettings">重置设置</n-button>
       </div>
     </section>
-    <n-alert v-if="dataError" type="error" :show-icon="false">{{ dataError }}</n-alert>
+
+    <n-alert v-if="dataError" type="error" :show-icon="false" class="data-alert">{{ dataError }}</n-alert>
+
+    <!-- 3. 版本与关于 -->
+    <section class="group">
+      <div class="brand-row">
+        <JmBrandLogo :size="42" class="brand-mark" />
+        <div class="brand-copy">
+          <strong>JoyManga</strong>
+          <span v-if="appVersion" class="jm-tabular">v{{ appVersion }}</span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="row-copy">
+          <strong>版本更新</strong>
+        </div>
+        <div class="update-cell">
+          <span v-if="updateHasUpdate" class="update-new">v{{ updateLatestVersion }}</span>
+          <span v-else-if="updateError" class="update-error">{{ updateError }}</span>
+          <span v-else-if="!updateChecking && updateLatestVersion" class="update-ok">已是最新</span>
+          <n-button v-if="updateHasUpdate" type="primary" size="small" @click="showUpdateDialog = true">查看</n-button>
+          <n-button size="small" secondary :loading="updateChecking" @click="checkForUpdates(false)">检查更新</n-button>
+        </div>
+      </div>
+      <button type="button" class="nav-row inner" @click="showThirdPartyNotices = true">
+        <div class="nav-copy">
+          <strong>开源许可</strong>
+        </div>
+        <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+      </button>
+    </section>
   </div>
 </template>
 
 <style scoped src="./settingsShared.css"></style>
+
+<style scoped>
+.row-metric {
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.reset-wrap {
+  padding: 6px 12px 10px;
+}
+
+.data-alert {
+  margin-bottom: 12px;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 12px;
+}
+
+.brand-mark {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: var(--jm-r-md);
+}
+
+.brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brand-copy strong {
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.brand-copy span {
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+}
+
+.update-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-new {
+  color: var(--jm-brand);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+}
+
+.update-ok {
+  color: var(--jm-success);
+  font-size: var(--jm-fs-xs);
+}
+
+.update-error {
+  color: var(--jm-danger);
+  font-size: var(--jm-fs-xs);
+}
+</style>

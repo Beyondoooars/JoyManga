@@ -212,6 +212,13 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         message.error(`保存配置失败：${getErrorMessage(error)}`)
       })
       appReady.value = true
+      if (store.config?.autoCheckUpdate !== false && updateCheckTimer === undefined) {
+        // 延迟 2.5 秒静默检测更新，避开冷启动峰值；用户关闭自动检查更新时完全跳过
+        updateCheckTimer = setTimeout(() => {
+          updateCheckTimer = undefined
+          if (!unmounted && store.config?.autoCheckUpdate !== false) void checkForUpdates(true)
+        }, 2500)
+      }
     } catch (error) {
       if (unmounted) return
       console.error(error)
@@ -298,8 +305,9 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     stopNetworkWatch = watchNetworkMetered((metered) => {
       enqueueNetworkStateUpdate(() => commands.setNetworkMetered(metered))
     })
-    // VPN 开启时后端跳过手动代理，否则「开 VPN 反而连不上」
+    // VPN 开启时后端按配置决定是否跳过手动代理；同步更新前端 store 供封面代理与状态摘要使用
     stopVpnWatch = watchNetworkVpn((active, networkKey) => {
+      store.setVpnActive(active)
       enqueueNetworkStateUpdate(() => commands.setNetworkVpn(active, networkKey))
     })
     // 通知栏"取消当前"：由原生转发事件，这里执行取消并给出反馈
@@ -321,11 +329,6 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     })
     void store.initSpeedListener().catch((error) => console.error('初始化下载速率监听失败', error))
     void initializeApp()
-    // 延迟 2.5 秒静默检测更新，避开冷启动峰值
-    updateCheckTimer = setTimeout(() => {
-      updateCheckTimer = undefined
-      if (!unmounted) void checkForUpdates(true)
-    }, 2500)
   })
 
   onUnmounted(() => {

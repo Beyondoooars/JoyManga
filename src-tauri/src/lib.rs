@@ -65,6 +65,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             test_image_download_speed,
             cancel_image_speed_test,
             get_api_domain_status,
+            refresh_api_domains_now,
             initialize_android_storage,
             get_session,
             cancel_login,
@@ -72,6 +73,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             set_favorite_comic,
             clear_logs,
             clear_cache,
+            get_cache_size,
             reset_app_state,
             backup_app_data,
             restore_app_data,
@@ -176,9 +178,19 @@ pub fn run() {
             commands::reader_commands::IMAGE_SCHEME,
             |context, request, responder| {
                 let app = context.app_handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    responder.respond(commands::reader_commands::serve_image(&app, request));
-                });
+                if let Some(comic_id) =
+                    commands::reader_commands::parse_online_cover_comic_id(&request)
+                {
+                    tauri::async_runtime::spawn(async move {
+                        responder.respond(
+                            commands::reader_commands::serve_online_cover(&app, comic_id).await,
+                        );
+                    });
+                } else {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        responder.respond(commands::reader_commands::serve_image(&app, request));
+                    });
+                }
             },
         )
         .invoke_handler(builder.invoke_handler())
@@ -197,6 +209,9 @@ pub fn run() {
             page_size::sizes_cache::set_dir(Some(config_storage.base_dir().join(".page-sizes")));
             commands::reader_commands::thumb_cache::set_dir(Some(
                 config_storage.base_dir().join(".thumbs"),
+            ));
+            commands::reader_commands::online_cover_cache::set_dir(Some(
+                config_storage.base_dir().join(".online-covers"),
             ));
             crate::state_transactions::recover(config_storage.config_path());
             // 提交替换 CBZ 前释放阅读器读句柄（持有替换锁后执行，见 atomic_fs）

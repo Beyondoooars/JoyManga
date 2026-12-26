@@ -11,7 +11,22 @@ export function createConfiguration(options: {
   const config = ref<Config>()
   const authoritativeConfig = ref<Config>()
   const apiDomainPresets = ref<ApiDomainPreset[]>([])
+  const vpnActive = ref(false)
   const imageDomain = computed(() => resolveImageDomain(config.value?.imageDomainMode, config.value?.customImageDomain))
+  const shouldProxyOnlineImages = computed(() => {
+    const cfg = config.value
+    if (!cfg) return false
+    const manualProxy = cfg.proxyMode === 'Custom' || cfg.proxyMode === 'Socks5'
+    if (!manualProxy) return false
+    if (vpnActive.value && (cfg.bypassProxyWhenVpn ?? true)) return false
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+  })
+  const onlineCoverUrl = (comicId: number, directUrl: string, proxyUrl: string) =>
+    comicId > 0 && shouldProxyOnlineImages.value ? proxyUrl : directUrl
+
+  function setVpnActive(active: boolean) {
+    vpnActive.value = active
+  }
 
   let inFlightConfigSnapshot: Config | undefined
   let lastScheduledSnapshot: Config | undefined
@@ -184,7 +199,11 @@ export function createConfiguration(options: {
     config,
     authoritativeConfig,
     apiDomainPresets,
+    vpnActive,
+    setVpnActive,
     imageDomain,
+    shouldProxyOnlineImages,
+    onlineCoverUrl,
     applyConfig,
     persistConfig,
     configIsDirty,

@@ -35,4 +35,4 @@ JoyManga 以 [MIT License](LICENSE) 开源。发布产物（APK）内编译了�
 - 许可全文：[third_party/google-sans-OFL.txt](third_party/google-sans-OFL.txt)
 
 > opencc-fmmseg 可能对词典内容做过滤、合并或预编译（CBOR/Zstd），但不改变词典的 Apache-2.0 许可。
-> 应用内可在「设置 → 关于 → 开源许可」查看上述全文。
+> 应用内可在「设置 → 数据与关于 → 开源许可」查看上述全文。

@@ -121,15 +121,13 @@ pub async fn search_dual(
 
     let original_future = async {
         match original_page {
-            Some(page) => Some(jm_client.search(&keyword, page, sort.clone()).await),
+            Some(page) => Some(jm_client.search(&keyword, page, sort).await),
             None => None,
         }
     };
     let converted_future = async {
         match (&converted_keyword, converted_page) {
-            (Some(converted), Some(page)) => {
-                Some(jm_client.search(converted, page, sort.clone()).await)
-            }
+            (Some(converted), Some(page)) => Some(jm_client.search(converted, page, sort).await),
             _ => None,
         }
     };
@@ -358,15 +356,36 @@ pub async fn get_api_domain_status(
 
 #[tauri::command(async)]
 #[specta::specta]
+pub async fn refresh_api_domains_now(
+    app: AppHandle,
+) -> CommandResult<crate::network_check::NetworkProbe> {
+    app.get_jm_client().force_refresh_api_domains().await;
+    get_api_domain_status(app).await
+}
+
+#[tauri::command(async)]
+#[specta::specta]
 pub async fn test_image_download_speed(
     app: AppHandle,
     config: crate::config::Config,
-    comic_id: i64,
+    comic_id: Option<i64>,
 ) -> CommandResult<crate::network_check::ImageSpeedReport> {
-    let primary_domain = app.get_jm_client().primary_api_domain(&config);
-    let result = crate::network_check::image_speed_test(config, comic_id, Some(&primary_domain))
-        .await
-        .map_err(|error| CommandError::from("图片线路测速失败", error))?;
+    let client = app.get_jm_client();
+    let api_candidates = client.api_domain_candidates_for(&config);
+    let primary_domain = api_candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| config.get_api_domain());
+    let app_version = client.current_app_version();
+    let result = crate::network_check::image_speed_test(
+        config,
+        comic_id,
+        Some(&primary_domain),
+        &api_candidates,
+        &app_version,
+    )
+    .await
+    .map_err(|error| CommandError::from("图片线路测速失败", error))?;
     for item in &result.results {
         tracing::info!(
             domain = item.domain,

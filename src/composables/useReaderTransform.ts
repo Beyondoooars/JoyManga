@@ -1,4 +1,4 @@
-import { getCurrentInstance, onUnmounted, ref, watch, type Ref } from 'vue'
+import { getCurrentInstance, isRef, onUnmounted, ref, unref, watch, type Ref } from 'vue'
 import type { ReadingDirection } from '../bindings.ts'
 import { pageActionForHorizontalGesture, type PageAction } from '../utils/readerNav.ts'
 import {
@@ -19,6 +19,7 @@ export interface UseReaderTransformOptions {
   viewerBody?: Readonly<Ref<HTMLElement | null>>
   currentPage: Ref<number>
   readingDirection: Ref<ReadingDirection>
+  initialFitMode?: FitMode | Readonly<Ref<FitMode>>
   onPageAction: (action: PageAction) => void
   onToggleHud: () => void
 }
@@ -29,7 +30,12 @@ export interface UseReaderTransformOptions {
 export function useReaderTransform(options: UseReaderTransformOptions) {
   const { currentPage, readingDirection, onPageAction, onToggleHud } = options
 
-  const fitMode = ref<FitMode>('width')
+  const fitMode = ref<FitMode>(unref(options.initialFitMode) ?? 'width')
+  if (isRef(options.initialFitMode)) {
+    watch(options.initialFitMode, (next) => {
+      fitMode.value = next
+    })
+  }
   const zoom = ref<Transform>({ ...IDENTITY_TRANSFORM })
   const viewerBody = options.viewerBody ?? ref<HTMLElement | null>(null)
   const isInteracting = ref(false)

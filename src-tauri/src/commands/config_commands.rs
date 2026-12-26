@@ -190,10 +190,13 @@ fn apply_config_effects(app: &AppHandle, previous: &Config, next: &Config) {
     if previous.proxy_mode != next.proxy_mode
         || previous.proxy_host != next.proxy_host
         || previous.proxy_port != next.proxy_port
+        || previous.bypass_proxy_when_vpn != next.bypass_proxy_when_vpn
     {
-        // 代理变化与 VPN 切换等价：旧代理下的冷却与“最近成功线路”不能沿用到新路径。
+        // 代理变化与 VPN 跳过策略变化等价于网络路径切换：旧代理下的冷却与“最近成功线路”不能沿用到新路径。
         app.get_jm_client().cancel_login();
         app.get_jm_client().reload_client_for_network_change(true);
+    } else if previous.network_timeout_secs != next.network_timeout_secs {
+        app.get_jm_client().reload_client_for_network_change(false);
     }
     if previous.chapter_concurrency != next.chapter_concurrency
         || previous.img_concurrency != next.img_concurrency

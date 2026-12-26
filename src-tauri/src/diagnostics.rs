@@ -9,8 +9,8 @@ use crate::download_manager::DownloadTaskState;
 use crate::download_queue::DownloadTaskSnapshot;
 use crate::extensions::AppHandleExt;
 use crate::types::{
-    now_millis, CbzMode, FailureCount, LogLevel, ProxyMode, ReadingDirection, ReadingMode,
-    TaskFailure, TaskStage,
+    now_millis, CbzMode, FailureCount, LogLevel, ProxyMode, ReaderFitMode, ReadingDirection,
+    ReadingMode, SearchSort, TaskFailure, TaskStage,
 };
 
 const MAX_REPORT_BYTES: usize = 5 * 1024 * 1024;
@@ -86,6 +86,15 @@ pub struct ConfigInfo {
     pub volume_key_paging: bool,
     pub download_only_wifi: bool,
     pub log_level: LogLevel,
+    pub image_auto_failover: bool,
+    pub bypass_proxy_when_vpn: bool,
+    pub network_timeout_secs: u16,
+    pub default_fit_mode: ReaderFitMode,
+    pub reader_fullscreen: bool,
+    pub invert_volume_paging: bool,
+    pub default_search_sort: SearchSort,
+    pub default_search_language: String,
+    pub auto_check_update: bool,
 }
 
 pub(crate) fn redact_proxy_host(host: &str) -> String {
@@ -118,6 +127,15 @@ impl From<&Config> for ConfigInfo {
             volume_key_paging: config.volume_key_paging,
             download_only_wifi: config.download_only_wifi,
             log_level: config.log_level,
+            image_auto_failover: config.image_auto_failover,
+            bypass_proxy_when_vpn: config.bypass_proxy_when_vpn,
+            network_timeout_secs: config.network_timeout_secs,
+            default_fit_mode: config.default_fit_mode,
+            reader_fullscreen: config.reader_fullscreen,
+            invert_volume_paging: config.invert_volume_paging,
+            default_search_sort: config.default_search_sort,
+            default_search_language: config.default_search_language.clone(),
+            auto_check_update: config.auto_check_update,
         }
     }
 }

@@ -4,6 +4,7 @@ import JmIcon from '../../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import {
   commands,
+  type ApiDomainMode,
   type ImageDomainPreset,
   type ImageSpeedReport,
   type NetworkCheckReport,
@@ -13,15 +14,20 @@ import {
 import { useStore } from '../../store.ts'
 import { watchNetworkVpn } from '../../utils/androidStorage.ts'
 import { getErrorMessage } from '../../utils/errors.ts'
+import {
+  parseProxyHostDraft,
+  sanitizeDomainInput,
+  validateDomainDraft,
+  validateProxyHostDraft,
+} from '../../utils/networkDraft.ts'
 
 const domainStatus = defineModel<NetworkProbe | undefined>('domainStatus', { required: true })
 
 const store = useStore()
 const message = useMessage()
 
-const manualNetwork = ref(false)
-const advancedNetwork = ref(false)
 const imagePresets = ref<ImageDomainPreset[]>([])
+const refreshingDomains = ref(false)
 const checking = ref(false)
 const speedTesting = ref(false)
 const applyingFastest = ref(false)
@@ -29,6 +35,130 @@ const speedReport = ref<ImageSpeedReport>()
 const speedError = ref('')
 const checkResult = ref<NetworkCheckReport>()
 const networkError = ref('')
+
+// 草稿态输入：编辑期间不直接写入 store.config，彻底避免 400ms 自动保存校验失败强行回滚吃字
+const draftCustomApiDomain = ref('')
+const customApiDomainError = ref('')
+const draftCustomImageDomain = ref('')
+const customImageDomainError = ref('')
+const draftProxyHost = ref('')
+const proxyHostError = ref('')
+const draftProxyPort = ref<number | null>(7890)
+
+function syncDraftsFromConfig() {
+  const cfg = store.config
+  if (!cfg) return
+  draftCustomApiDomain.value = cfg.customApiDomain ?? ''
+  customApiDomainError.value = ''
+  draftCustomImageDomain.value = cfg.customImageDomain ?? ''
+  customImageDomainError.value = ''
+  draftProxyHost.value = cfg.proxyHost ?? '127.0.0.1'
+  proxyHostError.value = ''
+  draftProxyPort.value = cfg.proxyPort ?? 7890
+}
+
+watch(
+  () => [
+    store.config?.customApiDomain,
+    store.config?.customImageDomain,
+    store.config?.proxyHost,
+    store.config?.proxyPort,
+  ],
+  () => {
+    const cfg = store.config
+    if (!cfg) return
+    if (!customApiDomainError.value) draftCustomApiDomain.value = cfg.customApiDomain ?? ''
+    if (!customImageDomainError.value) draftCustomImageDomain.value = cfg.customImageDomain ?? ''
+    if (!proxyHostError.value) draftProxyHost.value = cfg.proxyHost ?? '127.0.0.1'
+    if (draftProxyPort.value !== null) draftProxyPort.value = cfg.proxyPort ?? 7890
+  },
+  { immediate: true },
+)
+
+function commitCustomApiDomain(): boolean {
+  if (!store.config) return false
+  const cleaned = sanitizeDomainInput(draftCustomApiDomain.value)
+  draftCustomApiDomain.value = cleaned
+  const err = validateDomainDraft(cleaned)
+  customApiDomainError.value = err ?? ''
+  if (err) return false
+  if (store.config.customApiDomain !== cleaned) store.config.customApiDomain = cleaned
+  return true
+}
+
+function commitCustomImageDomain(): boolean {
+  if (!store.config) return false
+  const cleaned = sanitizeDomainInput(draftCustomImageDomain.value)
+  draftCustomImageDomain.value = cleaned
+  const err = validateDomainDraft(cleaned)
+  customImageDomainError.value = err ?? ''
+  if (err) return false
+  if (store.config.customImageDomain !== cleaned) store.config.customImageDomain = cleaned
+  return true
+}
+
+function commitProxyHost(): boolean {
+  if (!store.config) return false
+  const currentPort = draftProxyPort.value ?? store.config.proxyPort ?? 7890
+  const parsed = parseProxyHostDraft(draftProxyHost.value, currentPort)
+  draftProxyHost.value = parsed.host
+  const err = validateProxyHostDraft(parsed.host)
+  proxyHostError.value = err ?? ''
+  if (err) return false
+  if (store.config.proxyHost !== parsed.host) store.config.proxyHost = parsed.host
+  if (parsed.port !== store.config.proxyPort) {
+    draftProxyPort.value = parsed.port
+    store.config.proxyPort = parsed.port
+  }
+  return true
+}
+
+function onProxyPortUpdate(value: number | null) {
+  if (!store.config) return
+  if (value === null || !Number.isFinite(value)) {
+    // 允许用户先删空数字框再敲新端口，失焦时再兜底恢复，不在敲字中途跳回 7890
+    draftProxyPort.value = null
+    return
+  }
+  const clamped = Math.min(65535, Math.max(1, Math.round(value)))
+  draftProxyPort.value = clamped
+  if (store.config.proxyPort !== clamped) store.config.proxyPort = clamped
+}
+
+function commitProxyPort() {
+  if (!store.config) return
+  if (draftProxyPort.value === null || !Number.isFinite(draftProxyPort.value)) {
+    draftProxyPort.value = store.config.proxyPort || 7890
+    return
+  }
+  const clamped = Math.min(65535, Math.max(1, Math.round(draftProxyPort.value)))
+  draftProxyPort.value = clamped
+  if (store.config.proxyPort !== undefined && store.config.proxyPort !== clamped) {
+    store.config.proxyPort = clamped
+  }
+}
+
+/** 测速与诊断前先归并当前打开的自定义草稿；存在未修正错误时直接提示，避免拿旧配置测速误导用户 */
+function flushPendingNetworkDrafts(): boolean {
+  const cfg = store.config
+  if (!cfg) return false
+  if (cfg.apiDomainMode === 'Custom' && !commitCustomApiDomain()) {
+    message.warning(customApiDomainError.value)
+    return false
+  }
+  if (cfg.imageDomainMode === 'Custom' && !commitCustomImageDomain()) {
+    message.warning(customImageDomainError.value)
+    return false
+  }
+  if ((cfg.proxyMode === 'Custom' || cfg.proxyMode === 'Socks5') && !commitProxyHost()) {
+    message.warning(proxyHostError.value)
+    return false
+  }
+  if (cfg.proxyMode === 'Custom' || cfg.proxyMode === 'Socks5') {
+    commitProxyPort()
+  }
+  return true
+}
 
 const SPEED_TEST_TIMEOUT_MS = 90_000
 let checkGeneration = 0
@@ -72,9 +202,6 @@ onBeforeUnmount(() => {
   speedGeneration++
 })
 
-// 设置页被 KeepAlive 缓存：离开后 onBeforeUnmount 不会触发，在途请求的回调
-// 仍会写进这份状态。失活时同样作废代数，重新进入时再刷新一次。
-// 在途测速不在这里放开 speedTesting：后端请求仍在跑，必须等它结束（见 finally）。
 onDeactivated(() => {
   stopVpnWatch?.()
   stopVpnWatch = undefined
@@ -87,6 +214,7 @@ onDeactivated(() => {
 
 onActivated(() => {
   if (disposed) return
+  syncDraftsFromConfig()
   subscribeVpnWatch()
   void refreshDomainStatus()
   if (speedTesting.value && speedTimeoutTimer === undefined) {
@@ -95,6 +223,7 @@ onActivated(() => {
 })
 
 onMounted(() => {
+  syncDraftsFromConfig()
   subscribeVpnWatch()
   void refreshDomainStatus()
 })
@@ -105,8 +234,6 @@ void commands
     if (!disposed) imagePresets.value = value
   })
   .catch((error) => {
-    // 线路列表加载失败不影响其他设置项，只记日志；写进 networkError 会让用户
-    // 一进网络面板就看到一条与「检查连接」无关的报错。
     console.error('加载图片线路预设失败', error)
   })
 
@@ -120,45 +247,99 @@ async function refreshDomainStatus() {
   }
 }
 
-const apiOptions = computed(() => [
+async function forceRefreshApiDomains() {
+  if (refreshingDomains.value) return
+  refreshingDomains.value = true
+  try {
+    const result = await commands.refreshApiDomainsNow()
+    if (disposed) return
+    if (result.status === 'ok') {
+      domainStatus.value = result.data
+      message.success('动态线路已刷新')
+    } else {
+      message.error(result.error.err_message)
+    }
+  } catch (error) {
+    if (!disposed) message.error(getErrorMessage(error))
+  } finally {
+    if (!disposed) refreshingDomains.value = false
+  }
+}
+
+const apiOptions = computed<Array<{ label: string; value: ApiDomainMode }>>(() => [
+  { label: '自动优选', value: 'Auto' },
   ...store.apiDomainPresets.map((preset) => ({ label: `${preset.label} · ${preset.domain}`, value: preset.mode })),
-  { label: '自定义地址', value: 'Custom' as const },
+  { label: '自定义地址', value: 'Custom' },
 ])
+
+const apiDomainMode = computed<ApiDomainMode>({
+  get: () => store.config?.apiDomainMode ?? 'Auto',
+  set: (value) => {
+    if (!store.config) return
+    customApiDomainError.value = ''
+    store.config.apiDomainMode = value
+  },
+})
 
 const imageOptions = computed(() => [
   ...imagePresets.value.map((preset) => ({ label: `${preset.label} · ${preset.domain}`, value: preset.mode })),
   { label: '自定义地址', value: 'Custom' as const },
 ])
 
-const proxyOptions = [
-  { label: '使用系统网络', value: 'System' },
-  { label: '直接连接', value: 'NoProxy' },
-  { label: '手动 HTTP 代理', value: 'Custom' },
+const imageAutoFailover = computed({
+  get: () => store.config?.imageAutoFailover ?? true,
+  set: (value: boolean) => {
+    if (store.config) store.config.imageAutoFailover = value
+  },
+})
+
+const proxyOptions: Array<{ label: string; value: ProxyMode }> = [
+  { label: '直连（跟随系统 VPN）', value: 'NoProxy' },
+  { label: 'HTTP 代理', value: 'Custom' },
+  { label: 'SOCKS5 代理', value: 'Socks5' },
 ]
 
-const proxyMode = computed({
-  get: () => store.config?.proxyMode ?? 'System',
-  set: (value: ProxyMode) => {
-    if (store.config) store.config.proxyMode = value
+const proxyMode = computed<ProxyMode>({
+  get: () => {
+    const mode = store.config?.proxyMode ?? 'NoProxy'
+    return mode === 'System' ? 'NoProxy' : mode
   },
-})
-
-// 代理输入框通过计算属性读写，避免模板里对可能为空的 store.config 直接取属性
-const proxyHost = computed({
-  get: () => store.config?.proxyHost ?? '',
-  set: (value: string) => {
-    if (store.config) store.config.proxyHost = value
-  },
-})
-
-// 输入框被清空时 naive-ui 会给出 null；null 进入配置会让 Rust 的 u16 反序列化失败，
-// 导致此后每一次保存/检查连接都报“设置格式无效”。这里兜底为默认端口。
-const proxyPort = computed<number | null>({
-  get: () => store.config?.proxyPort ?? 7890,
   set: (value) => {
     if (!store.config) return
-    store.config.proxyPort =
-      value === null || !Number.isFinite(value) ? 7890 : Math.min(65535, Math.max(1, Math.round(value)))
+    proxyHostError.value = ''
+    if (value === 'Socks5' && store.config.proxyPort === 7890 && draftProxyPort.value === 7890) {
+      // 保留当前已填端口，不擅自改动用户既有配置
+    }
+    store.config.proxyMode = value
+  },
+})
+
+const isManualProxy = computed(() => proxyMode.value === 'Custom' || proxyMode.value === 'Socks5')
+
+const bypassProxyWhenVpn = computed({
+  get: () => store.config?.bypassProxyWhenVpn ?? true,
+  set: (value: boolean) => {
+    if (store.config) store.config.bypassProxyWhenVpn = value
+  },
+})
+
+const timeoutOptions = computed(() => {
+  const base = [
+    { label: '快速 (10 秒)', value: 10 },
+    { label: '标准 (20 秒)', value: 20 },
+    { label: '弱网 (35 秒)', value: 35 },
+  ]
+  const current = store.config?.networkTimeoutSecs ?? 20
+  if (!base.some((item) => item.value === current)) {
+    base.push({ label: `自定义 (${current} 秒)`, value: current })
+  }
+  return base
+})
+
+const networkTimeoutSecs = computed({
+  get: () => store.config?.networkTimeoutSecs ?? 20,
+  set: (value: number) => {
+    if (store.config) store.config.networkTimeoutSecs = Math.min(60, Math.max(5, Math.round(value)))
   },
 })
 
@@ -173,6 +354,7 @@ const networkKey = computed(() => {
         config.proxyMode,
         config.proxyHost,
         config.proxyPort,
+        config.bypassProxyWhenVpn,
       ])
     : ''
 })
@@ -191,16 +373,14 @@ watch(networkKey, () => {
 })
 
 function subscribeVpnWatch() {
-  // onMounted 与 onActivated 都会调用；先解绑避免 KeepAlive 往返后重复监听。
   stopVpnWatch?.()
   stopVpnWatch = watchNetworkVpn((active, currentNetworkKey) => {
-    // 只比较 VPN 布尔值会漏掉 Wi-Fi↔蜂窝：后端把默认网络标识变化同样视为新路径。
+    store.setVpnActive(active)
     const changed =
       lastVpnActive !== undefined && (lastVpnActive !== active || lastNetworkPathKey !== currentNetworkKey)
     lastVpnActive = active
     lastNetworkPathKey = currentNetworkKey
     if (!changed) return
-    // 旧路径下的测速结果不再可信；同时让后端停止剩余线路。
     cancelRunningSpeedTest()
     checkGeneration++
     speedGeneration++
@@ -213,7 +393,6 @@ function subscribeVpnWatch() {
   })
 }
 
-/** 让后端尽快停止剩余线路，避免离开设置页或改配置后继续占用带宽。 */
 function cancelRunningSpeedTest() {
   if (!speedTesting.value) return
   void commands.cancelImageSpeedTest().catch(() => {
@@ -232,6 +411,10 @@ function onlineSampleId() {
 
 async function testImageSpeed() {
   if (!store.config || speedTesting.value) return
+  if (!flushPendingNetworkDrafts()) return
+  // 若草稿归并改写了 store.config，先让 networkKey watcher 在本轮冲刷完毕，避免作废刚发起的测速代数
+  await nextTick()
+  if (disposed || !store.config || speedTesting.value) return
   const current = ++speedGeneration
   const runId = ++activeSpeedRunId
   speedTesting.value = true
@@ -239,8 +422,8 @@ async function testImageSpeed() {
   speedError.value = ''
   armSpeedTimeout(runId, current)
   try {
-    const sampleId = onlineSampleId()
-    if (sampleId === undefined) throw new Error('先打开一本在线漫画或加载每周必看，再测速')
+    // 无前端样本时传 null，交由后端自动拉取实时作品 ID 或回退内置公开封面样本，消除冷启动测速死锁
+    const sampleId = onlineSampleId() ?? null
     const result = await commands.testImageDownloadSpeed({ ...store.config }, sampleId)
     if (disposed || current !== speedGeneration || runId !== activeSpeedRunId) return
     if (result.status === 'error') speedError.value = result.error.err_message
@@ -251,7 +434,6 @@ async function testImageSpeed() {
   } finally {
     if (runId === activeSpeedRunId) {
       clearSpeedTimeout()
-      // 前端同一时刻只允许一次测速，失效的旧请求结束后才能放开按钮。
       speedTesting.value = false
     }
   }
@@ -267,11 +449,9 @@ async function applyFastestImageDomain() {
   config.imageDomainMode = best
   try {
     await store.saveConfigNow()
-    message.success('已使用本次测速最快的图片线路；网络路径变化后需重新测速')
+    message.success('已切换至最快图片线路')
   } catch (error) {
     config.imageDomainMode = previous
-    // 回退配置会再次触发 networkKey watcher 清空报告；等 watcher 跑完再恢复，
-    // 否则一次保存失败会让用户丢掉整轮测速结果、只能重跑。
     await nextTick()
     speedReport.value = previousReport
     message.error(`图片线路未能保存：${getErrorMessage(error)}`)
@@ -286,6 +466,9 @@ function formatSpeed(bytesPerSecond: number) {
 
 async function checkNetwork() {
   if (!store.config || checking.value) return
+  if (!flushPendingNetworkDrafts()) return
+  await nextTick()
+  if (disposed || !store.config || checking.value) return
   const current = ++checkGeneration
   checking.value = true
   checkResult.value = undefined
@@ -304,35 +487,53 @@ async function checkNetwork() {
 </script>
 
 <template>
-  <div v-if="store.config">
+  <div v-if="store.config" class="network-panel">
+    <!-- 1. 接口与图片线路 -->
     <section class="group">
-      <div class="row">
-        <span>域名自动更新</span>
-        <span class="row-value">{{ domainStatus ? domainStatus.message : '自动' }}</span>
+      <div class="field">
+        <div class="field-top">
+          <label class="field-label">接口线路</label>
+          <n-button
+            size="tiny"
+            quaternary
+            class="inline-action-btn"
+            :loading="refreshingDomains"
+            @click="forceRefreshApiDomains">
+            <template #icon><JmIcon name="refresh" :size="14" aria-hidden="true" /></template>
+            刷新线路池
+          </n-button>
+        </div>
+        <n-select v-model:value="apiDomainMode" :options="apiOptions" />
+        <template v-if="store.config.apiDomainMode === 'Custom'">
+          <n-input
+            v-model:value="draftCustomApiDomain"
+            placeholder="域名（支持直接粘贴网址自动提取）"
+            @blur="commitCustomApiDomain"
+            @keyup.enter="commitCustomApiDomain" />
+          <span v-if="customApiDomainError" class="draft-error">{{ customApiDomainError }}</span>
+        </template>
       </div>
-      <button
-        type="button"
-        class="nav-row inner"
-        :aria-expanded="manualNetwork"
-        @click="manualNetwork = !manualNetwork">
-        <div class="nav-copy">
-          <strong>手动设置线路</strong>
+
+      <div class="field">
+        <div class="field-top">
+          <label class="field-label">图片线路</label>
+          <n-button size="tiny" secondary class="inline-action-btn" :loading="speedTesting" @click="testImageSpeed">
+            测速全部图片线路
+          </n-button>
         </div>
-        <JmIcon
-          name="chevron-right"
-          :size="16"
-          class="chevron"
-          :class="{ expanded: manualNetwork }"
-          aria-hidden="true" />
-      </button>
-      <div v-if="manualNetwork" class="field-stack">
-        <div class="speed-test">
-          <strong>图片测速</strong>
-          <n-button secondary size="small" :loading="speedTesting" @click="testImageSpeed">测速全部图片线路</n-button>
-        </div>
+        <n-select v-model:value="store.config.imageDomainMode" :options="imageOptions" />
+        <template v-if="store.config.imageDomainMode === 'Custom'">
+          <n-input
+            v-model:value="draftCustomImageDomain"
+            placeholder="域名（支持直接粘贴网址自动提取）"
+            @blur="commitCustomImageDomain"
+            @keyup.enter="commitCustomImageDomain" />
+          <span v-if="customImageDomainError" class="draft-error">{{ customImageDomainError }}</span>
+        </template>
+
         <n-alert v-if="speedError" type="error" :show-icon="false">{{ speedError }}</n-alert>
         <div v-if="speedReport" class="speed-results">
-          <p class="note">{{ speedReport.vpnActive ? 'VPN 已开启' : '直连' }} · 本次实际结果</p>
+          <p class="speed-head">{{ speedReport.vpnActive ? 'VPN 已开启' : '当前网络' }} · 本次实际结果</p>
           <div v-for="result in speedReport.results" :key="result.mode" class="speed-result">
             <span>{{ result.label }} · {{ result.domain }}</span>
             <strong v-if="result.bytesPerSecond != null">
@@ -353,78 +554,90 @@ async function checkNetwork() {
             使用最快线路
           </n-button>
         </div>
-        <div class="field">
-          <label class="field-label">接口线路</label>
-          <n-select v-model:value="store.config.apiDomainMode" :options="apiOptions" />
-          <n-input
-            v-if="store.config.apiDomainMode === 'Custom'"
-            v-model:value="store.config.customApiDomain"
-            placeholder="域名（不含 https://）" />
+      </div>
+
+      <div class="row">
+        <div class="row-copy">
+          <strong>图片失败自动换线</strong>
         </div>
-        <div class="field">
-          <label class="field-label">图片线路</label>
-          <n-select v-model:value="store.config.imageDomainMode" :options="imageOptions" />
-          <n-input
-            v-if="store.config.imageDomainMode === 'Custom'"
-            v-model:value="store.config.customImageDomain"
-            placeholder="域名（不含 https://）" />
-        </div>
-        <n-button secondary :loading="checking" @click="checkNetwork">
-          <template #icon><JmIcon name="refresh" :size="16" aria-hidden="true" /></template>
-          检查连接
-        </n-button>
-        <n-alert v-if="networkError" type="error" :show-icon="false">{{ networkError }}</n-alert>
-        <div v-if="checkResult" class="probe-list" aria-live="polite">
-          <div
-            v-for="probe in [checkResult.api, checkResult.image, checkResult.domain]"
-            :key="probe.label"
-            class="probe"
-            :data-state="probe.state">
-            <div>
-              <strong>{{ probe.label }}</strong>
-              <span>
-                {{ probe.state === 'Passed' ? '正常' : probe.state === 'Skipped' ? '跳过' : '异常' }}
-                <template v-if="probe.elapsedMs !== null">· {{ probe.elapsedMs }} ms</template>
-              </span>
-            </div>
-            <p v-if="probe.state === 'Failed'">{{ probe.message }}</p>
-          </div>
-        </div>
+        <n-switch v-model:value="imageAutoFailover" aria-label="图片下载失败自动换线" />
       </div>
     </section>
 
+    <!-- 2. 代理与超时 -->
     <section class="group">
-      <button
-        type="button"
-        class="nav-row inner"
-        :aria-expanded="advancedNetwork"
-        @click="advancedNetwork = !advancedNetwork">
-        <div class="nav-copy">
-          <strong>代理</strong>
-          <span>
-            {{ proxyMode === 'Custom' ? '手动 HTTP 代理' : proxyMode === 'NoProxy' ? '直接连接' : '跟随系统' }}
-          </span>
-        </div>
-        <JmIcon
-          name="chevron-right"
-          :size="16"
-          class="chevron"
-          :class="{ expanded: advancedNetwork }"
-          aria-hidden="true" />
-      </button>
-      <div v-if="advancedNetwork" class="field-stack">
+      <div class="field">
+        <label class="field-label">代理方式</label>
         <n-select v-model:value="proxyMode" :options="proxyOptions" />
-        <div v-if="proxyMode === 'Custom'" class="proxy-grid">
+      </div>
+
+      <template v-if="isManualProxy">
+        <div class="proxy-grid">
           <div class="field">
             <label class="field-label">主机</label>
-            <n-input v-model:value="proxyHost" placeholder="127.0.0.1" />
+            <n-input
+              v-model:value="draftProxyHost"
+              placeholder="127.0.0.1（支持粘贴 IP:端口）"
+              @blur="commitProxyHost"
+              @keyup.enter="commitProxyHost" />
           </div>
           <div class="field">
             <label class="field-label">端口</label>
-            <n-input-number v-model:value="proxyPort" :min="1" :max="65535" :precision="0" :show-button="false" />
+            <n-input-number
+              :value="draftProxyPort"
+              :min="1"
+              :max="65535"
+              :precision="0"
+              :show-button="false"
+              @update:value="onProxyPortUpdate"
+              @blur="commitProxyPort" />
           </div>
         </div>
-        <p v-if="proxyMode === 'Custom'" class="note">开启系统 VPN 时自动优先走 VPN</p>
+        <span v-if="proxyHostError" class="draft-error proxy-error">{{ proxyHostError }}</span>
+
+        <div class="row">
+          <div class="row-copy">
+            <strong>VPN 开启时跳过此代理</strong>
+          </div>
+          <n-switch v-model:value="bypassProxyWhenVpn" aria-label="VPN 开启时跳过此代理" />
+        </div>
+      </template>
+
+      <div class="field">
+        <label class="field-label">请求超时</label>
+        <n-select v-model:value="networkTimeoutSecs" :options="timeoutOptions" />
+      </div>
+    </section>
+
+    <!-- 3. 连接诊断 -->
+    <section class="group">
+      <div v-if="domainStatus" class="domain-status-bar">
+        <span>{{ domainStatus.message }}</span>
+      </div>
+      <div class="check-action">
+        <n-button secondary block :loading="checking" @click="checkNetwork">
+          <template #icon><JmIcon name="refresh" :size="16" aria-hidden="true" /></template>
+          检查连接
+        </n-button>
+      </div>
+      <div v-if="networkError" class="check-alert">
+        <n-alert type="error" :show-icon="false">{{ networkError }}</n-alert>
+      </div>
+      <div v-if="checkResult" class="probe-list" aria-live="polite">
+        <div
+          v-for="probe in [checkResult.api, checkResult.image, checkResult.domain]"
+          :key="probe.label"
+          class="probe"
+          :data-state="probe.state">
+          <div>
+            <strong>{{ probe.label }}</strong>
+            <span>
+              {{ probe.state === 'Passed' ? '正常' : probe.state === 'Skipped' ? '跳过' : '异常' }}
+              <template v-if="probe.elapsedMs !== null">· {{ probe.elapsedMs }} ms</template>
+            </span>
+          </div>
+          <p v-if="probe.state === 'Failed'">{{ probe.message }}</p>
+        </div>
       </div>
     </section>
   </div>
@@ -433,23 +646,56 @@ async function checkNetwork() {
 <style scoped src="./settingsShared.css"></style>
 
 <style scoped>
-.proxy-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 120px;
-  gap: 8px;
-}
-
-.speed-test {
+.field-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 4px;
+  gap: 8px;
 }
 
-.speed-test strong {
-  font-size: var(--jm-fs-sm);
-  font-weight: 600;
+.inline-action-btn {
+  min-height: 28px !important;
+  height: 28px !important;
+  padding: 0 10px !important;
+  font-size: var(--jm-fs-xs);
+}
+
+.draft-error {
+  color: var(--jm-danger);
+  font-size: var(--jm-fs-xs);
+  line-height: 1.4;
+}
+
+.proxy-error {
+  padding: 0 12px 4px;
+}
+
+.proxy-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  gap: 8px;
+  padding: 2px 12px 8px;
+}
+
+.proxy-grid .field {
+  padding: 0;
+}
+
+.speed-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-sunken);
+}
+
+.speed-head {
+  margin: 0;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
 }
 
 .speed-result {
@@ -458,9 +704,13 @@ async function checkNetwork() {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 4px;
+  padding: 7px 0;
   border-bottom: 1px solid var(--jm-line);
   font-size: var(--jm-fs-xs);
+}
+
+.speed-result:last-of-type {
+  border-bottom: 0;
 }
 
 .speed-result > span:first-child,
@@ -478,17 +728,29 @@ async function checkNetwork() {
   color: var(--jm-danger);
 }
 
-.proxy-grid .field {
-  padding: 0;
+.domain-status-bar {
+  padding: 10px 12px 2px;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+  line-height: 1.5;
+}
+
+.check-action {
+  padding: 8px 12px 10px;
+}
+
+.check-alert {
+  padding: 0 12px 10px;
 }
 
 .probe-list {
   display: grid;
   gap: 8px;
+  padding: 0 12px 10px;
 }
 
 .probe {
-  padding: 12px 14px;
+  padding: 11px 13px;
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-md);
   background: var(--jm-sunken);

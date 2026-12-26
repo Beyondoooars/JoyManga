@@ -22,3 +22,10 @@ export function imageUrlFor(filePath: string, retryToken = 0): string {
 export function thumbnailUrlFor(filePath: string): string {
   return imageUrlFor(filePath) + '?thumb=1'
 }
+
+/**
+ * 通过 `jmimg://` 自定义协议代理加载在线漫画封面（由后端携带代理、请求头与本地 `.online-covers` 缓存获取）。
+ */
+export function onlineCoverProxyUrlFor(comicId: number): string {
+  return imageUrlFor(`__online_cover__/${comicId}`)
+}

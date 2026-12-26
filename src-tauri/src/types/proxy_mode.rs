@@ -7,4 +7,5 @@ pub enum ProxyMode {
     System,
     NoProxy,
     Custom,
+    Socks5,
 }

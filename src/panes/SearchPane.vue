@@ -33,19 +33,40 @@ const sortOptions: Array<{ label: string; value: SearchSort }> = [
   { label: '喜欢', value: 'Like' },
 ]
 
+const VALID_SEARCH_LANGUAGES = new Set<LanguageFilter>(['all', 'zh', 'ja', 'en', 'ko'])
+function preferredSearchSort(): SearchSort {
+  return store.config?.defaultSearchSort ?? 'Latest'
+}
+function preferredSearchLanguage(): LanguageFilter {
+  const raw = store.config?.defaultSearchLanguage as LanguageFilter | undefined
+  return raw && VALID_SEARCH_LANGUAGES.has(raw) ? raw : 'all'
+}
+
 const searchInput = ref<string>(store.searchResult?.searchQuery ?? '')
 const searching = ref(false)
-const sortSelected = ref<SearchSort>('Latest')
+const sortSelected = ref<SearchSort>(preferredSearchSort())
 const searchPage = ref<number>(1)
 const committedKeyword = ref(store.searchResult?.searchQuery ?? '')
-const committedSort = ref<SearchSort>('Latest')
-const languageFilter = ref<LanguageFilter>('all')
+const committedSort = ref<SearchSort>(preferredSearchSort())
+const languageFilter = ref<LanguageFilter>(preferredSearchLanguage())
 const contentTag = ref<SearchContentTag | null>(null)
 // SearchSession 是普通对象（不依赖 Vue 响应式），每次取页/筛选后递增版本号触发重算
 const sessionRevision = ref(0)
 const sessionLibraryResetEpoch = ref(store.downloadedLibraryResetEpoch)
 let activeSession: SearchSession | null = null
 let searchGeneration = 0
+
+watch(
+  () => [store.config?.defaultSearchSort, store.config?.defaultSearchLanguage] as const,
+  () => {
+    if (activeSession === null && committedKeyword.value === '') {
+      const nextSort = preferredSearchSort()
+      sortSelected.value = nextSort
+      committedSort.value = nextSort
+      languageFilter.value = preferredSearchLanguage()
+    }
+  },
+)
 
 const languageFilters: Array<{ label: string; value: LanguageFilter }> = [
   { label: '全部', value: 'all' },
@@ -293,7 +314,7 @@ async function startSearch(keyword: string, sort: SearchSort, page = 1) {
   const observedRevision = store.favoriteRevision
   const keywordChanged = keyword !== committedKeyword.value
   if (keywordChanged) {
-    languageFilter.value = 'all'
+    languageFilter.value = preferredSearchLanguage()
     contentTag.value = null
   }
 
@@ -390,9 +411,12 @@ function clearSearch() {
   searchInput.value = ''
   store.searchResult = undefined
   committedKeyword.value = ''
+  const nextSort = preferredSearchSort()
+  sortSelected.value = nextSort
+  committedSort.value = nextSort
   activeSession = null
   sessionLibraryResetEpoch.value = store.downloadedLibraryResetEpoch
-  languageFilter.value = 'all'
+  languageFilter.value = preferredSearchLanguage()
   contentTag.value = null
   sessionRevision.value++
   view.value = 'weekly'

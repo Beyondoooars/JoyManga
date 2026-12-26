@@ -6,6 +6,7 @@ import { computed, h, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { NDropdown, useMessage } from 'naive-ui'
 import { isMergeableComic, localChapters } from '../../../utils/mergeableComics.ts'
 import { formatCommandError, getErrorMessage } from '../../../utils/errors.ts'
+import { onlineCoverProxyUrlFor } from '../../../utils/imageCache.ts'
 import { failureKindLabels } from '../../../utils/downloadProgress.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
 import { useLongPress } from '../../../composables/useLongPress.ts'
@@ -60,7 +61,13 @@ const props = defineProps<{
 }>()
 
 const coverSrc = computed(
-  () => props.comic.localCoverData || `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`,
+  () =>
+    props.comic.localCoverData ||
+    store.onlineCoverUrl(
+      props.comic.id,
+      `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`,
+      onlineCoverProxyUrlFor(props.comic.id),
+    ),
 )
 
 watch(coverSrc, () => {

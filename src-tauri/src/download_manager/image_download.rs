@@ -112,11 +112,20 @@ impl DownloadImgTask {
         let temp_download_path = &self.temp_download_path;
 
         let index_filename = format!("{:04}", self.index + 1);
-        let configured_image_domain = self.app.get_config().read().get_image_domain();
-        let active_url = rewrite_photo_cdn_domain(&self.url, &configured_image_domain);
-        let url = active_url.as_str();
+        let (configured_image_domain, fallback_domains) = {
+            let config = self.app.get_config();
+            let cfg = config.read();
+            let fallbacks = if cfg.image_auto_failover {
+                cfg.fallback_image_domains()
+            } else {
+                Vec::new()
+            };
+            (cfg.get_image_domain(), fallbacks)
+        };
+        let max_retries = if fallback_domains.is_empty() { 1 } else { 2 };
+        let mut current_url = rewrite_photo_cdn_domain(&self.url, &configured_image_domain);
 
-        tracing::trace!(url, comic_title, chapter_title, "开始下载图片");
+        tracing::trace!(url = %current_url, comic_title, chapter_title, "开始下载图片");
 
         // 限制同时持有已下载图片的任务数；网络许可只限制请求并发，
         // 这里防止多章节并发时缓冲图片随章节数放大。
@@ -128,10 +137,9 @@ impl DownloadImgTask {
             request.in_request = true;
         }
 
-        // CDN 偶发在响应体读到一半时断开（日志里的 peer closed connection）。
-        // 断流发生在读取阶段，图片客户端自身的中间件重试覆盖不到，这里补一次
-        // 整请求重试：单页失败会让整章停在“下载不完整”，重试成本远低于让用户手动重下。
-        let mut attempt = 0;
+        // CDN 偶发断流或单条图片线路不可用时自动重试：开启 `image_auto_failover` 时
+        // 重试阶段自动轮转到健康的内置备用图片 CDN，避免单线故障卡死整话。
+        let mut attempt = 0usize;
         let response = loop {
             // 全局图片并发只限制网络请求：拿到响应后立刻归还许可，
             // 后续解码、反混淆、编码与落盘不再占用其他章节的下载名额。
@@ -147,7 +155,7 @@ impl DownloadImgTask {
             let result = self
                 .app
                 .get_jm_client()
-                .get_img_data_and_format(url, validator)
+                .get_img_data_and_format(&current_url, validator)
                 .await;
             self.download_task
                 .transfer_network_nanos
@@ -158,19 +166,35 @@ impl DownloadImgTask {
             match result {
                 Ok(data) => break data,
                 Err(err)
-                    if attempt == 0
+                    if attempt < max_retries
                         && !self.download_task.file_writes.is_cancelled()
                         && should_retry_image_error(&err) =>
                 {
                     attempt += 1;
                     self.download_task.attempts.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(
-                        url,
-                        comic_title,
-                        chapter_title,
-                        error = %err,
-                        "图片下载失败，重试一次"
-                    );
+                    if !fallback_domains.is_empty() {
+                        let next_domain =
+                            &fallback_domains[(self.index + attempt - 1) % fallback_domains.len()];
+                        let previous_url = current_url;
+                        current_url = rewrite_photo_cdn_domain(&self.url, next_domain);
+                        tracing::warn!(
+                            from_url = %previous_url,
+                            to_domain = %next_domain,
+                            attempt,
+                            comic_title,
+                            chapter_title,
+                            error = %err,
+                            "图片下载失败，自动切换备用图片线路重试"
+                        );
+                    } else {
+                        tracing::warn!(
+                            url = %current_url,
+                            comic_title,
+                            chapter_title,
+                            error = %err,
+                            "图片下载失败，重试一次"
+                        );
+                    }
                 }
                 Err(err) => {
                     {
@@ -178,19 +202,20 @@ impl DownloadImgTask {
                         request.buffer_permit = None;
                         request.in_request = false;
                     }
-                    let err_title = format!("下载图片`{url}`失败");
+                    let err_title = format!("下载图片`{current_url}`失败");
                     let string_chain = err.to_string_chain();
                     tracing::error!(err_title, message = string_chain);
                     let failure = classify_failure(&err, TaskStage::Downloading);
                     self.download_task.record_image_error(
                         format!("第 {} 张图片下载失败：{err:#}", self.index + 1),
                         failure.kind,
-                        image_line(url),
+                        image_line(&current_url),
                     );
                     return None;
                 }
             }
         };
+        let url = current_url.as_str();
         // 网络接收已完成，进入本地处理/落盘：将 `in_request` 置为 false，防止落盘期间
         // 暂停导致已完成页面被重建重复计数；缓冲许可移交给 `save_img` 的 Rayon 闭包持有，
         // 直至解码、反混淆与重编码真正结束才释放，防止暂停期间新任务涌入突破内存上限。

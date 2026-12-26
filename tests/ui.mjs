@@ -55,9 +55,9 @@ const defaultConfig = {
   proxyPort: 7890,
   chapterConcurrency: 3,
   imgConcurrency: 8,
-  apiDomainMode: 'Custom',
+  apiDomainMode: 'Auto',
   customApiDomain: 'fixture.invalid',
-  imageDomainMode: 'Custom',
+  imageDomainMode: 'Domain1',
   customImageDomain: 'fixture.invalid',
   defaultCbzMode: 'merge',
   readingDirection: 'RightToLeft',
@@ -66,6 +66,15 @@ const defaultConfig = {
   volumeKeyPaging: false,
   downloadOnlyWifi: false,
   logLevel: 'INFO',
+  imageAutoFailover: true,
+  bypassProxyWhenVpn: true,
+  networkTimeoutSecs: 20,
+  defaultFitMode: 'width',
+  readerFullscreen: true,
+  invertVolumePaging: false,
+  defaultSearchSort: 'Latest',
+  defaultSearchLanguage: 'all',
+  autoCheckUpdate: true,
 }
 const config = structuredClone(defaultConfig)
 try {
@@ -253,6 +262,7 @@ const staleImportScan = query.has('stale-import-scan')
 let omitImportFromNextScan = false
 let latestReaderLocation
 let lastScannedIds = []
+let cacheCleared = false
 let importRootGeneration = 0
 let libraryRevision = 0
 function trackImportRoot(previousRoot) {
@@ -473,7 +483,8 @@ window.__uiFixtureInvoke = async (command, args) => {
       { mode: 'Domain2', label: '线路 2', domain: 'fast.fixture.invalid' },
     ]
   // 这些命令在 bindings 里被包成 Result，IPC 返回值就是 data 本身
-  if (command === 'get_api_domain_status') return { label: '域名', state: 'Passed', elapsedMs: 12, message: '线路正常' }
+  if (command === 'get_api_domain_status' || command === 'refresh_api_domains_now')
+    return { label: '动态域名', state: 'Passed', elapsedMs: 12, message: '动态域名 4 个已就绪，刚刚更新' }
   if (command === 'check_network')
     return {
       api: { label: '接口线路', state: 'Passed', elapsedMs: 18, message: '接口连通正常（模拟）' },
@@ -482,8 +493,13 @@ window.__uiFixtureInvoke = async (command, args) => {
     }
   if (command === 'set_network_metered' || command === 'set_network_vpn' || command === 'cancel_image_speed_test')
     return null
-  if (command === 'get_logs_dir_size') return 0
-  if (command === 'clear_logs' || command === 'clear_cache') return null
+  if (command === 'get_logs_dir_size') return 188743
+  if (command === 'get_cache_size') return cacheCleared ? 0 : 2516582
+  if (command === 'clear_logs') return null
+  if (command === 'clear_cache') {
+    cacheCleared = true
+    return null
+  }
   if (command === 'backup_app_data') return `${config.downloadDir}/joymanga-backup-mock.json`
   if (command === 'restore_app_data')
     return { config: structuredClone(config), readingState: null, archiveIntentsRestored: 0, backupVersion: 2 }

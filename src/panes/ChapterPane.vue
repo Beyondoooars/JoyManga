@@ -6,6 +6,7 @@ import { useStore } from '../store.ts'
 import JmIcon from '../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
+import { onlineCoverProxyUrlFor } from '../utils/imageCache.ts'
 import { copyPathWithToast } from '../utils/clipboard.ts'
 import { failureKindLabels } from '../utils/downloadProgress.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
@@ -276,7 +277,11 @@ function isDownloading(state: State) {
           class="comic-meta-cover"
           :src="
             store.pickedComic.localCoverData ||
-            `https://${store.imageDomain}/media/albums/${store.pickedComic.id}_3x4.jpg`
+            store.onlineCoverUrl(
+              store.pickedComic.id,
+              `https://${store.imageDomain}/media/albums/${store.pickedComic.id}_3x4.jpg`,
+              onlineCoverProxyUrlFor(store.pickedComic.id),
+            )
           "
           alt=""
           referrerpolicy="no-referrer" />

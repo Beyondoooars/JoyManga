@@ -25,8 +25,8 @@ const store = useStore()
 
 const hudVisible = ref(true)
 
-// 全屏：进入阅读器默认沉浸式（隐藏状态栏/导航栏），头部按钮可切回
-const fullscreen = ref(true)
+// 全屏：进入阅读器按全局默认配置决定是否沉浸式全屏，头部按钮可临时切换
+const fullscreen = ref(store.config?.readerFullscreen ?? true)
 
 function applyFullscreen() {
   setImmersiveMode(fullscreen.value)
@@ -158,6 +158,8 @@ const {
   },
 })
 
+const preferredFitMode = computed<FitMode>(() => store.config?.defaultFitMode ?? 'width')
+
 const {
   fitMode,
   zoom,
@@ -177,6 +179,7 @@ const {
   viewerBody,
   currentPage,
   readingDirection,
+  initialFitMode: preferredFitMode,
   onPageAction: runPageAction,
   onToggleHud: toggleHud,
 })
@@ -532,8 +535,13 @@ function handleKeyDown(e: KeyboardEvent) {
 
 watch(
   () => store.activeReaderTarget,
-  (target) => {
+  (target, previous) => {
     if (target) {
+      if (!previous) {
+        fullscreen.value = store.config?.readerFullscreen ?? true
+        fitMode.value = store.config?.defaultFitMode ?? 'width'
+        applyFullscreen()
+      }
       loadChapter(target)
     } else {
       flushProgress()
@@ -571,10 +579,13 @@ onMounted(() => {
     ([enabled, active]) => setVolumeKeyPaging(enabled && active),
     { immediate: true },
   )
-  // 阅读器一打开就进入沉浸式；退出时必须恢复系统栏，否则状态栏会一直消失
+  // 阅读器一打开就按配置应用全屏状态；退出时必须恢复系统栏
   applyFullscreen()
   focusReader(true)
-  unsubscribeVolumeKeys = onVolumeKeyPage((action) => runPageAction(action))
+  unsubscribeVolumeKeys = onVolumeKeyPage((action) => {
+    const effective = store.config?.invertVolumePaging ? (action === 'next' ? 'prev' : 'next') : action
+    runPageAction(effective)
+  })
 })
 
 onBeforeUnmount(() => {

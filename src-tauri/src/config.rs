@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
 
-use crate::types::{CbzMode, LogLevel, ProxyMode, ReadingDirection, ReadingMode};
+use crate::types::{
+    CbzMode, LogLevel, ProxyMode, ReaderFitMode, ReadingDirection, ReadingMode, SearchSort,
+};
 use crate::{atomic_fs, utils};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -129,6 +131,14 @@ fn resolve_custom_domain(value: &str, fallback: &str) -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_network_timeout_secs() -> u16 {
+    20
+}
+
+fn default_search_language() -> String {
+    "all".to_string()
 }
 
 /// 书库是否仍位于应用专属目录（公共 `Download/JoyManga` 引入前的位置）。
@@ -389,6 +399,33 @@ pub struct Config {
     /// 文件日志收集等级：写入应用数据目录的滚动日志；`Off` 完全不落盘。
     #[serde(default)]
     pub log_level: LogLevel,
+    /// 章节图片下载遇到单条 CDN 超时或断流时，自动切换备用内置图片线路重试。
+    #[serde(default = "default_true")]
+    pub image_auto_failover: bool,
+    /// 系统开启 VPN 时自动跳过软件内配置的手动代理。
+    #[serde(default = "default_true")]
+    pub bypass_proxy_when_vpn: bool,
+    /// 接口与登录请求的单线路超时秒数（5~60 秒，默认 20 秒）。
+    #[serde(default = "default_network_timeout_secs")]
+    pub network_timeout_secs: u16,
+    /// 阅读器默认图片适配方式。
+    #[serde(default)]
+    pub default_fit_mode: ReaderFitMode,
+    /// 打开阅读器时默认进入沉浸全屏。
+    #[serde(default = "default_true")]
+    pub reader_fullscreen: bool,
+    /// 反转音量键翻页方向（音量加=下一页，音量减=上一页）。
+    #[serde(default)]
+    pub invert_volume_paging: bool,
+    /// 搜索页默认排序方式。
+    #[serde(default)]
+    pub default_search_sort: SearchSort,
+    /// 搜索页默认语言过滤（`all` / `zh` / `ja` / `en` / `ko`）。
+    #[serde(default = "default_search_language")]
+    pub default_search_language: String,
+    /// 启动应用后自动检查 GitHub Release 新版本。
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
 }
 
 /// 检查磁盘上的原始配置是否需要启动回写（旧 schema、非 Merge 默认模式或存在历史明文凭据）。
@@ -544,7 +581,7 @@ impl Config {
             validate_custom_domain(&self.custom_image_domain, "自定义图片域名")?;
         }
 
-        if self.proxy_mode == ProxyMode::Custom {
+        if let Some(scheme) = self.proxy_scheme() {
             let host = self.proxy_host.trim();
             ensure!(!host.is_empty(), "代理主机不能为空");
             ensure!(
@@ -556,22 +593,58 @@ impl Config {
             );
             ensure!(self.proxy_port > 0, "代理端口必须大于0");
             let formatted_host = format_proxy_host(host);
-            let proxy_url = format!("http://{formatted_host}:{}", self.proxy_port);
+            let proxy_url = format!("{scheme}://{formatted_host}:{}", self.proxy_port);
             reqwest::Proxy::all(&proxy_url).context("代理地址无效")?;
         }
+
+        ensure!(
+            (5..=60).contains(&self.network_timeout_secs),
+            "请求超时时间必须在5到60秒之间"
+        );
+        ensure!(
+            matches!(
+                self.default_search_language.as_str(),
+                "all" | "zh" | "ja" | "en" | "ko"
+            ),
+            "默认搜索语言无效"
+        );
 
         Ok(())
     }
 
+    pub fn proxy_scheme(&self) -> Option<&'static str> {
+        match self.proxy_mode {
+            ProxyMode::Custom => Some("http"),
+            ProxyMode::Socks5 => Some("socks5h"),
+            ProxyMode::System | ProxyMode::NoProxy => None,
+        }
+    }
+
     pub fn get_api_domain(&self) -> String {
         match self.api_domain_mode {
+            ApiDomainMode::Auto | ApiDomainMode::Domain2 => API_DOMAIN_2.to_string(),
             ApiDomainMode::Domain1 => API_DOMAIN_1.to_string(),
-            ApiDomainMode::Domain2 => API_DOMAIN_2.to_string(),
             ApiDomainMode::Domain3 => API_DOMAIN_3.to_string(),
             ApiDomainMode::Domain4 => API_DOMAIN_4.to_string(),
             ApiDomainMode::Domain5 => API_DOMAIN_5.to_string(),
             ApiDomainMode::Custom => resolve_custom_domain(&self.custom_api_domain, API_DOMAIN_2),
         }
+    }
+
+    pub fn fallback_image_domains(&self) -> Vec<String> {
+        let primary = self.get_image_domain();
+        [
+            IMAGE_DOMAIN_1,
+            IMAGE_DOMAIN_2,
+            IMAGE_DOMAIN_3,
+            IMAGE_DOMAIN_4,
+            IMAGE_DOMAIN_5,
+            IMAGE_DOMAIN_6,
+        ]
+        .into_iter()
+        .filter(|candidate| *candidate != primary)
+        .map(str::to_string)
+        .collect()
     }
 
     pub fn get_image_domain(&self) -> String {
@@ -646,7 +719,7 @@ impl Config {
             proxy_port: 7890,
             chapter_concurrency,
             img_concurrency,
-            api_domain_mode: ApiDomainMode::Domain2,
+            api_domain_mode: ApiDomainMode::Auto,
             custom_api_domain: API_DOMAIN_2.to_string(),
             image_domain_mode: ImageDomainMode::Domain3,
             custom_image_domain: IMAGE_DOMAIN_3.to_string(),
@@ -657,37 +730,39 @@ impl Config {
             volume_key_paging: false,
             download_only_wifi: false,
             log_level: LogLevel::default(),
+            image_auto_failover: true,
+            bypass_proxy_when_vpn: true,
+            network_timeout_secs: default_network_timeout_secs(),
+            default_fit_mode: ReaderFitMode::default(),
+            reader_fullscreen: true,
+            invert_volume_paging: false,
+            default_search_sort: SearchSort::default(),
+            default_search_language: default_search_language(),
+            auto_check_update: true,
         }
     }
 
     /// 当前实际生效的手动代理地址；`None` 表示不额外设置代理。
     ///
-    /// 系统 VPN 开启时跳过手动代理：VPN 已经在系统层接管了全部流量，再把手动
-    /// 代理地址（通常是某代理客户端的 127.0.0.1:7890）套上去，一旦那个端口
-    /// 并没有在监听（VPN 走的是 tun 模式，或客户端换了端口），所有请求都会
-    /// 卡在连接本地代理上——表现就是「开 VPN 反而连不上网」。
-    /// 设置页的说明「VPN 随系统生效；开启 VPN 时应用会自动跳过此代理」即指此处。
+    /// 系统 VPN 开启且 `bypass_proxy_when_vpn` 为真时跳过手动代理：VPN 已经在系统层
+    /// 接管了全部流量，再套本机代理端口可能导致断网；若用户使用本地去广告类假 VPN
+    /// 并关闭了该开关，则仍按配置的 HTTP / SOCKS5 代理发包。
     pub fn effective_proxy_url(&self) -> Option<String> {
+        let scheme = self.proxy_scheme()?;
         let vpn_active = crate::network_state::is_vpn_active();
-        match self.proxy_mode {
-            ProxyMode::Custom if !vpn_active => Some(format!(
-                "http://{}:{}",
-                format_proxy_host(&self.proxy_host),
-                self.proxy_port
-            )),
-            ProxyMode::Custom if vpn_active => {
-                // 开着 VPN 却仍连不上时，首先要能确认「代理到底有没有被跳过」。
-                // 这条信息此前完全没有落盘，用户反馈「开 VPN 还是连不上」时无从判断
-                // 是 VPN 状态没识别到，还是跳过代理后线路本身不通。
-                tracing::info!(
-                    proxy_mode = ?self.proxy_mode,
-                    vpn_active,
-                    "VPN 已接管流量，本次跳过手动代理"
-                );
-                None
-            }
-            _ => None,
+        if vpn_active && self.bypass_proxy_when_vpn {
+            tracing::info!(
+                proxy_mode = ?self.proxy_mode,
+                vpn_active,
+                "VPN 已接管流量，本次跳过手动代理"
+            );
+            return None;
         }
+        Some(format!(
+            "{scheme}://{}:{}",
+            format_proxy_host(&self.proxy_host),
+            self.proxy_port
+        ))
     }
 
     pub fn apply_proxy(
@@ -742,8 +817,9 @@ fn format_proxy_host(host: &str) -> std::borrow::Cow<'_, str> {
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum ApiDomainMode {
-    Domain1,
     #[default]
+    Auto,
+    Domain1,
     Domain2,
     Domain3,
     Domain4,
@@ -759,7 +835,7 @@ impl ApiDomainMode {
             Self::Domain3 => Some(API_DOMAIN_3),
             Self::Domain4 => Some(API_DOMAIN_4),
             Self::Domain5 => Some(API_DOMAIN_5),
-            Self::Custom => None,
+            Self::Auto | Self::Custom => None,
         }
     }
 }
@@ -1128,6 +1204,65 @@ mod proxy_selection_tests {
         assert_eq!(config.effective_proxy_url(), None);
         config.proxy_mode = ProxyMode::NoProxy;
         assert_eq!(config.effective_proxy_url(), None);
+    }
+
+    #[test]
+    fn socks5_proxy_and_vpn_bypass_toggle_work_as_configured() {
+        let _guard = crate::network_state::STATE_TEST_LOCK.lock();
+        let mut config = custom_proxy_config();
+        config.proxy_mode = ProxyMode::Socks5;
+        config.proxy_port = 10808;
+        config.validate().unwrap();
+
+        crate::network_state::set_vpn(false);
+        assert_eq!(
+            config.effective_proxy_url().as_deref(),
+            Some("socks5h://127.0.0.1:10808")
+        );
+
+        // 默认开启 bypass_proxy_when_vpn：检测到 VPN 时跳过手动代理
+        crate::network_state::set_vpn(true);
+        assert_eq!(config.effective_proxy_url(), None);
+
+        // 用户关闭 bypass_proxy_when_vpn（如使用 AdGuard 本地 VPN）：强制继续走手动代理
+        config.bypass_proxy_when_vpn = false;
+        assert_eq!(
+            config.effective_proxy_url().as_deref(),
+            Some("socks5h://127.0.0.1:10808")
+        );
+        crate::network_state::set_vpn(false);
+    }
+
+    #[test]
+    fn legacy_config_without_new_manual_settings_deserializes_with_safe_defaults() {
+        let raw = serde_json::json!({
+            "schemaVersion": 2,
+            "androidStorageInitialized": true,
+            "username": "",
+            "password": "",
+            "downloadDir": "/storage/emulated/0/Download/JoyManga",
+            "proxyMode": "NoProxy",
+            "proxyHost": "127.0.0.1",
+            "proxyPort": 7890,
+            "chapterConcurrency": 2,
+            "imgConcurrency": 8,
+            "apiDomainMode": "Domain2",
+            "customApiDomain": "www.cdnbtd.cc",
+            "imageDomainMode": "Domain3",
+            "customImageDomain": "cdn-msp2.jmapiproxy2.cc"
+        });
+        let restored = deserialize_config_value(raw).unwrap();
+        restored.validate().unwrap();
+        assert!(restored.image_auto_failover);
+        assert!(restored.bypass_proxy_when_vpn);
+        assert_eq!(restored.network_timeout_secs, 20);
+        assert_eq!(restored.default_fit_mode, ReaderFitMode::Width);
+        assert!(restored.reader_fullscreen);
+        assert!(!restored.invert_volume_paging);
+        assert_eq!(restored.default_search_sort, SearchSort::Latest);
+        assert_eq!(restored.default_search_language, "all");
+        assert!(restored.auto_check_update);
+        assert_eq!(restored.fallback_image_domains().len(), 5);
     }
 }
 

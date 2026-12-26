@@ -99,9 +99,69 @@ fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
     if let Some(thumb_dir) = crate::commands::reader_commands::thumb_cache::dir() {
         let _ = std::fs::remove_dir_all(thumb_dir);
     }
+    if let Some(online_cover_dir) = crate::commands::reader_commands::online_cover_cache::dir() {
+        let _ = std::fs::remove_dir_all(online_cover_dir);
+    }
     result.map_err(|err| CommandError::from("清理缓存失败", err))?;
     tracing::info!("已清空应用缓存");
     Ok(())
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn get_cache_size(app: AppHandle) -> CommandResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<ConfigStorage>();
+        let webview_dir = storage.webview_data_dir();
+        let mut total = sum_webview_cache_bytes(webview_dir);
+        for dir in [
+            crate::cover_cache::dir(),
+            crate::page_size::sizes_cache::dir(),
+            crate::commands::reader_commands::thumb_cache::dir(),
+            crate::commands::reader_commands::online_cover_cache::dir(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            total = total.saturating_add(sum_dir_bytes(&dir));
+        }
+        Ok(total)
+    })
+    .await
+    .map_err(|err| CommandError::from("获取缓存大小任务失败", err))?
+}
+
+fn sum_dir_bytes(dir: &Path) -> u64 {
+    if !dir.exists() {
+        return 0;
+    }
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+fn sum_webview_cache_bytes(root: &Path) -> u64 {
+    if !root.exists() {
+        return 0;
+    }
+    walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_dir()
+                && matches!(
+                    entry.file_name().to_str(),
+                    Some("Cache" | "Code Cache" | "GPUCache" | "DawnCache" | "CacheStorage")
+                )
+        })
+        .map(|entry| sum_dir_bytes(entry.path()))
+        .sum()
 }
 
 fn clear_app_caches_with(

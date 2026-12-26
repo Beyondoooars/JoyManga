@@ -1,5 +1,5 @@
 use crate::config::{Config, ImageDomainMode, ImageDomainPreset};
-use crate::responses::GetWeeklyInfoRespData;
+use crate::responses::{GetWeeklyInfoRespData, GetWeeklyRespData};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -85,24 +85,115 @@ fn ensure_speed_test_active(run_gen: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 无前端样本且接口也暂不可达时，用于图片 CDN 连通性与测速的内置公开小体积封面作品 ID。
+pub const DEFAULT_PROBE_COMIC_ID: i64 = 350234;
+
+/// 为图片测速与连接检查解析一个可用的公开漫画 ID：
+/// 优先使用前端传入的正数 ID；若用户冷启动尚未刷出榜单，则用当前配置尝试从 `/week` 拉取一条实时作品 ID；
+/// 若信息接口也暂不可达，则回退到内置公开封面 ID，彻底解除“刷不出漫画就不让测速”的死锁。
+pub async fn resolve_probe_comic_id(
+    config: &Config,
+    comic_id: Option<i64>,
+    api_candidates: &[String],
+    app_version: &str,
+) -> i64 {
+    if let Some(id) = comic_id.filter(|&id| id > 0) {
+        return id;
+    }
+    let Ok(builder) = config.apply_proxy(
+        crate::tls::client_builder()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5)),
+    ) else {
+        return DEFAULT_PROBE_COMIC_ID;
+    };
+    let Ok(client) = builder.build() else {
+        return DEFAULT_PROBE_COMIC_ID;
+    };
+    for domain in api_candidates.iter().take(2) {
+        let fetched = async {
+            let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let token = crate::jm_client::crypto::md5_hex(&format!(
+                "{ts}{}",
+                crate::jm_client::APP_TOKEN_SECRET
+            ));
+            let info_resp = client
+                .get(format!("https://{domain}/week"))
+                .header("token", &token)
+                .header("tokenparam", format!("{ts},{app_version}"))
+                .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
+                .send()
+                .await?;
+            let info = crate::jm_client::parse_encrypted_resp::<GetWeeklyInfoRespData>(
+                info_resp,
+                ts,
+                "测速样本获取",
+            )
+            .await?;
+            let category_id = info
+                .categories
+                .first()
+                .map(|item| item.id.as_str())
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("每周必看分类为空"))?;
+            let type_id = info
+                .type_field
+                .first()
+                .map(|item| item.id.as_str())
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("每周必看类型为空"))?;
+            let ts2 = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let token2 = crate::jm_client::crypto::md5_hex(&format!(
+                "{ts2}{}",
+                crate::jm_client::APP_TOKEN_SECRET
+            ));
+            let list_resp = client
+                .get(format!("https://{domain}/week/filter"))
+                .query(&[("id", category_id), ("type", type_id)])
+                .header("token", token2)
+                .header("tokenparam", format!("{ts2},{app_version}"))
+                .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
+                .send()
+                .await?;
+            let weekly = crate::jm_client::parse_encrypted_resp::<GetWeeklyRespData>(
+                list_resp,
+                ts2,
+                "测速样本获取",
+            )
+            .await?;
+            weekly
+                .list
+                .iter()
+                .find_map(|item| (item.id > 0).then_some(item.id))
+                .ok_or_else(|| anyhow::anyhow!("每周必看列表为空"))
+        }
+        .await;
+        if let Ok(live_id) = fetched {
+            return live_id;
+        }
+    }
+    DEFAULT_PROBE_COMIC_ID
+}
 /// 同一封面在每条线路上并发下载数次，以总吞吐而不是单次握手延迟排序。
 /// 每条线路单独使用客户端，避免某个域名的连接池状态污染另一条线路。
 /// 只比较当前网络与代理/VPN 路径下的结果，不声称 VPN 本身一定提速。
 pub async fn image_speed_test(
     config: Config,
-    comic_id: i64,
+    comic_id: Option<i64>,
     active_api_domain: Option<&str>,
+    api_candidates: &[String],
+    app_version: &str,
 ) -> anyhow::Result<ImageSpeedReport> {
     let my_gen = IMAGE_SPEED_RUN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let mut cancel_rx = cancel_sender().subscribe();
     let _ = *cancel_rx.borrow_and_update();
     config.validate()?;
-    anyhow::ensure!(comic_id > 0, "先选择一本在线漫画，再测速图片线路");
     let _speed_test_guard = IMAGE_SPEED_TEST_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .try_lock()
         .map_err(|_| anyhow::anyhow!("已有图片线路测速正在进行，请等待完成后再试"))?;
     ensure_speed_test_active(my_gen)?;
+    let comic_id = resolve_probe_comic_id(&config, comic_id, api_candidates, app_version).await;
 
     // 测速开始时固定 VPN 状态与网络代际；中途切换 VPN/代理/默认网络时整轮作废，
     // 避免前半段走代理、后半段走 VPN 的结果被放在一起排序。
@@ -514,15 +605,10 @@ pub async fn check(
             verified_domain,
         )
     };
+    let resolved_comic_id =
+        resolve_probe_comic_id(&config, comic_id, &candidates, app_version).await;
     let image = async {
-        let Some(id) = comic_id.filter(|id| *id > 0) else {
-            return NetworkProbe {
-                label: "图片下载".into(),
-                state: "Skipped".into(),
-                elapsed_ms: None,
-                message: "先选择一本在线漫画，再检查它的封面下载。".into(),
-            };
-        };
+        let id = resolved_comic_id;
         let started = Instant::now();
         let result = async {
             let referer = format!("https://{primary_domain}");
@@ -788,5 +874,22 @@ mod tests {
         let error = ensure_same_network(epoch).unwrap_err();
         assert!(format!("{error:#}").contains("请重新测速"));
         ensure_same_network(crate::network_state::network_epoch()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolve_probe_comic_id_prefers_positive_input_and_falls_back_when_none() {
+        let config = Config::default(std::path::Path::new("app-data"));
+        assert_eq!(
+            resolve_probe_comic_id(&config, Some(123_456), &[], "2.0.13").await,
+            123_456
+        );
+        assert_eq!(
+            resolve_probe_comic_id(&config, None, &[], "2.0.13").await,
+            DEFAULT_PROBE_COMIC_ID
+        );
+        assert_eq!(
+            resolve_probe_comic_id(&config, Some(-5), &[], "2.0.13").await,
+            DEFAULT_PROBE_COMIC_ID
+        );
     }
 }

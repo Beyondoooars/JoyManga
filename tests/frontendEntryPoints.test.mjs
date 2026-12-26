@@ -208,6 +208,7 @@ function mount(t, component, { prepare, props } = {}) {
     'input-number': 'input',
     select: 'select',
     slider: 'input',
+    switch: 'button',
     spin: 'span',
     progress: 'div',
   })) {
@@ -1010,7 +1011,7 @@ test('backend restore error stops follow-up work and shows the command failure',
   assert.equal(view.message.success.mock.callCount(), 0)
 })
 
-test('network actions find positive online samples and handle missing and failed samples', async (t) => {
+test('network actions find positive online samples and delegate sampleless probes to backend', async (t) => {
   mockAndroid(t)
   t.mock.method(commands, 'getImageDomainPresets', async () => [])
   t.mock.method(commands, 'getApiDomainStatus', async () => ok(undefined))
@@ -1025,8 +1026,6 @@ test('network actions find positive online samples and handle missing and failed
       state.getWeeklyResult = { list: [{}, { id: 60 }] }
     },
   })
-  clickButton(root, '手动设置线路')
-  await nextTick()
   clickButton(root, '测速全部图片线路')
   await settle()
   assert.equal(speed.mock.calls[0].arguments[1], 50)
@@ -1042,9 +1041,9 @@ test('network actions find positive online samples and handle missing and failed
   clickButton(root, '测速全部图片线路')
   clickButton(root, '检查连接')
   await settle()
-  assert.equal(speed.mock.callCount(), 1)
+  assert.equal(speed.mock.callCount(), 2)
+  assert.equal(speed.mock.calls[1].arguments[1], null)
   assert.equal(check.mock.calls[1].arguments[1], null)
-  assert.match(textOf(root), /先打开一本在线漫画或加载每周必看/)
 })
 
 test('reader retries a failed chapter, flushes the latest page on hide, and removes lifecycle listeners', async (t) => {
@@ -1354,21 +1353,21 @@ test('SettingsNetworkPanel clamps proxyPort to integer u16 and detects VPN/path 
   })
   await settle()
 
-  // Verify proxyPort precision=0 and clamping
-  clickButton(root, '代理')
-  await nextTick()
+  // Verify proxyPort precision=0 and clamping (flattened panel renders directly without nested accordions)
   const portInput = find(root, (el) => el.type === 'input' && el.props.min === 1 && el.props.max === 65535)
   assert.equal(portInput.props.precision, 0)
-  portInput.props['onUpdate:value'](8080.6)
+  const updatePort = portInput.props['onUpdate:value'] ?? portInput.props.onUpdateValue
+  updatePort(8080.6)
   assert.equal(store.config.proxyPort, 8081)
-  portInput.props['onUpdate:value'](70000)
+  updatePort(70000)
   assert.equal(store.config.proxyPort, 65535)
-  portInput.props['onUpdate:value'](0)
+  updatePort(0)
+  assert.equal(store.config.proxyPort, 1)
+  // Clearing number box temporarily keeps draft null without clobbering store.config.proxyPort mid-typing
+  updatePort(null)
   assert.equal(store.config.proxyPort, 1)
 
   // Run speed test then deactivate and reactivate with unchanged vs changed network path
-  clickButton(root, '手动设置线路')
-  await nextTick()
   clickButton(root, '测速全部图片线路')
   await settle()
   assert.match(textOf(root), /本次实际结果/)
@@ -1759,4 +1758,143 @@ test('SearchPane clears epochStaleWhileInactive on startSearch to avoid duplicat
   activeTab.value = 'search'
   await settle()
   assert.equal(searchDual.mock.callCount(), countAfterKeyword)
+})
+
+test('SettingsNetworkPanel draft inputs prevent 400ms auto-save rollback and sanitize pasted URLs on commit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(commands, 'getImageDomainPresets', async () => [])
+  t.mock.method(commands, 'getApiDomainStatus', async () => ok(undefined))
+  const saveConfig = t.mock.method(commands, 'saveConfig', async (snapshot) => ok({ ...snapshot, revision: 2 }))
+
+  const { root, store } = mount(t, SettingsNetworkPanel, {
+    props: { domainStatus: undefined },
+    prepare(state) {
+      state.applyConfig(
+        {
+          ...config,
+          apiDomainMode: 'Custom',
+          customApiDomain: 'old-api.example.com',
+          proxyMode: 'Socks5',
+          proxyHost: '127.0.0.1',
+          proxyPort: 7890,
+        },
+        true,
+      )
+      state.enableConfigAutoSave()
+    },
+  })
+  await settle()
+
+  const domainInput = find(root, (el) => el.type === 'input' && String(el.props.placeholder ?? '').includes('域名'))
+  // User clears input and pauses >400ms: must NOT trigger backend save or roll back draft to old-api.example.com
+  domainInput.props['onUpdate:value']('')
+  await nextTick()
+  t.mock.timers.tick(600)
+  await settle()
+  assert.equal(saveConfig.mock.callCount(), 0)
+  assert.equal(domainInput.props.value, '')
+  assert.equal(store.config.customApiDomain, 'old-api.example.com')
+
+  // User pastes full URL and blurs: strips https:// and path, then persists cleanly
+  domainInput.props['onUpdate:value']('  https://new-api.example.net/v1/week?x=1  ')
+  domainInput.props.onBlur()
+  await nextTick()
+  assert.equal(store.config.customApiDomain, 'new-api.example.net')
+  t.mock.timers.tick(450)
+  await settle()
+  assert.equal(saveConfig.mock.callCount(), 1)
+
+  // Pasting socks5://host:port into proxy host splits host and port together
+  const hostInput = find(root, (el) => el.type === 'input' && String(el.props.placeholder ?? '').includes('127.0.0.1'))
+  hostInput.props['onUpdate:value']('socks5://192.168.1.88:10808')
+  hostInput.props.onBlur()
+  await nextTick()
+  assert.equal(store.config.proxyHost, '192.168.1.88')
+  assert.equal(store.config.proxyPort, 10808)
+})
+
+test('ComicCard routes online covers through jmimg proxy when manual proxy is active and respects bypassProxyWhenVpn', async (t) => {
+  windowEvents.__TAURI_INTERNALS__ = {}
+  t.after(() => {
+    delete windowEvents.__TAURI_INTERNALS__
+  })
+  const { root, store } = mount(t, ComicCard, {
+    props: {
+      comicId: 350234,
+      comicTitle: '代理封面测试',
+      comicAuthor: '作者',
+      comicCategory: { id: '1', title: '分类' },
+      comicCategorySub: { id: '2', title: '子分类' },
+      comicDownloaded: false,
+    },
+    prepare(state) {
+      state.applyConfig(
+        {
+          ...config,
+          proxyMode: 'Socks5',
+          proxyHost: '127.0.0.1',
+          proxyPort: 10808,
+          bypassProxyWhenVpn: true,
+        },
+        true,
+      )
+    },
+  })
+  await nextTick()
+  const img = () => find(root, (el) => el.type === 'img' && el.props.class === 'comic-cover')
+  assert.equal(img().props.src, 'http://jmimg.localhost/__online_cover__%2F350234')
+
+  // VPN active + bypassProxyWhenVpn=true -> direct CDN URL
+  store.setVpnActive(true)
+  await nextTick()
+  assert.match(img().props.src, /^https:\/\/.*\/media\/albums\/350234_3x4\.jpg$/)
+
+  // VPN active + bypassProxyWhenVpn=false -> keeps using Rust jmimg cover proxy
+  store.config.bypassProxyWhenVpn = false
+  await nextTick()
+  assert.equal(img().props.src, 'http://jmimg.localhost/__online_cover__%2F350234')
+})
+
+test('ReaderDialog honors readerFullscreen, defaultFitMode, and invertVolumePaging settings', async (t) => {
+  const bridge = mockAndroid(t)
+  bridge.setImmersiveMode = t.mock.fn()
+  t.mock.method(commands, 'getChapterReaderData', async (comicId, chapterId) =>
+    ok({
+      ...progress,
+      comicId,
+      chapterId,
+      totalImages: 4,
+      imagePaths: ['p1', 'p2', 'p3', 'p4'],
+      prevChapter: null,
+      nextChapter: null,
+    }),
+  )
+  const { root } = mount(t, ReaderDialog, {
+    prepare(state) {
+      state.applyConfig(
+        {
+          ...config,
+          readerFullscreen: false,
+          defaultFitMode: 'height',
+          volumeKeyPaging: true,
+          invertVolumePaging: true,
+        },
+        true,
+      )
+      state.openReader(70, 71, '漫画', 2)
+    },
+  })
+  await settle()
+  // readerFullscreen: false -> setImmersiveMode(false) on entry
+  assert.equal(bridge.setImmersiveMode.mock.calls[0].arguments[0], false)
+  // defaultFitMode: 'height' -> .page-frame carries fit-height class
+  const pageFrame = find(root, (el) => el.type === 'div' && String(el.props.class ?? '').includes('page-frame'))
+  assert.match(pageFrame.props.class, /fit-height/)
+
+  // invertVolumePaging: true -> 'next' volume event flips to previous page (2 -> 1)
+  const page = () => textOf(find(root, (el) => el.props.class === 'page-indicator')).trim()
+  assert.match(page(), /^2\s*\/\s*4$/)
+  windowEvents.dispatchEvent(new CustomEvent('jm-volume-page', { cancelable: true, detail: 'next' }))
+  await nextTick()
+  assert.match(page(), /^1\s*\/\s*4$/)
 })
