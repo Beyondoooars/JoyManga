@@ -1,10 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  detectSearchLanguage,
-  matchesLanguageFilter,
-  normalizeForLanguage,
-} from '../src/utils/searchLanguage.ts'
+import { detectSearchLanguage, matchesLanguageFilter, normalizeForLanguage } from '../src/utils/searchLanguage.ts'
 
 function detect(name, extra = {}) {
   return detectSearchLanguage({ name, ...extra })

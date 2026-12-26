@@ -37,7 +37,7 @@ const archivingLabel = computed(() => {
   const info = archivingInfo.value
   if (!info) return ''
   if (info.total <= 0) return '整合中'
-  return `整合中 ${Math.min(100, Math.round(info.current / info.total * 100))}%`
+  return `整合中 ${Math.min(100, Math.round((info.current / info.total) * 100))}%`
 })
 
 const archivingTitle = computed(() => {
@@ -59,8 +59,8 @@ const props = defineProps<{
   selectionMode: boolean
 }>()
 
-const coverSrc = computed(() =>
-  props.comic.localCoverData || `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`,
+const coverSrc = computed(
+  () => props.comic.localCoverData || `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`,
 )
 
 watch(coverSrc, () => {
@@ -137,7 +137,14 @@ onUnmounted(detachMenuBack)
 const menuOptions = computed(() => [
   { label: '复制下载目录', key: 'dir', icon: () => h(JmIcon, { name: 'folder-open', size: 16 }) },
   ...(isMergeableComic(props.comic)
-    ? [{ label: archiving.value ? '正在整理…' : '整理为整本 CBZ', key: 'merge', disabled: archiving.value || merging.value, icon: () => h(JmIcon, { name: 'archive', size: 16 }) }]
+    ? [
+        {
+          label: archiving.value ? '正在整理…' : '整理为整本 CBZ',
+          key: 'merge',
+          disabled: archiving.value || merging.value,
+          icon: () => h(JmIcon, { name: 'archive', size: 16 }),
+        },
+      ]
     : []),
   { label: '选择', key: 'select', icon: () => h(JmIcon, { name: 'check', size: 16 }) },
   {
@@ -150,11 +157,14 @@ const menuOptions = computed(() => [
 
 function openMenu(event: MouseEvent) {
   event.stopPropagation()
-  mergeMenuTarget = props.libraryRoot === undefined ? undefined : {
-    comicId: props.comic.id,
-    root: props.libraryRoot,
-    epoch: store.downloadedLibraryResetEpoch,
-  }
+  mergeMenuTarget =
+    props.libraryRoot === undefined
+      ? undefined
+      : {
+          comicId: props.comic.id,
+          root: props.libraryRoot,
+          epoch: store.downloadedLibraryResetEpoch,
+        }
   // bottom-end：x 是菜单右边缘的锚点，贴着 ⋯ 按钮右侧展开
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   menuX.value = rect.right + 4
@@ -189,8 +199,12 @@ async function copyComicDownloadDir() {
 }
 
 async function handleMergeCbz(target: typeof mergeMenuTarget) {
-  if (!target || target.root !== props.libraryRoot || target.comicId !== props.comic.id
-    || target.epoch !== store.downloadedLibraryResetEpoch) {
+  if (
+    !target ||
+    target.root !== props.libraryRoot ||
+    target.comicId !== props.comic.id ||
+    target.epoch !== store.downloadedLibraryResetEpoch
+  ) {
     message.warning('书库位置已变化，请重新选择要整理的漫画')
     return
   }
@@ -207,7 +221,6 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
     merging.value = false
   }
 }
-
 </script>
 
 <template>
@@ -215,7 +228,15 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
     <button
       type="button"
       class="tile-cover"
-      :aria-label="selectionMode ? `选择《${comic.name}》` : archiving ? `《${comic.name}》正在整合` : archiveFailure ? `《${comic.name}》整合失败` : `阅读《${comic.name}》`"
+      :aria-label="
+        selectionMode
+          ? `选择《${comic.name}》`
+          : archiving
+            ? `《${comic.name}》正在整合`
+            : archiveFailure
+              ? `《${comic.name}》整合失败`
+              : `阅读《${comic.name}》`
+      "
       @click.capture="consumeLongPressClick"
       @click="onCoverClick"
       @pointerdown="startPress"
@@ -255,7 +276,13 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
           <span v-if="progress" class="tile-read">· {{ percent }}%</span>
         </div>
       </div>
-      <button v-if="!selectionMode" type="button" class="tile-more" aria-label="更多操作" title="更多操作" @click="openMenu">
+      <button
+        v-if="!selectionMode"
+        type="button"
+        class="tile-more"
+        aria-label="更多操作"
+        title="更多操作"
+        @click="openMenu">
         <JmIcon name="more" :size="17" />
       </button>
     </div>

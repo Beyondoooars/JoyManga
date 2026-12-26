@@ -32,7 +32,7 @@
     "release:check": "node scripts/local-release.mjs check-publisher",
     "release:refresh-contributors": "node scripts/local-release.mjs refresh-contributors",
     "bump": "node scripts/bump-version.mjs",
-    "check:format": "prettier --check src/store/reading.ts src/utils/readingState.ts tests/readingStateImport.test.mjs",
+    "check:format": "prettier --check \"src/**/*.{ts,vue,css}\" \"scripts/**/*.{js,mjs}\" \"tests/**/*.{js,mjs}\" eslint.config.js vite.config.ts index.html",
     "check": "pnpm check:format && pnpm exec eslint . && pnpm test && pnpm build && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --all-targets",
     "setup:hooks": "git config core.hooksPath .githooks"
   },
@@ -63,7 +63,7 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "26.13.1",
+      "version": "^26.13.1",
       "onFail": "error"
     }
   }

@@ -8,15 +8,18 @@ import { createRun } from './run-command.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const compact = process.argv.includes('--test')
 const debug = compact || process.argv.includes('--debug')
-if (process.argv.slice(2).some((arg) => !['--debug', '--release', '--test'].includes(arg))) throw new Error('仅支持 --debug / --release / --test')
+if (process.argv.slice(2).some((arg) => !['--debug', '--release', '--test'].includes(arg)))
+  throw new Error('仅支持 --debug / --release / --test')
 if (!debug) loadReleaseEnv(root)
 const { env, llvmStrip } = resolveAndroidToolchain()
 console.log(`Android NDK: ${env.NDK_HOME}`)
 if (compact) {
   // 运行调试签名变体，但使用体积优化的 Rust 构建，避免发出数百 MB 的调试包。
   Object.assign(env, {
-    CARGO_PROFILE_DEV_DEBUG: '0', CARGO_PROFILE_DEV_OPT_LEVEL: 's',
-    CARGO_PROFILE_DEV_LTO: 'true', CARGO_PROFILE_DEV_CODEGEN_UNITS: '1',
+    CARGO_PROFILE_DEV_DEBUG: '0',
+    CARGO_PROFILE_DEV_OPT_LEVEL: 's',
+    CARGO_PROFILE_DEV_LTO: 'true',
+    CARGO_PROFILE_DEV_CODEGEN_UNITS: '1',
     CARGO_PROFILE_DEV_STRIP: 'symbols',
   })
 }
@@ -26,7 +29,10 @@ const run = createRun({ env })
 const args = ['tauri', 'android', 'build', ...(debug ? ['--debug'] : []), '--apk', '--target', 'aarch64']
 const result = await run('pnpm', args, root)
 if (result.code === 0 && !compact) process.exit(0)
-const linkPermissionFailure = process.platform === 'win32' && result.output.includes('Creation symbolic link is not allowed for this system.') && result.output.includes('symlinking lib')
+const linkPermissionFailure =
+  process.platform === 'win32' &&
+  result.output.includes('Creation symbolic link is not allowed for this system.') &&
+  result.output.includes('symlinking lib')
 if (result.code !== 0 && !linkPermissionFailure) process.exit(result.code)
 
 // 仅在 CLI 已完成 Rust 编译、失败点明确为链接权限时回退，不掩盖编译错误。
@@ -40,7 +46,10 @@ for (const candidate of [await realpath(source), await realpath(targetDir)]) {
   if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('构建路径离开项目目录，拒绝复制')
 }
 const target = path.join(targetDir, path.basename(source))
-const stat = await lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error })
+const stat = await lstat(target).catch((error) => {
+  if (error.code === 'ENOENT') return null
+  throw error
+})
 if (stat?.isSymbolicLink()) await unlink(target)
 await copyFile(source, target)
 if (compact) {
@@ -52,8 +61,23 @@ console.log('Rust 编译已完成，使用已准备的本地文件打包 Android
 const variant = debug ? 'Debug' : 'Release'
 if (compact) {
   // 删除本脚本刚生成的 debug 构建输出，避免增量 ZIP 更新遗留旧数据空洞；不清理其他产物。
-  const apk = path.join(root, 'src-tauri', 'gen', 'android', 'app', 'build', 'outputs', 'apk', 'arm64', 'debug', 'app-arm64-debug.apk')
-  const previous = await lstat(apk).catch((error) => { if (error.code === 'ENOENT') return null; throw error })
+  const apk = path.join(
+    root,
+    'src-tauri',
+    'gen',
+    'android',
+    'app',
+    'build',
+    'outputs',
+    'apk',
+    'arm64',
+    'debug',
+    'app-arm64-debug.apk',
+  )
+  const previous = await lstat(apk).catch((error) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
   if (previous) {
     if (!previous.isFile() || previous.isSymbolicLink()) throw new Error('测试 APK 输出不是普通文件，拒绝替换')
     const resolved = await realpath(apk)
@@ -61,6 +85,10 @@ if (compact) {
     await unlink(apk)
   }
 }
-const gradle = await run(process.platform === 'win32' ? 'gradlew.bat' : './gradlew', [':app:assembleArm64' + variant, '-x', 'rustBuildArm64' + variant, '-Pkotlin.incremental=false', '--no-daemon'], path.join(root, 'src-tauri', 'gen', 'android'))
+const gradle = await run(
+  process.platform === 'win32' ? 'gradlew.bat' : './gradlew',
+  [':app:assembleArm64' + variant, '-x', 'rustBuildArm64' + variant, '-Pkotlin.incremental=false', '--no-daemon'],
+  path.join(root, 'src-tauri', 'gen', 'android'),
+)
 if (compact && gradle.code === 0) console.log('小体积测试包已生成；debug 签名，不作为正式发布产物。')
 process.exit(gradle.code)

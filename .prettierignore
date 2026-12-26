@@ -1,0 +1,11 @@
+dist
+dist-ssr
+dist-apk
+node_modules
+cache
+agent_cache
+src-tauri/target
+src-tauri/gen
+src/components.d.ts
+third_party
+pnpm-lock.yaml

@@ -81,9 +81,13 @@ test('dual variants alternate and never repeat across pages', async () => {
     calls.push(request)
     return {
       original:
-        request.originalPage === null ? null : resultPage(originalPages[request.originalPage - 1], request.originalPage < 2, 160),
+        request.originalPage === null
+          ? null
+          : resultPage(originalPages[request.originalPage - 1], request.originalPage < 2, 160),
       converted:
-        request.convertedPage === null ? null : resultPage(convertedPages[request.convertedPage - 1], request.convertedPage < 2, 160),
+        request.convertedPage === null
+          ? null
+          : resultPage(convertedPages[request.convertedPage - 1], request.convertedPage < 2, 160),
       convertedKeyword: '漫畫',
       warnings: [],
     }
@@ -113,11 +117,7 @@ test('converted stream resumes at page 2 after the shared first page', async () 
     const converted =
       request.convertedPage === null
         ? null
-        : resultPage(
-            range(request.convertedPage * 1000, request.convertedPage * 1000 + 79),
-            true,
-            800,
-          )
+        : resultPage(range(request.convertedPage * 1000, request.convertedPage * 1000 + 79), true, 800)
     return { original, converted, convertedKeyword: '漫畫', warnings: [] }
   }
   const session = new SearchSession({ keyword: '漫画', sort: 'View', fetcher })
@@ -125,9 +125,7 @@ test('converted stream resumes at page 2 after the shared first page', async () 
   await session.ensureVisible(400)
 
   assert.deepEqual(calls[0], { originalPage: 1, convertedPage: 1 })
-  const convertedPages = calls
-    .map((call) => call.convertedPage)
-    .filter((page) => page !== null)
+  const convertedPages = calls.map((call) => call.convertedPage).filter((page) => page !== null)
   // 第 1 页已随首次请求取过；之后必须依次取 2、3，不能跳过第 2 页。
   assert.deepEqual(convertedPages, [1, 2, 3])
 })
@@ -228,7 +226,11 @@ test('language filter keeps scanning until the page is filled', async () => {
   const calls = []
   const pages = [
     resultPage(range(1, 80), true, 160),
-    resultPage(range(81, 160).map((item) => ({ ...item, name: '[한글] 여름' })), false, 160),
+    resultPage(
+      range(81, 160).map((item) => ({ ...item, name: '[한글] 여름' })),
+      false,
+      160,
+    ),
   ]
   const session = new SearchSession({
     keyword: '漫画',
@@ -239,7 +241,10 @@ test('language filter keeps scanning until the page is filled', async () => {
 
   await session.ensureVisible(80)
   assert.equal(session.visibleCount, 80)
-  assert.deepEqual(calls.map((call) => call.originalPage), [1, 2])
+  assert.deepEqual(
+    calls.map((call) => call.originalPage),
+    [1, 2],
+  )
   assert.equal(session.pageItems(1)[0].id, 81)
 })
 
@@ -247,7 +252,11 @@ test('filter change reuses already loaded results without refetching', async () 
   const calls = []
   const pages = [
     resultPage(range(1, 80), true, 160),
-    resultPage(range(81, 160).map((item) => ({ ...item, name: '[한글] 여름' })), false, 160),
+    resultPage(
+      range(81, 160).map((item) => ({ ...item, name: '[한글] 여름' })),
+      false,
+      160,
+    ),
   ]
   const session = new SearchSession({
     keyword: '漫画',
@@ -284,7 +293,10 @@ test('tag options include buffered samples and intersect the language filter acr
     },
   })
   await session.ensureVisible(1)
-  assert.deepEqual(session.contentTags.map(({ label }) => label), ['全彩', '冒险', '奇幻'])
+  assert.deepEqual(
+    session.contentTags.map(({ label }) => label),
+    ['全彩', '冒险', '奇幻'],
+  )
   session.setFilter('ja', 'category:冒险')
   await session.ensureVisible(80)
   assert.deepEqual(ids(session.pageItems(1)), [2])
@@ -311,12 +323,18 @@ test('clearing filters while a page is in flight reuses cache and leaves the var
   await session.ensureVisible(80)
   assert.equal(session.visibleCount, 80)
   const nextPage = session.ensureVisible(160)
-  assert.deepEqual(calls.map(({ originalPage }) => originalPage), [1, 2])
+  assert.deepEqual(
+    calls.map(({ originalPage }) => originalPage),
+    [1, 2],
+  )
   secondPage.resolve(resultPage([comic(81, { name: '[全彩][日文] 夏の思い出' })], false, 81))
   await Promise.all([filtering, nextPage])
   assert.deepEqual(ids(session.pageItems(2)), [81])
   assert.equal(session.exactTotal, 81)
-  assert.deepEqual(calls.map(({ originalPage }) => originalPage), [1, 2])
+  assert.deepEqual(
+    calls.map(({ originalPage }) => originalPage),
+    [1, 2],
+  )
 })
 
 test('filter stops at the scan budget without pretending the search ended', async () => {
@@ -339,10 +357,7 @@ test('filter stops at the scan budget without pretending the search ended', asyn
 test('one variant failure degrades with a warning', async () => {
   const fetcher = async (request) => ({
     original: request.originalPage === null ? null : resultPage(range(1, 80), false),
-    converted:
-      request.convertedPage === null
-        ? null
-        : { kind: 'error', message: '模拟失败' },
+    converted: request.convertedPage === null ? null : { kind: 'error', message: '模拟失败' },
     convertedKeyword: '漫畫',
     warnings: [],
   })
@@ -444,11 +459,7 @@ test('JM number redirect stops merging and exposes the comic', async () => {
 })
 
 test('hidden unknown count reflects language filtering', async () => {
-  const content = [
-    comic(1, { name: '山间旅行' }),
-    comic(2, { name: '[DL版]' }),
-    comic(3, { name: '여름의 추억' }),
-  ]
+  const content = [comic(1, { name: '山间旅行' }), comic(2, { name: '[DL版]' }), comic(3, { name: '여름의 추억' })]
   const fetcher = singleVariantFetcher([resultPage(content, false)], [])
   const session = new SearchSession({ keyword: '测试', sort: 'Latest', fetcher })
 

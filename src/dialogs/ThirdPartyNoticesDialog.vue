@@ -48,11 +48,7 @@ useBackHandler(() => {
     <section class="notices-shell" role="dialog" aria-modal="true" aria-labelledby="notices-title">
       <header class="notices-header">
         <h2 id="notices-title">开源许可</h2>
-        <button
-          type="button"
-          class="notices-close"
-          aria-label="关闭开源许可"
-          @click="show = false">
+        <button type="button" class="notices-close" aria-label="关闭开源许可" @click="show = false">
           <JmIcon name="close" :size="20" aria-hidden="true" />
         </button>
       </header>

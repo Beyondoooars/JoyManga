@@ -35,9 +35,21 @@ const checkedComics = computed(() => store.downloadedComics.filter((comic) => ch
 
 const filters = computed(() => [
   { value: 'all' as const, label: '全部', count: store.downloadedComics.length },
-  { value: 'reading' as const, label: '在读', count: store.downloadedComics.filter((comic) => !!store.readingState.progress[String(comic.id)]).length },
-  { value: 'bookmarks' as const, label: '有书签', count: store.downloadedComics.filter((comic) => store.bookmarkedComicIds.has(comic.id)).length },
-  { value: 'imported' as const, label: '本地导入', count: store.downloadedComics.filter((comic) => comic.id < 0).length },
+  {
+    value: 'reading' as const,
+    label: '在读',
+    count: store.downloadedComics.filter((comic) => !!store.readingState.progress[String(comic.id)]).length,
+  },
+  {
+    value: 'bookmarks' as const,
+    label: '有书签',
+    count: store.downloadedComics.filter((comic) => store.bookmarkedComicIds.has(comic.id)).length,
+  },
+  {
+    value: 'imported' as const,
+    label: '本地导入',
+    count: store.downloadedComics.filter((comic) => comic.id < 0).length,
+  },
 ])
 
 const sortOptions = [
@@ -46,19 +58,26 @@ const sortOptions = [
   { value: 'title' as const, label: '标题' },
 ]
 
-const activeFilterLabel = computed(() => filters.value.find((filter) => filter.value === libraryFilter.value)?.label ?? '全部')
+const activeFilterLabel = computed(
+  () => filters.value.find((filter) => filter.value === libraryFilter.value)?.label ?? '全部',
+)
 
 const filteredComics = computed(() => {
   let comics = store.downloadedComics
-  if (libraryFilter.value === 'reading') comics = comics.filter((comic) => !!store.readingState.progress[String(comic.id)])
-  else if (libraryFilter.value === 'bookmarks') comics = comics.filter((comic) => store.bookmarkedComicIds.has(comic.id))
+  if (libraryFilter.value === 'reading')
+    comics = comics.filter((comic) => !!store.readingState.progress[String(comic.id)])
+  else if (libraryFilter.value === 'bookmarks')
+    comics = comics.filter((comic) => store.bookmarkedComicIds.has(comic.id))
   else if (libraryFilter.value === 'imported') comics = comics.filter((comic) => comic.id < 0)
 
   comics = filterLibrary(comics, searchQuery.value)
-  if (sortOrder.value === 'title') return [...comics].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+  if (sortOrder.value === 'title')
+    return [...comics].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
   if (sortOrder.value === 'read') {
     return [...comics].sort(
-      (a, b) => (store.readingState.progress[String(b.id)]?.updatedAt ?? 0) - (store.readingState.progress[String(a.id)]?.updatedAt ?? 0),
+      (a, b) =>
+        (store.readingState.progress[String(b.id)]?.updatedAt ?? 0) -
+        (store.readingState.progress[String(a.id)]?.updatedAt ?? 0),
     )
   }
   return comics
@@ -70,7 +89,9 @@ const currentPageComics = computed(() => {
   const start = (currentPage.value - 1) * PAGE_SIZE
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })
-const allChecked = computed(() => currentPageComics.value.length > 0 && currentPageComics.value.every((comic) => checkedIds.value.has(comic.id)))
+const allChecked = computed(
+  () => currentPageComics.value.length > 0 && currentPageComics.value.every((comic) => checkedIds.value.has(comic.id)),
+)
 const selectionMode = computed(() => checkedIds.value.size > 0)
 
 watchEffect(() => {
@@ -277,11 +298,7 @@ onDeactivated(() => {
 })
 
 watch(
-  () => [
-    store.currentTabName,
-    store.downloadedSubTab,
-    store.downloadedLibraryEpoch,
-  ] as const,
+  () => [store.currentTabName, store.downloadedSubTab, store.downloadedLibraryEpoch] as const,
   () => requestLibraryRefresh(),
   { immediate: true },
 )
@@ -321,8 +338,8 @@ function confirmDeleteComics(selected: Comic[]) {
     return
   }
   const expectedEpoch = store.downloadedLibraryResetEpoch
-  const isSameLibrary = () => store.authoritativeConfig?.downloadDir === expectedRoot
-    && store.downloadedLibraryResetEpoch === expectedEpoch
+  const isSameLibrary = () =>
+    store.authoritativeConfig?.downloadDir === expectedRoot && store.downloadedLibraryResetEpoch === expectedEpoch
   // 正在整理 CBZ 的漫画后端会拒绝删除：先提示并跳过，只处理其余项。
   const archiving = selected.filter((comic) => store.isArchiving(comic.id))
   const comics = selected.filter((comic) => !store.isArchiving(comic.id))
@@ -380,7 +397,9 @@ function confirmDeleteComics(selected: Comic[]) {
         requestLibraryRefresh({ force: true })
       }
       if (failedCount > 0) {
-        message.warning(`${failedCount} 本未能删除：${failures.slice(0, 2).join('；')}${failures.length > 2 ? '…' : ''}`)
+        message.warning(
+          `${failedCount} 本未能删除：${failures.slice(0, 2).join('；')}${failures.length > 2 ? '…' : ''}`,
+        )
       } else {
         message.success(deleteFiles.value ? `已删除 ${comics.length} 本及本地文件` : `已删除 ${comics.length} 本记录`)
       }
@@ -399,7 +418,6 @@ const pendingCount = computed(() => {
   }
   return count
 })
-
 </script>
 
 <template>
@@ -450,7 +468,9 @@ const pendingCount = computed(() => {
       <button v-if="store.activeDownloadCount > 0" type="button" class="live-strip" @click="openTransfers">
         <span class="live-dot" aria-hidden="true"></span>
         <span class="live-copy">
-          正在下载 <strong>{{ store.activeDownloadCount }}</strong> 个章节
+          正在下载
+          <strong>{{ store.activeDownloadCount }}</strong>
+          个章节
           <em v-if="store.downloadSpeed">{{ store.downloadSpeed }}</em>
         </span>
         <span class="live-more">查看 ›</span>
@@ -498,7 +518,13 @@ const pendingCount = computed(() => {
           <JmIcon name="filter" :size="16" />
           <span>{{ activeFilterLabel }}</span>
         </button>
-        <button type="button" class="jm-icon-btn add-btn" aria-label="导入漫画" title="导入漫画" :disabled="importing" @click="importComics(false)">
+        <button
+          type="button"
+          class="jm-icon-btn add-btn"
+          aria-label="导入漫画"
+          title="导入漫画"
+          :disabled="importing"
+          @click="importComics(false)">
           <JmIcon name="plus" :size="19" />
         </button>
         <button
@@ -552,7 +578,12 @@ const pendingCount = computed(() => {
           退出
         </button>
         <span class="sel-count">已选 {{ checkedIds.size }} 本</span>
-        <button type="button" class="sel-icon" :aria-label="allChecked ? '取消全选' : '全选'" :title="allChecked ? '取消全选' : '全选'" @click="toggleSelectAll">
+        <button
+          type="button"
+          class="sel-icon"
+          :aria-label="allChecked ? '取消全选' : '全选'"
+          :title="allChecked ? '取消全选' : '全选'"
+          @click="toggleSelectAll">
           {{ allChecked ? '取消全选' : '全选' }}
         </button>
         <button type="button" class="sel-icon is-danger" title="删除所选漫画" @click="deleteDownloadedComics">
@@ -590,14 +621,24 @@ const pendingCount = computed(() => {
           <p v-else>从「发现」下载漫画，或导入本地的 CBZ 文件。</p>
           <div class="jm-empty-actions">
             <template v-if="libraryProblem">
-              <button v-if="store.libraryRefreshError && isAndroid && !hasAllFilesAccess()" type="button" class="jm-btn is-primary" @click="grantStorageAndRetry">
+              <button
+                v-if="store.libraryRefreshError && isAndroid && !hasAllFilesAccess()"
+                type="button"
+                class="jm-btn is-primary"
+                @click="grantStorageAndRetry">
                 授予存储权限
               </button>
               <button type="button" class="jm-btn" :disabled="loading" @click="retryLibraryProblem">重试</button>
-              <button v-if="store.libraryRefreshError" type="button" class="jm-btn" @click="openStorageSettings">更改位置</button>
+              <button v-if="store.libraryRefreshError" type="button" class="jm-btn" @click="openStorageSettings">
+                更改位置
+              </button>
             </template>
             <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
-              <button v-if="isAndroid && !hasAllFilesAccess()" type="button" class="jm-btn is-primary" @click="grantStorageAndRetry">
+              <button
+                v-if="isAndroid && !hasAllFilesAccess()"
+                type="button"
+                class="jm-btn is-primary"
+                @click="grantStorageAndRetry">
                 授予存储权限
               </button>
               <button type="button" class="jm-btn" :disabled="loading" @click="refreshLibrary">重新扫描</button>
@@ -628,9 +669,23 @@ const pendingCount = computed(() => {
         </div>
 
         <nav v-if="pageCount > 1" class="pager" aria-label="书库分页">
-          <button type="button" class="pager-btn" :disabled="currentPage <= 1" aria-label="上一页" @click="currentPage--">‹</button>
+          <button
+            type="button"
+            class="pager-btn"
+            :disabled="currentPage <= 1"
+            aria-label="上一页"
+            @click="currentPage--">
+            ‹
+          </button>
           <span class="pager-info">{{ currentPage }} / {{ pageCount }}</span>
-          <button type="button" class="pager-btn" :disabled="currentPage >= pageCount" aria-label="下一页" @click="currentPage++">›</button>
+          <button
+            type="button"
+            class="pager-btn"
+            :disabled="currentPage >= pageCount"
+            aria-label="下一页"
+            @click="currentPage++">
+            ›
+          </button>
         </nav>
       </div>
     </template>

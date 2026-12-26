@@ -62,8 +62,8 @@ export function useLongPress<T = void>(options: UseLongPressOptions<T>) {
   function movePress(event: PointerEvent) {
     if (pressStart === undefined) return
     if (
-      Math.abs(event.clientX - pressStart.x) > moveTolerancePx
-      || Math.abs(event.clientY - pressStart.y) > moveTolerancePx
+      Math.abs(event.clientX - pressStart.x) > moveTolerancePx ||
+      Math.abs(event.clientY - pressStart.y) > moveTolerancePx
     ) {
       clearPress()
     }

@@ -11,10 +11,7 @@ import {
   type SessionChangedEvent,
 } from '../bindings.ts'
 
-export function createSession(options: {
-  openAccount: () => void
-  getLibraryResetEpoch: () => number
-}) {
+export function createSession(options: { openAccount: () => void; getLibraryResetEpoch: () => number }) {
   const sessionEpoch = ref(0)
   /** 会话或本地记住的账密变化时递增，供账号页等界面重新同步表单 */
   const accountFormRevision = ref(0)
@@ -77,7 +74,10 @@ export function createSession(options: {
 
   async function setFavorite(comicId: number, desired: boolean) {
     // 未登录时跳到「我的」页登录（原先是弹窗，现在是与发现/书库同级的页面）
-    if (!userProfile.value) { options.openAccount(); return }
+    if (!userProfile.value) {
+      options.openAccount()
+      return
+    }
     if (favoritePending.value.has(comicId)) return
     const epoch = sessionEpoch.value
     favoritePending.value.add(comicId)

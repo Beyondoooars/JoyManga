@@ -100,12 +100,18 @@ test('onScrollPageImageError waits for nextTick so .image-error height settles b
       return null
     },
     getBoundingClientRect() {
-      return { top: page1Top - container.scrollTop, bottom: page1Top + page1Height - container.scrollTop, height: page1Height }
+      return {
+        top: page1Top - container.scrollTop,
+        bottom: page1Top + page1Height - container.scrollTop,
+        height: page1Height,
+      }
     },
   }
   const page2El = {
     dataset: { page: '2' },
-    querySelector() { return null },
+    querySelector() {
+      return null
+    },
     getBoundingClientRect() {
       const top = page1Height - container.scrollTop
       return { top, bottom: top + 800, height: 800 }
@@ -115,7 +121,9 @@ test('onScrollPageImageError waits for nextTick so .image-error height settles b
     scrollTop: 0,
     scrollHeight: 2000,
     clientHeight: 800,
-    getBoundingClientRect() { return { top: 0, bottom: 800, height: 800 } },
+    getBoundingClientRect() {
+      return { top: 0, bottom: 800, height: 800 }
+    },
     querySelector(selector) {
       if (selector === '[data-page="2"]') return page2El
       if (selector === '[data-page="1"]') return page1El

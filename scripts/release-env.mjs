@@ -48,7 +48,9 @@ export function keystorePath(rootDir) {
 }
 
 export function normalizeCertSha256(raw) {
-  const cleaned = String(raw ?? '').replace(/[:\s]/g, '').toLowerCase()
+  const cleaned = String(raw ?? '')
+    .replace(/[:\s]/g, '')
+    .toLowerCase()
   if (!/^[0-9a-f]{64}$/.test(cleaned)) {
     throw new Error('ANDROID_CERT_SHA256 必须是 64 位十六进制 SHA-256 指纹（支持带或不带冒号）')
   }

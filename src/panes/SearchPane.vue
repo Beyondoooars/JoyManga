@@ -1,11 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import {
-  commands,
-  type ComicInSearch,
-  type SearchResultVariant,
-  type SearchSort,
-} from '../bindings.ts'
+import { commands, type ComicInSearch, type SearchResultVariant, type SearchSort } from '../bindings.ts'
 import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import WeeklyPane from './WeeklyPane.vue'
@@ -103,10 +98,11 @@ const exactTotal = computed(() => {
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(visibleCount.value / SEARCH_PAGE_SIZE)))
 const isFiltering = computed(() => languageFilter.value !== 'all' || contentTag.value !== null)
-const filterLabel = computed(() => [
-  languageFilter.value === 'all' ? null : LANGUAGE_FILTER_LABELS[languageFilter.value],
-  contentTag.value?.label,
-].filter(Boolean).join(' · '))
+const filterLabel = computed(() =>
+  [languageFilter.value === 'all' ? null : LANGUAGE_FILTER_LABELS[languageFilter.value], contentTag.value?.label]
+    .filter(Boolean)
+    .join(' · '),
+)
 const contentTagOptions = computed(() => {
   sessionVersion()
   const options = activeSession?.contentTags ?? []
@@ -120,10 +116,7 @@ const resultSummary = computed(() => {
   return isExhausted.value ? `共 ${visibleCount.value} 部` : `至少 ${visibleCount.value} 部`
 })
 const pageIsPartial = computed(
-  () =>
-    pageItems.value.length > 0 &&
-    pageItems.value.length < SEARCH_PAGE_SIZE &&
-    hasNextPage.value,
+  () => pageItems.value.length > 0 && pageItems.value.length < SEARCH_PAGE_SIZE && hasNextPage.value,
 )
 
 const SEARCH_HISTORY_KEY = 'joymanga_search_history'
@@ -236,22 +229,22 @@ useBackHandler(() => {
   return false
 }, 15)
 
-watch(() => store.sessionEpoch, () => {
-  searchGeneration++
-  searching.value = false
-  if (!paneActive) {
-    if (committedKeyword.value !== '') epochStaleWhileInactive = true
-    return
-  }
-  if (committedKeyword.value !== '') {
-    void startSearch(committedKeyword.value, committedSort.value, searchPage.value)
-  }
-})
+watch(
+  () => store.sessionEpoch,
+  () => {
+    searchGeneration++
+    searching.value = false
+    if (!paneActive) {
+      if (committedKeyword.value !== '') epochStaleWhileInactive = true
+      return
+    }
+    if (committedKeyword.value !== '') {
+      void startSearch(committedKeyword.value, committedSort.value, searchPage.value)
+    }
+  },
+)
 
-function toVariantPage(
-  variant: SearchResultVariant | null,
-  error: string | null,
-): SearchVariantPage | null {
+function toVariantPage(variant: SearchResultVariant | null, error: string | null): SearchVariantPage | null {
   if (error !== null) return { kind: 'error', message: error }
   if (variant === null) return null
   if ('SearchResult' in variant) {
@@ -262,17 +255,8 @@ function toVariantPage(
   return { kind: 'comic', comic: variant.Comic }
 }
 
-async function fetchDual(
-  keyword: string,
-  sort: SearchSort,
-  request: DualSearchRequest,
-): Promise<DualSearchResponse> {
-  const result = await commands.searchDual(
-    keyword,
-    sort,
-    request.originalPage,
-    request.convertedPage,
-  )
+async function fetchDual(keyword: string, sort: SearchSort, request: DualSearchRequest): Promise<DualSearchResponse> {
+  const result = await commands.searchDual(keyword, sort, request.originalPage, request.convertedPage)
   if (result.status === 'error') {
     throw new Error(`${result.error.err_title}：${result.error.err_message}`)
   }
@@ -480,19 +464,15 @@ function goToPage(page: number) {
 
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
         <div class="history-head">
-          <span><JmIcon name="history" :size="14" /> 最近搜索</span>
+          <span>
+            <JmIcon name="history" :size="14" />
+            最近搜索
+          </span>
           <button type="button" class="jm-link" @mousedown.prevent @click="clearHistory">清空</button>
         </div>
         <div class="history-chips">
-          <div
-            v-for="hist in matchingHistory"
-            :key="hist"
-            class="history-chip-item">
-            <button
-              type="button"
-              class="history-chip"
-              @mousedown.prevent
-              @click="handleHistoryClick(hist)">
+          <div v-for="hist in matchingHistory" :key="hist" class="history-chip-item">
+            <button type="button" class="history-chip" @mousedown.prevent @click="handleHistoryClick(hist)">
               <span class="jm-truncate">{{ hist }}</span>
             </button>
             <button
@@ -500,7 +480,9 @@ function goToPage(page: number) {
               class="history-remove"
               :aria-label="`删除搜索记录 ${hist}`"
               @mousedown.stop.prevent
-              @click.stop="removeHistoryItem(hist)">×</button>
+              @click.stop="removeHistoryItem(hist)">
+              ×
+            </button>
           </div>
         </div>
       </div>
@@ -519,9 +501,7 @@ function goToPage(page: number) {
         </div>
 
         <template v-else>
-          <div
-            v-if="visibleCount > 0 || isFiltering || resultWarnings.length > 0"
-            class="result-head">
+          <div v-if="visibleCount > 0 || isFiltering || resultWarnings.length > 0" class="result-head">
             <div class="result-copy">
               <strong>「{{ committedKeyword }}」</strong>
               <span role="status">{{ resultSummary }}</span>
@@ -571,10 +551,7 @@ function goToPage(page: number) {
             <strong>搜索失败</strong>
             <p>{{ fatalError }}</p>
             <div class="empty-actions">
-              <button
-                type="button"
-                class="jm-link"
-                @click="startSearch(committedKeyword, committedSort, searchPage)">
+              <button type="button" class="jm-link" @click="startSearch(committedKeyword, committedSort, searchPage)">
                 重试
               </button>
             </div>
@@ -611,12 +588,7 @@ function goToPage(page: number) {
               <p v-else>筛选只作用于已加载的结果，可以继续加载下一页。</p>
               <p v-if="hiddenUnknownCount > 0">另有 {{ hiddenUnknownCount }} 部语言未识别，已隐藏。</p>
               <div v-if="!isExhausted" class="empty-actions">
-                <button
-                  type="button"
-                  class="jm-link"
-                  @click="goToPage(searchPage + 1)">
-                  继续加载
-                </button>
+                <button type="button" class="jm-link" @click="goToPage(searchPage + 1)">继续加载</button>
               </div>
             </div>
 
@@ -625,9 +597,7 @@ function goToPage(page: number) {
               <p>「{{ committedKeyword }}」没有找到漫画，试试更短的关键词或换个说法。</p>
             </div>
 
-            <p v-if="pageIsPartial && isFiltering" class="page-hint">
-              可继续加载更多匹配的作品
-            </p>
+            <p v-if="pageIsPartial && isFiltering" class="page-hint">可继续加载更多匹配的作品</p>
 
             <nav v-if="hasNextPage || searchPage > 1" class="pager" aria-label="搜索结果分页">
               <button

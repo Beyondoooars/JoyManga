@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
-import { commands, type ChapterReaderData, type ChapterNavInfo, type ReadingDirection, type ReadingMode } from '../bindings.ts'
+import {
+  commands,
+  type ChapterReaderData,
+  type ChapterNavInfo,
+  type ReadingDirection,
+  type ReadingMode,
+} from '../bindings.ts'
 import { useStore } from '../store.ts'
 import ReaderPageGrid from './ReaderPageGrid.vue'
 import { getErrorMessage } from '../utils/errors.ts'
@@ -9,17 +15,8 @@ import { bookmarkId, type BookViewer, type ReadingBookmark, type ReadingProgress
 import JmIcon from '../components/JmIcon.vue'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
-import {
-  onVolumeKeyPage,
-  setImmersiveMode,
-  setKeepScreenOn,
-  setVolumeKeyPaging,
-} from '../utils/androidStorage.ts'
-import {
-  pageActionForTapZone,
-  pageActionForKey,
-  type PageAction,
-} from '../utils/readerNav.ts'
+import { onVolumeKeyPage, setImmersiveMode, setKeepScreenOn, setVolumeKeyPaging } from '../utils/androidStorage.ts'
+import { pageActionForTapZone, pageActionForKey, type PageAction } from '../utils/readerNav.ts'
 import { FIT_MODE_LABELS } from '../utils/readerZoom.ts'
 import { useReaderScroll } from '../composables/useReaderScroll.ts'
 import { useReaderTransform } from '../composables/useReaderTransform.ts'
@@ -41,7 +38,10 @@ function toggleFullscreen() {
 }
 
 function toggleHud() {
-  if (panel.value) { panel.value = null; return }
+  if (panel.value) {
+    panel.value = null
+    return
+  }
   hudVisible.value = !hudVisible.value
 }
 
@@ -81,10 +81,14 @@ function clearSliderCommitTimer() {
   }
 }
 
-watch(currentPage, (page) => {
-  clearSliderCommitTimer()
-  sliderPage.value = page
-}, { flush: 'sync' })
+watch(
+  currentPage,
+  (page) => {
+    clearSliderCommitTimer()
+    sliderPage.value = page
+  },
+  { flush: 'sync' },
+)
 
 const bookViewer = computed<BookViewer | 'default'>({
   get: () => store.readingState.bookViewers?.[String(store.activeReaderTarget?.comicId)] ?? 'default',
@@ -93,10 +97,18 @@ const bookViewer = computed<BookViewer | 'default'>({
     if (id !== undefined) store.setBookViewer(id, mode === 'default' ? null : mode)
   },
 })
-const readingMode = computed<ReadingMode>(() => bookViewer.value === 'default'
-  ? store.config?.readingMode ?? 'Paginated' : bookViewer.value === 'Scroll' ? 'Scroll' : 'Paginated')
-const readingDirection = computed<ReadingDirection>(() => bookViewer.value === 'RightToLeft' || bookViewer.value === 'LeftToRight'
-  ? bookViewer.value : store.config?.readingDirection ?? 'RightToLeft')
+const readingMode = computed<ReadingMode>(() =>
+  bookViewer.value === 'default'
+    ? (store.config?.readingMode ?? 'Paginated')
+    : bookViewer.value === 'Scroll'
+      ? 'Scroll'
+      : 'Paginated',
+)
+const readingDirection = computed<ReadingDirection>(() =>
+  bookViewer.value === 'RightToLeft' || bookViewer.value === 'LeftToRight'
+    ? bookViewer.value
+    : (store.config?.readingDirection ?? 'RightToLeft'),
+)
 
 const readerWindow = useTemplateRef<HTMLElement>('readerWindow')
 let previousFocus: HTMLElement | null = null
@@ -157,7 +169,7 @@ const {
   onToggleHud: toggleHud,
 })
 
-watch(readingMode, mode => {
+watch(readingMode, (mode) => {
   resetZoom()
   if (mode === 'Scroll') enterScrollMode()
   else leaveScrollMode()
@@ -168,9 +180,12 @@ const currentImagePath = computed(() => {
   return chapterData.value.imagePaths[currentPage.value - 1] ?? null
 })
 
-const currentBookmarkId = computed(() => chapterData.value
-  ? bookmarkId(chapterData.value.comicId, chapterData.value.chapterId, currentPage.value) : '')
-const currentIsBookmarked = computed(() => store.readingState.bookmarks.some((item) => item.id === currentBookmarkId.value))
+const currentBookmarkId = computed(() =>
+  chapterData.value ? bookmarkId(chapterData.value.comicId, chapterData.value.chapterId, currentPage.value) : '',
+)
+const currentIsBookmarked = computed(() =>
+  store.readingState.bookmarks.some((item) => item.id === currentBookmarkId.value),
+)
 const comicBookmarks = computed(() => {
   const comicId = chapterData.value?.comicId ?? store.activeReaderTarget?.comicId
   if (comicId === undefined) return []
@@ -180,8 +195,15 @@ const comicBookmarks = computed(() => {
 function progressSnapshot(): ReadingProgress | undefined {
   const chapter = chapterData.value
   if (!chapter || loading.value || error.value || chapter.imagePaths.length === 0) return
-  return { comicId: chapter.comicId, chapterId: chapter.chapterId, comicTitle: chapter.comicTitle,
-    chapterTitle: chapter.chapterTitle, page: currentPage.value, totalPages: chapter.totalImages, updatedAt: Date.now() }
+  return {
+    comicId: chapter.comicId,
+    chapterId: chapter.chapterId,
+    comicTitle: chapter.comicTitle,
+    chapterTitle: chapter.chapterTitle,
+    page: currentPage.value,
+    totalPages: chapter.totalImages,
+    updatedAt: Date.now(),
+  }
 }
 
 function saveProgress() {
@@ -424,8 +446,7 @@ function goToChapter(nav: ChapterNavInfo, targetPage?: number) {
   if (!chapterData.value) return
   const target = store.activeReaderTarget
   const token = target?.comicId === chapterData.value.comicId ? target.readerToken : undefined
-  store.openReader(chapterData.value.comicId, nav.chapterId, chapterData.value.comicTitle,
-    targetPage, token)
+  store.openReader(chapterData.value.comicId, nav.chapterId, chapterData.value.comicTitle, targetPage, token)
 }
 
 let keepScreenOnWatch: (() => void) | undefined
@@ -452,8 +473,11 @@ function tapRight(): void {
 }
 
 function usesOwnPageKeys(target: HTMLElement | null) {
-  return target?.isContentEditable || !!target?.closest?.(
-    'input, textarea, select, .n-slider, [role="slider"], [role="textbox"], [role="combobox"], [role="spinbutton"]',
+  return (
+    target?.isContentEditable ||
+    !!target?.closest?.(
+      'input, textarea, select, .n-slider, [role="slider"], [role="textbox"], [role="combobox"], [role="spinbutton"]',
+    )
   )
 }
 
@@ -475,9 +499,13 @@ function focusReader(entering = false) {
   reader.focus({ preventScroll: true })
 }
 
-watch(loading, (isLoading) => {
-  if (!isLoading) focusReader()
-}, { flush: 'post' })
+watch(
+  loading,
+  (isLoading) => {
+    if (!isLoading) focusReader()
+  },
+  { flush: 'post' },
+)
 
 function handleKeyDown(e: KeyboardEvent) {
   if (!store.activeReaderTarget || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
@@ -523,10 +551,11 @@ onMounted(() => {
     { immediate: true },
   )
   volumeKeyWatch = watch(
-    () => [
-      store.config?.volumeKeyPaging ?? false,
-      Boolean(store.activeReaderTarget) && panel.value === null && !loading.value && !error.value,
-    ] as const,
+    () =>
+      [
+        store.config?.volumeKeyPaging ?? false,
+        Boolean(store.activeReaderTarget) && panel.value === null && !loading.value && !error.value,
+      ] as const,
     ([enabled, active]) => setVolumeKeyPaging(enabled && active),
     { immediate: true },
   )
@@ -570,15 +599,9 @@ onUnmounted(() => {
 
 <template>
   <div class="reader-backdrop" @click="store.closeReader">
-    <div
-      ref="readerWindow"
-      class="reader-window maximized"
-      tabindex="-1"
-      @click.stop>
+    <div ref="readerWindow" class="reader-window maximized" tabindex="-1" @click.stop>
       <!-- Window Header -->
-      <header
-        v-show="hudVisible"
-        class="reader-header">
+      <header v-show="hudVisible" class="reader-header">
         <div class="header-title">
           <span class="comic-name" :title="chapterData?.comicTitle || store.activeReaderTarget?.comicTitle">
             {{ chapterData?.comicTitle || store.activeReaderTarget?.comicTitle || '漫画阅读器' }}
@@ -589,19 +612,34 @@ onUnmounted(() => {
         </div>
 
         <div class="header-actions">
-          <button type="button" :class="['action-btn', { active: currentIsBookmarked }]"
+          <button
+            type="button"
+            :class="['action-btn', { active: currentIsBookmarked }]"
             :title="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'"
             :aria-label="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'"
             :aria-pressed="currentIsBookmarked"
             @click="toggleCurrentBookmark">
             <JmIcon name="bookmark" :size="18" :variant="currentIsBookmarked ? 'solid' : 'outline'" />
           </button>
-          <button type="button" :class="['action-btn', { active: panel === 'bookmarks' }]"
-            title="查看本书书签" aria-label="查看本书书签" :aria-expanded="panel === 'bookmarks'"
-            @click="togglePanel('bookmarks')"><JmIcon name="list" :size="18" /></button>
+          <button
+            type="button"
+            :class="['action-btn', { active: panel === 'bookmarks' }]"
+            title="查看本书书签"
+            aria-label="查看本书书签"
+            :aria-expanded="panel === 'bookmarks'"
+            @click="togglePanel('bookmarks')">
+            <JmIcon name="list" :size="18" />
+          </button>
 
-          <button type="button" :class="['action-btn', { active: panel === 'settings' }]" title="阅读设置" aria-label="阅读设置"
-            :aria-expanded="panel === 'settings'" @click="togglePanel('settings')"><JmIcon name="sliders" :size="18" /></button>
+          <button
+            type="button"
+            :class="['action-btn', { active: panel === 'settings' }]"
+            title="阅读设置"
+            aria-label="阅读设置"
+            :aria-expanded="panel === 'settings'"
+            @click="togglePanel('settings')">
+            <JmIcon name="sliders" :size="18" />
+          </button>
 
           <button
             type="button"
@@ -625,19 +663,27 @@ onUnmounted(() => {
       </header>
 
       <!-- Viewer Body -->
-      <div v-if="store.readingPersistenceError" class="reading-notice" role="alert">{{ store.readingPersistenceError }}</div>
+      <div v-if="store.readingPersistenceError" class="reading-notice" role="alert">
+        {{ store.readingPersistenceError }}
+      </div>
       <aside v-if="panel === 'bookmarks'" class="reader-bookmarks">
-        <div class="bookmark-heading">本书书签 <span>{{ comicBookmarks.length }} 个</span></div>
+        <div class="bookmark-heading">
+          本书书签
+          <span>{{ comicBookmarks.length }} 个</span>
+        </div>
         <p v-if="!comicBookmarks.length">点击顶部书签按钮保存当前页。</p>
         <div v-for="bookmark in comicBookmarks" :key="bookmark.id" class="bookmark-row">
           <button type="button" @click="jumpToBookmark(bookmark)">
             {{ bookmark.chapterTitle }} · 第 {{ bookmark.page }} 页
           </button>
-          <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)"><JmIcon name="close" :size="14" /></button>
+          <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)">
+            <JmIcon name="close" :size="14" />
+          </button>
         </div>
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
-        <label>本书阅读方式
+        <label>
+          本书阅读方式
           <select v-model="bookViewer">
             <option value="default">跟随全局设置</option>
             <option value="RightToLeft">单页 · 从右往左</option>
@@ -645,7 +691,8 @@ onUnmounted(() => {
             <option value="Scroll">上下滚动</option>
           </select>
         </label>
-        <label v-if="readingMode === 'Paginated'">图片适配
+        <label v-if="readingMode === 'Paginated'">
+          图片适配
           <select v-model="fitMode" @change="resetZoom">
             <option v-for="(label, mode) in FIT_MODE_LABELS" :key="mode" :value="mode">{{ label }}</option>
           </select>
@@ -659,12 +706,7 @@ onUnmounted(() => {
 
         <div v-else-if="error" class="reader-error">
           <p class="reader-error-text">{{ error }}</p>
-          <n-button
-            size="small"
-            type="primary"
-            @click="retryChapter">
-            重试
-          </n-button>
+          <n-button size="small" type="primary" @click="retryChapter">重试</n-button>
         </div>
 
         <template v-else-if="chapterData">
@@ -713,7 +755,11 @@ onUnmounted(() => {
             @touchmove="onTouchMove"
             @touchend="onTouchEnd"
             @touchcancel="onTouchCancel">
-            <div v-show="zoom.scale <= 1.01" class="click-zone click-prev" @click="!justSwiped && tapLeft()" title="上一页 (← / A)">
+            <div
+              v-show="zoom.scale <= 1.01"
+              class="click-zone click-prev"
+              @click="!justSwiped && tapLeft()"
+              title="上一页 (← / A)">
               <JmIcon name="chevron-left" :size="38" class="zone-icon" />
             </div>
 
@@ -725,9 +771,11 @@ onUnmounted(() => {
               <div
                 class="page-frame"
                 :class="[`fit-${fitMode}`, { 'is-interacting': isInteracting }]"
-                :style="zoom.scale !== 1 || zoom.offsetX !== 0 || zoom.offsetY !== 0
-                  ? { transform: `translate(${zoom.offsetX}px, ${zoom.offsetY}px) scale(${zoom.scale})` }
-                  : undefined"
+                :style="
+                  zoom.scale !== 1 || zoom.offsetX !== 0 || zoom.offsetY !== 0
+                    ? { transform: `translate(${zoom.offsetX}px, ${zoom.offsetY}px) scale(${zoom.scale})` }
+                    : undefined
+                "
                 @dblclick.stop="onViewerDoubleClick">
                 <div v-if="currentImagePath && imageErrors.has(currentImagePath)" class="image-skeleton image-error">
                   <span>第 {{ currentPage }} 页读取失败</span>
@@ -748,20 +796,27 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-show="zoom.scale <= 1.01" class="click-zone click-next" @click="!justSwiped && tapRight()" title="下一页 (→ / D / 空格)">
+            <div
+              v-show="zoom.scale <= 1.01"
+              class="click-zone click-next"
+              @click="!justSwiped && tapRight()"
+              title="下一页 (→ / D / 空格)">
               <JmIcon name="chevron-right" :size="38" class="zone-icon" />
             </div>
           </div>
         </template>
       </main>
 
-      <ReaderPageGrid v-if="panel === 'pages' && chapterData" :key="chapterData.chapterId"
-        :paths="chapterData.imagePaths" :page="currentPage" @close="panel = null" @select="selectPreview" />
+      <ReaderPageGrid
+        v-if="panel === 'pages' && chapterData"
+        :key="chapterData.chapterId"
+        :paths="chapterData.imagePaths"
+        :page="currentPage"
+        @close="panel = null"
+        @select="selectPreview" />
 
       <!-- Window Footer -->
-      <footer
-        v-show="hudVisible"
-        class="reader-footer">
+      <footer v-show="hudVisible" class="reader-footer">
         <div class="footer-controls">
           <div class="page-slider-area" v-if="chapterData && chapterData.totalImages > 0">
             <n-slider
@@ -773,9 +828,15 @@ onUnmounted(() => {
               :format-tooltip="(val: number) => `第 ${val} / ${chapterData?.totalImages || 0} 页`"
               class="page-slider"
               @update-value="onSliderUpdate" />
-            <button type="button" class="page-indicator" title="本章页面" aria-label="打开本章页面缩略图"
-              :aria-expanded="panel === 'pages'" @click="togglePanel('pages')">
-              <strong>{{ currentPage }}</strong> / {{ chapterData.totalImages }}
+            <button
+              type="button"
+              class="page-indicator"
+              title="本章页面"
+              aria-label="打开本章页面缩略图"
+              :aria-expanded="panel === 'pages'"
+              @click="togglePanel('pages')">
+              <strong>{{ currentPage }}</strong>
+              / {{ chapterData.totalImages }}
             </button>
           </div>
         </div>
@@ -785,17 +846,79 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.page-indicator { background: transparent; border: 0; min-height: 40px; padding: 0 6px; cursor: pointer; }
-.reader-settings { display: grid; gap: 14px; }
-.reader-settings label { display: grid; gap: 6px; color: #e4e6ed; font-size: 13px; }
-.reader-settings select { background: #303645; color: #fff; border: 1px solid #586073; border-radius: 6px; min-height: 40px; font: inherit; padding: 4px 8px; }
-.reader-bookmarks { position: absolute; top: calc(56px + env(safe-area-inset-top, 0px)); right: 18px; width: min(320px, 85vw); max-height: 50vh; overflow: auto; padding: 18px; background: #252934; border: 1px solid #3c4250; border-radius: 14px; z-index: 20; box-shadow: 0 16px 40px #0006; }
-.bookmark-heading { display: flex; justify-content: space-between; font-weight: 700; }
-.bookmark-heading span, .reader-bookmarks p { color: #a9afbf; font-size: 12px; }
-.bookmark-row { display: flex; gap: 8px; margin-top: 12px; }
-.bookmark-row button { color: #e4e6ed; border: 0; background: #303645; border-radius: 8px; padding: 10px; cursor: pointer; }
-.bookmark-row button:first-child { flex: 1; text-align: left; }
-.reading-notice { color: #f4c391; background: #493921; padding: 8px 20px; font-size: 12px; }
+.page-indicator {
+  background: transparent;
+  border: 0;
+  min-height: 40px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+.reader-settings {
+  display: grid;
+  gap: 14px;
+}
+.reader-settings label {
+  display: grid;
+  gap: 6px;
+  color: #e4e6ed;
+  font-size: 13px;
+}
+.reader-settings select {
+  background: #303645;
+  color: #fff;
+  border: 1px solid #586073;
+  border-radius: 6px;
+  min-height: 40px;
+  font: inherit;
+  padding: 4px 8px;
+}
+.reader-bookmarks {
+  position: absolute;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  right: 18px;
+  width: min(320px, 85vw);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 18px;
+  background: #252934;
+  border: 1px solid #3c4250;
+  border-radius: 14px;
+  z-index: 20;
+  box-shadow: 0 16px 40px #0006;
+}
+.bookmark-heading {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+}
+.bookmark-heading span,
+.reader-bookmarks p {
+  color: #a9afbf;
+  font-size: 12px;
+}
+.bookmark-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.bookmark-row button {
+  color: #e4e6ed;
+  border: 0;
+  background: #303645;
+  border-radius: 8px;
+  padding: 10px;
+  cursor: pointer;
+}
+.bookmark-row button:first-child {
+  flex: 1;
+  text-align: left;
+}
+.reading-notice {
+  color: #f4c391;
+  background: #493921;
+  padding: 8px 20px;
+  font-size: 12px;
+}
 .reader-backdrop {
   position: fixed;
   top: 0;
@@ -812,10 +935,12 @@ onUnmounted(() => {
   z-index: 1901;
   display: flex;
   flex-direction: column;
-  background-color: #18191C;
+  background-color: #18191c;
   color: #ebebeb;
   border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
   overflow: hidden;
   user-select: none;
 }
@@ -833,7 +958,7 @@ onUnmounted(() => {
 .reader-header {
   height: 48px;
   flex: 0 0 48px;
-  background-color: #18191C;
+  background-color: #18191c;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
@@ -862,7 +987,7 @@ onUnmounted(() => {
 }
 
 .chapter-name {
-  color: #9499A0;
+  color: #9499a0;
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -879,7 +1004,7 @@ onUnmounted(() => {
 .action-btn {
   background: transparent;
   border: none;
-  color: #9499A0;
+  color: #9499a0;
   padding: 6px;
   border-radius: 6px;
   cursor: pointer;
@@ -902,7 +1027,7 @@ onUnmounted(() => {
 }
 
 .action-btn.active {
-  color: #FB7299;
+  color: #fb7299;
 }
 
 .action-btn.close-btn:hover {
@@ -921,7 +1046,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: #18191C;
+  background-color: #18191c;
 }
 
 .reader-loading,
@@ -960,7 +1085,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #61666D;
+  color: #61666d;
   font-size: 13px;
 }
 
@@ -984,7 +1109,7 @@ onUnmounted(() => {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  background-color: #18191C;
+  background-color: #18191c;
   /* 惯性滚动与滚动链交给浏览器，避免整页跟着弹动 */
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -1157,7 +1282,7 @@ onUnmounted(() => {
 /* Footer */
 .reader-footer {
   flex: 0 0 54px;
-  background-color: #18191C;
+  background-color: #18191c;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
@@ -1194,16 +1319,18 @@ onUnmounted(() => {
 }
 
 .page-slider :deep(.n-slider-rail__fill) {
-  background-color: #FB7299;
+  background-color: #fb7299;
 }
 
 .page-slider :deep(.n-slider-handle) {
   width: 18px;
   height: 18px;
   border: 2px solid #fff;
-  background-color: #FB7299;
+  background-color: #fb7299;
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
-  transition: transform 120ms ease, box-shadow 120ms ease;
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .page-slider :deep(.n-slider-handle:hover),
@@ -1214,7 +1341,7 @@ onUnmounted(() => {
 
 .page-indicator {
   font-size: 13px;
-  color: #9499A0;
+  color: #9499a0;
   white-space: nowrap;
   font-family: monospace;
 }

@@ -40,7 +40,10 @@ test('跨周分组时仍能找到今天', () => {
   const state = {
     record: [
       [{ date: '1', signed: true }],
-      [{ date: '2', signed: true }, { date: '3', signed: true }],
+      [
+        { date: '2', signed: true },
+        { date: '3', signed: true },
+      ],
     ],
     signedDays: 3,
     elapsedDays: 3,

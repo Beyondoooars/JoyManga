@@ -120,8 +120,11 @@ export class SearchSession {
     const items =
       this.filter === 'all' && this.contentTag === null
         ? this.ordered
-        : this.ordered.filter((comic) => this.matchesContentTag(comic.id)
-          && (this.filter === 'all' || matchesLanguageFilter(this.languageInfo(comic), this.filter)))
+        : this.ordered.filter(
+            (comic) =>
+              this.matchesContentTag(comic.id) &&
+              (this.filter === 'all' || matchesLanguageFilter(this.languageInfo(comic), this.filter)),
+          )
     this.visibleCache = { length: this.ordered.length, items }
     return items
   }
@@ -167,18 +170,14 @@ export class SearchSession {
 
   get exhausted(): boolean {
     if (this.redirectComic !== null) return true
-    return this.streams.every(
-      (stream) => (stream.exhausted || stream.failed) && stream.buffer.length === 0,
-    )
+    return this.streams.every((stream) => (stream.exhausted || stream.failed) && stream.buffer.length === 0)
   }
 
   get fatalError(): string | null {
     if (this.streams.length === 0 || this.ordered.length > 0) return null
     if (this.streams.every((stream) => stream.failed)) {
       // 没有转换写法时只有原文一个流，不能声称“两种写法都失败”。
-      return this.streams.length === 1
-        ? '搜索加载失败，请稍后重试'
-        : '原文与转换写法都加载失败，请稍后重试'
+      return this.streams.length === 1 ? '搜索加载失败，请稍后重试' : '原文与转换写法都加载失败，请稍后重试'
     }
     return null
   }
@@ -258,13 +257,9 @@ export class SearchSession {
       ? { originalPage: 1, convertedPage: 1 }
       : {
           originalPage:
-            need.some((stream) => stream.key === 'original') && original !== undefined
-              ? original.nextPage
-              : null,
+            need.some((stream) => stream.key === 'original') && original !== undefined ? original.nextPage : null,
           convertedPage:
-            need.some((stream) => stream.key === 'converted') && converted !== undefined
-              ? converted.nextPage
-              : null,
+            need.some((stream) => stream.key === 'converted') && converted !== undefined ? converted.nextPage : null,
         }
 
     if (request.originalPage !== null) {
@@ -342,7 +337,10 @@ export class SearchSession {
       if (this.seen.has(comic.id)) continue
       this.seen.add(comic.id)
       const tags = searchContentTags(comic)
-      this.tagsByComic.set(comic.id, tags.map(({ id }) => id))
+      this.tagsByComic.set(
+        comic.id,
+        tags.map(({ id }) => id),
+      )
       for (const tag of tags) {
         if (!this.tags.has(tag.id)) this.tags.set(tag.id, tag)
       }
@@ -386,11 +384,7 @@ export class SearchSession {
     return available[0]
   }
 
-  private failStream(
-    key: StreamKey,
-    message: string,
-    budget?: Map<StreamKey, number>,
-  ): void {
+  private failStream(key: StreamKey, message: string, budget?: Map<StreamKey, number>): void {
     const stream = this.stream(key)
     if (stream === undefined) return
     if (budget !== undefined) {

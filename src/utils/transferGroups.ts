@@ -13,7 +13,12 @@ export interface TransferGroup {
 }
 
 const stateOrder: Record<DownloadTaskState, number> = {
-  Downloading: 0, Pending: 1, Paused: 2, Failed: 3, Completed: 4, Cancelled: 5,
+  Downloading: 0,
+  Pending: 1,
+  Paused: 2,
+  Failed: 3,
+  Completed: 4,
+  Cancelled: 5,
 }
 
 export function groupTransfers(tasks: Iterable<ChapterTask>, tab: ProgressesPaneTabName): TransferGroup[] {
@@ -31,9 +36,12 @@ export function groupTransfers(tasks: Iterable<ChapterTask>, tab: ProgressesPane
     if ((tab === 'completed') === (task.state === 'Completed')) group.entries.push([chapterId, task])
   }
 
-  const compare = (a: ChapterTask, b: ChapterTask) => tab === 'completed'
-    ? (b[1].updatedSeq ?? 0) - (a[1].updatedSeq ?? 0) || b[0] - a[0]
-    : stateOrder[a[1].state] - stateOrder[b[1].state] || (a[1].createdSeq ?? 0) - (b[1].createdSeq ?? 0) || a[0] - b[0]
+  const compare = (a: ChapterTask, b: ChapterTask) =>
+    tab === 'completed'
+      ? (b[1].updatedSeq ?? 0) - (a[1].updatedSeq ?? 0) || b[0] - a[0]
+      : stateOrder[a[1].state] - stateOrder[b[1].state] ||
+        (a[1].createdSeq ?? 0) - (b[1].createdSeq ?? 0) ||
+        a[0] - b[0]
   const visible = [...groups.values()].filter((group) => group.entries.length > 0)
   for (const group of visible) group.entries.sort(compare)
   return visible.sort((a, b) => compare(a.entries[0], b.entries[0]))

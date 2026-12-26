@@ -111,7 +111,9 @@ test('external open waits for the reader handler, then continues after an import
   const finalHandled = Promise.withResolvers()
   const pageReady = t.mock.fn()
   mockWindow.JmAndroid.notifyOpenFileReadyForPage = pageReady
-  t.after(() => { delete mockWindow.JmAndroid.notifyOpenFileReadyForPage })
+  t.after(() => {
+    delete mockWindow.JmAndroid.notifyOpenFileReadyForPage
+  })
   let root = '/library-a'
   t.mock.method(commands, 'importLocalComics', async ([path], expectedRoot) => {
     imports.push([path, expectedRoot])
@@ -152,13 +154,18 @@ test('external open waits for the reader handler, then continues after an import
   ])
   assert.deepEqual(errors, ['corrupt'])
   assert.deepEqual(state.discarded, ['0', '1', '2'])
-  assert.deepEqual(reports.map(({ comicIds }) => comicIds), [[-5], [-5]])
+  assert.deepEqual(
+    reports.map(({ comicIds }) => comicIds),
+    [[-5], [-5]],
+  )
 })
 
 test('a new external-open listener only accepts deliveries for its own registration', (t) => {
   const pageReady = t.mock.fn()
   mockWindow.JmAndroid.notifyOpenFileReadyForPage = pageReady
-  t.after(() => { delete mockWindow.JmAndroid.notifyOpenFileReadyForPage })
+  t.after(() => {
+    delete mockWindow.JmAndroid.notifyOpenFileReadyForPage
+  })
   const old = t.mock.fn()
   const current = t.mock.fn()
   const stopOld = onOpenFile(old)
@@ -167,9 +174,13 @@ test('a new external-open listener only accepts deliveries for its own registrat
   t.after(stopCurrent)
   const [[first], [second]] = pageReady.mock.calls.map(({ arguments: args }) => args)
   assert.notEqual(first, second)
-  const dispatch = (pageId, path = '/tmp/book.cbz') => mockWindow.dispatchEvent(new CustomEvent('jm-open-file', {
-    cancelable: true, detail: { id: 'delivery', pageId, path },
-  }))
+  const dispatch = (pageId, path = '/tmp/book.cbz') =>
+    mockWindow.dispatchEvent(
+      new CustomEvent('jm-open-file', {
+        cancelable: true,
+        detail: { id: 'delivery', pageId, path },
+      }),
+    )
   assert.equal(dispatch(first), true)
   assert.equal(dispatch(second, ''), true)
   stopOld()
@@ -204,7 +215,10 @@ test('withAndroidSelection always discards imports on success, action throw, can
   assert.equal(state.discarded.length, 3)
 
   state.pickMode = 'error'
-  await assert.rejects(withAndroidSelection('cbz', async () => {}), /读取取消或失败/)
+  await assert.rejects(
+    withAndroidSelection('cbz', async () => {}),
+    /读取取消或失败/,
+  )
   // Error before action does not emit extra discardImports since requestId cleanup happens on error listener
   assert.equal(state.discarded.length, 3)
 })
@@ -234,7 +248,8 @@ test('active SAF copy renews its own timeout across a long system selection and 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const reading = withAndroidSelection('cbz', async ([path]) => path)
   const { requestId } = state.pickRequests[0]
-  const dispatch = (detail) => mockWindow.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, ...detail } }))
+  const dispatch = (detail) =>
+    mockWindow.dispatchEvent(new CustomEvent('jm-mobile-result', { detail: { requestId, ...detail } }))
   mockDocument.visibilityState = 'hidden'
   t.mock.timers.tick(5 * 60 * 1000)
   mockDocument.visibilityState = 'visible'
@@ -280,7 +295,9 @@ test('requestAllFilesAccessAndWait handles permission event, visibility resume, 
   try {
     // 1. Permission event settles immediately even on denial
     const deniedPromise = requestAllFilesAccessAndWait()
-    mockWindow.dispatchEvent(new CustomEvent('jm-permission-result', { detail: { request: 'storage', granted: false } }))
+    mockWindow.dispatchEvent(
+      new CustomEvent('jm-permission-result', { detail: { request: 'storage', granted: false } }),
+    )
     assert.equal(await deniedPromise, false)
 
     // 2. Visibility return waits 300ms then reads current access

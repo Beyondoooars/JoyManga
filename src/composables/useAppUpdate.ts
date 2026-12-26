@@ -85,10 +85,10 @@ export function useAppUpdate() {
       const timeout = setTimeout(() => controller.abort(), 15_000)
       let res: Response
       try {
-        res = await fetch(
-          `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`,
-          { headers: { Accept: 'application/vnd.github.v3+json' }, signal: controller.signal },
-        )
+        res = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`, {
+          headers: { Accept: 'application/vnd.github.v3+json' },
+          signal: controller.signal,
+        })
       } finally {
         clearTimeout(timeout)
       }
@@ -104,12 +104,17 @@ export function useAppUpdate() {
       markChecked(true)
       const tag = (data.tag_name || '').replace(/^v/, '').trim()
       latestVersion.value = tag
-      releaseNotes.value = (data.body || '').replace(/^<!-- JoyManga Android [a-f0-9]{40} [\w:-]+ sha256:[a-f0-9]{64} -->\r?$/gm, '').trim() || '无更新说明'
+      releaseNotes.value =
+        (data.body || '')
+          .replace(/^<!-- JoyManga Android [a-f0-9]{40} [\w:-]+ sha256:[a-f0-9]{64} -->\r?$/gm, '')
+          .trim() || '无更新说明'
       releaseUrl.value = data.html_url || `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`
 
       // 3. 匹配 arm64-v8a 安装包（本应用仅面向 Android，ABI 固定为 arm64-v8a）
       const assets = data.assets || []
-      const arm64Apk = assets.find((a) => a.name.toLowerCase().endsWith('.apk') && a.name.toLowerCase().includes('arm64'))
+      const arm64Apk = assets.find(
+        (a) => a.name.toLowerCase().endsWith('.apk') && a.name.toLowerCase().includes('arm64'),
+      )
       const anyApk = assets.find((a) => a.name.toLowerCase().endsWith('.apk'))
       const target = arm64Apk || anyApk
       if (target) {

@@ -5,7 +5,14 @@ import { useMessage } from 'naive-ui'
 import { commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
-import { canWritePublicDownloads, downloadsPath, hasAllFilesAccess, onPermissionResult, requestAllFilesAccess, supportsPublicStorage } from '../utils/androidStorage.ts'
+import {
+  canWritePublicDownloads,
+  downloadsPath,
+  hasAllFilesAccess,
+  onPermissionResult,
+  requestAllFilesAccess,
+  supportsPublicStorage,
+} from '../utils/androidStorage.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 
 const show = defineModel<boolean>('show', { required: true })
@@ -91,13 +98,25 @@ onBeforeUnmount(clearAuthorizationWatcher)
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <section class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-header">
-        <h2 id="onboarding-title"><JmIcon name="folder-open" :size="20" aria-hidden="true" />选择漫画保存位置</h2>
-        <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false"><JmIcon name="close" :size="20" aria-hidden="true" /></button>
+        <h2 id="onboarding-title">
+          <JmIcon name="folder-open" :size="20" aria-hidden="true" />
+          选择漫画保存位置
+        </h2>
+        <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false">
+          <JmIcon name="close" :size="20" aria-hidden="true" />
+        </button>
       </header>
       <div class="onboarding-body">
         <div v-if="publicStorageAvailable" class="onboarding-option">
-          <h3><JmIcon name="shield-check" :size="18" aria-hidden="true" />公共下载（推荐）</h3>
-          <p>漫画存到 <strong>Download/JoyManga</strong>：文件管理器直接可见，卸载应用不会删除漫画文件，方便备份。需要授予「所有文件访问」权限。</p>
+          <h3>
+            <JmIcon name="shield-check" :size="18" aria-hidden="true" />
+            公共下载（推荐）
+          </h3>
+          <p>
+            漫画存到
+            <strong>Download/JoyManga</strong>
+            ：文件管理器直接可见，卸载应用不会删除漫画文件，方便备份。需要授予「所有文件访问」权限。
+          </p>
         </div>
         <div class="onboarding-option">
           <h3>应用专用目录</h3>
@@ -105,8 +124,20 @@ onBeforeUnmount(clearAuthorizationWatcher)
         </div>
       </div>
       <footer class="onboarding-footer">
-        <n-button v-if="publicStorageAvailable" type="primary" :loading="initializing" @click="authorizePublicDownloads">授权并使用公共下载</n-button>
-        <n-button :type="publicStorageAvailable ? 'default' : 'primary'" :secondary="publicStorageAvailable" :loading="initializing" @click="useAppStorage">使用应用专用目录</n-button>
+        <n-button
+          v-if="publicStorageAvailable"
+          type="primary"
+          :loading="initializing"
+          @click="authorizePublicDownloads">
+          授权并使用公共下载
+        </n-button>
+        <n-button
+          :type="publicStorageAvailable ? 'default' : 'primary'"
+          :secondary="publicStorageAvailable"
+          :loading="initializing"
+          @click="useAppStorage">
+          使用应用专用目录
+        </n-button>
         <button class="onboarding-skip" type="button" :disabled="initializing" @click="show = false">暂时跳过</button>
       </footer>
     </section>
@@ -114,28 +145,124 @@ onBeforeUnmount(clearAuthorizationWatcher)
 </template>
 
 <style scoped>
-.onboarding-shell { width: min(520px, calc(100vw - 40px)); display: flex; flex-direction: column; overflow: hidden; color: var(--jm-text); background: var(--jm-surface); border: 1px solid var(--jm-line); border-radius: var(--jm-r-xl); box-shadow: 0 16px 56px rgb(23 24 28 / 16%); }
-.onboarding-header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--jm-line); }
-.onboarding-header h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; font-weight: 650; }
-.onboarding-header h2 svg { color: var(--jm-brand); }
-.onboarding-close { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--jm-text-2); cursor: pointer; }
-.onboarding-close:hover { background: var(--jm-sunken); color: var(--jm-text); }
-.onboarding-close:focus-visible { outline: 2px solid var(--jm-brand); outline-offset: -2px; }
-.onboarding-body { display: grid; gap: 12px; padding: 20px 24px; }
-.onboarding-option { padding: 12px 14px; border: 1px solid var(--jm-line); border-radius: 10px; background: var(--jm-sunken); }
-.onboarding-option h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 15px; font-weight: 650; }
-.onboarding-option h3 svg { color: var(--jm-brand); }
-.onboarding-option p { margin: 0; color: var(--jm-text-2); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
-.onboarding-option p strong { color: var(--jm-text); }
-.onboarding-footer { display: grid; gap: 10px; padding: 16px 24px calc(16px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--jm-line); }
-.onboarding-footer :deep(.n-button) { min-height: 44px; }
-.onboarding-skip { min-height: 40px; border: 0; background: transparent; color: var(--jm-text-2); font-size: 14px; cursor: pointer; }
-.onboarding-skip:not(:disabled):hover { color: var(--jm-text); }
-.onboarding-skip:focus-visible { outline: 2px solid var(--jm-brand); outline-offset: -2px; }
+.onboarding-shell {
+  width: min(520px, calc(100vw - 40px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--jm-text);
+  background: var(--jm-surface);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-xl);
+  box-shadow: 0 16px 56px rgb(23 24 28 / 16%);
+}
+.onboarding-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--jm-line);
+}
+.onboarding-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+.onboarding-header h2 svg {
+  color: var(--jm-brand);
+}
+.onboarding-close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--jm-text-2);
+  cursor: pointer;
+}
+.onboarding-close:hover {
+  background: var(--jm-sunken);
+  color: var(--jm-text);
+}
+.onboarding-close:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: -2px;
+}
+.onboarding-body {
+  display: grid;
+  gap: 12px;
+  padding: 20px 24px;
+}
+.onboarding-option {
+  padding: 12px 14px;
+  border: 1px solid var(--jm-line);
+  border-radius: 10px;
+  background: var(--jm-sunken);
+}
+.onboarding-option h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.onboarding-option h3 svg {
+  color: var(--jm-brand);
+}
+.onboarding-option p {
+  margin: 0;
+  color: var(--jm-text-2);
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.onboarding-option p strong {
+  color: var(--jm-text);
+}
+.onboarding-footer {
+  display: grid;
+  gap: 10px;
+  padding: 16px 24px calc(16px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--jm-line);
+}
+.onboarding-footer :deep(.n-button) {
+  min-height: 44px;
+}
+.onboarding-skip {
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--jm-text-2);
+  font-size: 14px;
+  cursor: pointer;
+}
+.onboarding-skip:not(:disabled):hover {
+  color: var(--jm-text);
+}
+.onboarding-skip:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: -2px;
+}
 @media (max-width: 600px) {
-  .onboarding-shell { width: calc(100vw - 24px); }
-  .onboarding-header { padding: 12px 16px; }
-  .onboarding-body { padding: 14px 16px; }
-  .onboarding-footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .onboarding-shell {
+    width: calc(100vw - 24px);
+  }
+  .onboarding-header {
+    padding: 12px 16px;
+  }
+  .onboarding-body {
+    padding: 14px 16px;
+  }
+  .onboarding-footer {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
 }
 </style>

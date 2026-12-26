@@ -181,19 +181,16 @@ function matchesRule(text: string, segments: string[], rule: MarkerRule): boolea
     return segments.some((segment) => segment.includes(rule.marker))
   }
   if (rule.short) {
-    return (
-      segments.some((segment) => segment.includes(rule.marker)) ||
-      text.includes(`${rule.marker}版`)
-    )
+    return segments.some((segment) => segment.includes(rule.marker)) || text.includes(`${rule.marker}版`)
   }
   return text.includes(rule.marker)
 }
 
 function explicitLanguages(normalizedName: string): LanguageTag[] {
   const segments = bracketSegments(normalizedName)
-  return LANGUAGE_MARKERS.filter(({ rules }) =>
-    rules.some((rule) => matchesRule(normalizedName, segments, rule)),
-  ).map(({ language }) => language)
+  return LANGUAGE_MARKERS.filter(({ rules }) => rules.some((rule) => matchesRule(normalizedName, segments, rule))).map(
+    ({ language }) => language,
+  )
 }
 
 function structuredLanguage(source: SearchLanguageSource): LanguageTag | null {
@@ -250,8 +247,11 @@ function scriptLanguage(name: string, author: string): LanguageTag | null {
 
 export function detectSearchLanguage(source: SearchLanguageSource): SearchLanguageInfo {
   const name = normalizeForLanguage(source.name)
-  const fullColor = [name, normalizeForLanguage(source.category?.title), normalizeForLanguage(source.categorySub?.title)]
-    .some((text) => text !== '' && FULL_COLOR_RE.test(text))
+  const fullColor = [
+    name,
+    normalizeForLanguage(source.category?.title),
+    normalizeForLanguage(source.categorySub?.title),
+  ].some((text) => text !== '' && FULL_COLOR_RE.test(text))
 
   const structured = structuredLanguage(source)
   if (structured !== null) {

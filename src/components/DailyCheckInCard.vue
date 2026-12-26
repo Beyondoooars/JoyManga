@@ -185,7 +185,12 @@ function dayClass(day: DailyCheckInRecordDay) {
       </div>
 
       <div v-if="bonusRewardVisible" class="check-in-bonus">
-        <div class="check-in-bonus-bar" role="progressbar" :aria-valuenow="Math.round(bonusProgress)" aria-valuemin="0" aria-valuemax="100">
+        <div
+          class="check-in-bonus-bar"
+          role="progressbar"
+          :aria-valuenow="Math.round(bonusProgress)"
+          aria-valuemin="0"
+          aria-valuemax="100">
           <div class="check-in-bonus-fill" :style="{ width: `${bonusProgress}%` }"></div>
         </div>
         <div class="check-in-bonus-legend">

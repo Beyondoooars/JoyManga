@@ -17,7 +17,9 @@ test('auto login succeeds on the first attempt without waiting', async () => {
     username: 'alice',
     password: 'secret',
     login: async () => success,
-    wait: async () => { waits++ },
+    wait: async () => {
+      waits++
+    },
   })
 
   assert.equal(outcome.status, 'success')
@@ -35,7 +37,9 @@ test('auto login retries a network failure and reports the successful attempt', 
       calls++
       return calls === 1 ? { status: 'error', error: commandError('Network') } : success
     },
-    wait: async (milliseconds) => { waits.push(milliseconds) },
+    wait: async (milliseconds) => {
+      waits.push(milliseconds)
+    },
   })
 
   assert.equal(outcome.status, 'success')
@@ -154,9 +158,10 @@ test('auto login completes when SessionChangedEvent updates store before login r
       return success
     },
     shouldStop: (settledData) => {
-      const ownSettled = settledData !== undefined
-        && storeSessionEpoch === settledData.sessionEpoch
-        && storeUid === settledData.profile.uid
+      const ownSettled =
+        settledData !== undefined &&
+        storeSessionEpoch === settledData.sessionEpoch &&
+        storeUid === settledData.profile.uid
       return !ownSettled && (storeSessionEpoch !== 1 || storeUid !== undefined)
     },
   })

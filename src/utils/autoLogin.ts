@@ -1,8 +1,6 @@
 import type { CommandError, LoginRespData } from '../bindings.ts'
 
-export type LoginCommandResult =
-  | { status: 'ok'; data: LoginRespData }
-  | { status: 'error'; error: CommandError }
+export type LoginCommandResult = { status: 'ok'; data: LoginRespData } | { status: 'error'; error: CommandError }
 
 export interface AutoLoginOptions {
   username: string
@@ -35,7 +33,8 @@ export function isRetryableAutoLoginError(error: CommandError | string): boolean
  */
 export async function runAutoLogin(options: AutoLoginOptions): Promise<AutoLoginOutcome> {
   const attempts = Math.max(1, options.attempts ?? 3)
-  const wait = options.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)))
+  const wait =
+    options.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)))
   let lastError: CommandError | string = '自动登录失败'
 
   for (let attempt = 1; attempt <= attempts; attempt++) {

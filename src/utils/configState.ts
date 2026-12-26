@@ -21,5 +21,7 @@ export function mergeServerConfig(local: Config | undefined, base: Config | unde
 }
 
 export function hasConfigChanges(local: Config, base: Config): boolean {
-  return (Object.keys(local) as Array<keyof Config>).some((key) => !SERVER_OWNED_KEYS.has(key) && !same(local[key], base[key]))
+  return (Object.keys(local) as Array<keyof Config>).some(
+    (key) => !SERVER_OWNED_KEYS.has(key) && !same(local[key], base[key]),
+  )
 }

@@ -1,9 +1,24 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyReadingState, MAX_TITLE_LENGTH, parseReadingState, parseReadingStateBackup, recordProgress,
-  sanitizeReadingStateValue, toggleBookmark } from '../src/utils/readingState.ts'
+import {
+  emptyReadingState,
+  MAX_TITLE_LENGTH,
+  parseReadingState,
+  parseReadingStateBackup,
+  recordProgress,
+  sanitizeReadingStateValue,
+  toggleBookmark,
+} from '../src/utils/readingState.ts'
 
-const progress = { comicId: 12, chapterId: 25, comicTitle: '测试漫画', chapterTitle: '第一章', page: 8, totalPages: 20, updatedAt: 123 }
+const progress = {
+  comicId: 12,
+  chapterId: 25,
+  comicTitle: '测试漫画',
+  chapterTitle: '第一章',
+  page: 8,
+  totalPages: 20,
+  updatedAt: 123,
+}
 test('reading progress and bookmarks survive a storage round trip', () => {
   const state = toggleBookmark(recordProgress(emptyReadingState(), progress), progress)
   const restored = parseReadingState(JSON.stringify(state))
@@ -17,7 +32,13 @@ test('malformed records and impossible page positions are ignored', () => {
   assert.deepEqual(parseReadingState(JSON.stringify({ version: 2 })), emptyReadingState())
   const state = recordProgress(emptyReadingState(), { ...progress, page: 21 })
   assert.deepEqual(state.progress, {})
-  const parsed = parseReadingState(JSON.stringify({ version: 1, progress: { a: progress, b: { ...progress, comicId: 13, page: 0 } }, bookmarks: [null] }))
+  const parsed = parseReadingState(
+    JSON.stringify({
+      version: 1,
+      progress: { a: progress, b: { ...progress, comicId: 13, page: 0 } },
+      bookmarks: [null],
+    }),
+  )
   assert.deepEqual(Object.keys(parsed.progress), ['12'])
   assert.deepEqual(parsed.bookmarks, [])
 })

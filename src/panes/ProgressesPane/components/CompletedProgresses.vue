@@ -31,7 +31,6 @@ async function showComicDir(comic: Comic) {
   if (!dir) return
   await copyPathWithToast(dir, message, '已复制下载目录到剪贴板')
 }
-
 </script>
 
 <template>
@@ -54,15 +53,16 @@ async function showComicDir(comic: Comic) {
       <div class="completed-list">
         <TransferGroupRow v-for="group in groups" :key="group.comicId" :group="group" completed-tab>
           <template #default="{ entries }">
-            <div
-              v-for="[chapterId, { comic, chapterInfo }] in entries"
-              :key="chapterId"
-              class="completed-card">
+            <div v-for="[chapterId, { comic, chapterInfo }] in entries" :key="chapterId" class="completed-card">
               <div class="completed-copy">
                 <strong :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</strong>
               </div>
               <div class="completed-actions">
-                <button type="button" class="row-action is-brand" :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`" @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
+                <button
+                  type="button"
+                  class="row-action is-brand"
+                  :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`"
+                  @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
                   <JmIcon name="book-open" :size="17" />
                 </button>
                 <button

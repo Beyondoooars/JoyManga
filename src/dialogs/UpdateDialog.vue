@@ -6,14 +6,8 @@ import { useAppUpdate } from '../composables/useAppUpdate.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
 import { registerBackHandler } from '../composables/useAndroidBack.ts'
 
-const {
-  showUpdateDialog,
-  currentVersion,
-  latestVersion,
-  releaseNotes,
-  downloadUpdate,
-  ignoreCurrentUpdate,
-} = useAppUpdate()
+const { showUpdateDialog, currentVersion, latestVersion, releaseNotes, downloadUpdate, ignoreCurrentUpdate } =
+  useAppUpdate()
 
 // Release 正文由 scripts/release-notes.mjs 生成，包含分类更新简介与「### 提交记录」哈希明细。
 // 手机端弹窗仅展示分类更新简介，过滤面向仓库溯源的提交记录段、Full Changelog 与旧版固定套话。

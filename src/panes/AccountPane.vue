@@ -102,10 +102,10 @@ async function onLogin() {
     const result = await commands.login(cleanUsername, cleanPassword)
     // 用户已离开本页（登录被取消）时不要静默落到后台完成并改写配置
     if (
-      disposed
-      || cancelledByLeave
-      || generation !== loginGeneration
-      || (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)
+      disposed ||
+      cancelledByLeave ||
+      generation !== loginGeneration ||
+      (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)
     )
       return
     if (result.status === 'error') {

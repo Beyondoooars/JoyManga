@@ -5,7 +5,6 @@ import { useMessage } from 'naive-ui'
 import { useStore } from '../store.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 
-
 const props = withDefaults(
   defineProps<{
     comicId: number
@@ -69,7 +68,17 @@ async function act() {
     @click.stop="act">
     <JmIcon name="heart" :size="variant === 'icon' ? 18 : 21" :variant="selected ? 'solid' : 'outline'" />
     <span v-if="variant === 'labeled'">
-      {{ pending ? '处理中' : selected ? '已收藏' : !store.userProfile ? '收藏' : known === undefined ? '确认收藏' : '收藏' }}
+      {{
+        pending
+          ? '处理中'
+          : selected
+            ? '已收藏'
+            : !store.userProfile
+              ? '收藏'
+              : known === undefined
+                ? '确认收藏'
+                : '收藏'
+      }}
     </span>
   </button>
 </template>

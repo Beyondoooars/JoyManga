@@ -49,7 +49,10 @@ watch(show, (visible) => {
   }
 })
 
-onBeforeUnmount(() => { disposed = true; generation++ })
+onBeforeUnmount(() => {
+  disposed = true
+  generation++
+})
 
 function parentPath(path: string): string {
   const trimmed = path.replace(/\/+$/, '')
@@ -147,22 +150,45 @@ async function createFolder() {
     <section class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
       <header class="storage-header">
         <h2 id="storage-title">选择漫画保存位置</h2>
-        <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false"><JmIcon name="close" :size="20" aria-hidden="true" /></button>
+        <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false">
+          <JmIcon name="close" :size="20" aria-hidden="true" />
+        </button>
       </header>
       <div class="storage-scroll" role="region" aria-label="目录浏览" tabindex="0">
         <div class="storage-toolbar">
-          <button class="storage-back" type="button" :disabled="currentPath === STORAGE_ROOT || loading || selecting || folderCreating" aria-label="返回上一级目录" @click="navigate(parentPath(currentPath))">
-            <JmIcon name="arrow-left" :size="18" aria-hidden="true" /><span>上一级</span>
+          <button
+            class="storage-back"
+            type="button"
+            :disabled="currentPath === STORAGE_ROOT || loading || selecting || folderCreating"
+            aria-label="返回上一级目录"
+            @click="navigate(parentPath(currentPath))">
+            <JmIcon name="arrow-left" :size="18" aria-hidden="true" />
+            <span>上一级</span>
           </button>
           <p class="storage-path" aria-label="当前所在目录">{{ currentPath }}</p>
         </div>
         <div class="storage-jump">
-          <n-input v-model:value="manualPath" aria-label="手动输入目录路径" placeholder="粘贴绝对路径，如 /storage/emulated/0/Download" :disabled="loading || selecting || folderCreating" @keyup.enter="navigate(manualPath)" />
-          <n-button secondary :disabled="loading || selecting || folderCreating || !manualPath.trim()" @click="navigate(manualPath)">跳转</n-button>
+          <n-input
+            v-model:value="manualPath"
+            aria-label="手动输入目录路径"
+            placeholder="粘贴绝对路径，如 /storage/emulated/0/Download"
+            :disabled="loading || selecting || folderCreating"
+            @keyup.enter="navigate(manualPath)" />
+          <n-button
+            secondary
+            :disabled="loading || selecting || folderCreating || !manualPath.trim()"
+            @click="navigate(manualPath)">
+            跳转
+          </n-button>
         </div>
         <ul v-if="entries.length" class="storage-list" aria-label="子目录列表">
           <li v-for="entry in entries" :key="entry.path">
-            <button type="button" class="storage-entry" :disabled="loading || selecting || folderCreating" :aria-label="`进入文件夹 ${entry.name}`" @click="navigate(entry.path)">
+            <button
+              type="button"
+              class="storage-entry"
+              :disabled="loading || selecting || folderCreating"
+              :aria-label="`进入文件夹 ${entry.name}`"
+              @click="navigate(entry.path)">
               <JmIcon name="folder" :size="20" aria-hidden="true" />
               <span>{{ entry.name }}</span>
             </button>
@@ -172,16 +198,31 @@ async function createFolder() {
       </div>
       <footer class="storage-footer">
         <div v-if="folderInputShowing" class="storage-create">
-          <n-input v-model:value="folderName" aria-label="新文件夹名称" placeholder="输入文件夹名称" :disabled="loading || selecting || folderCreating" @keyup.enter="createFolder" />
-          <n-button secondary :loading="folderCreating" :disabled="loading || selecting || !folderName.trim()" @click="createFolder">创建</n-button>
-          <n-button quaternary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">取消</n-button>
+          <n-input
+            v-model:value="folderName"
+            aria-label="新文件夹名称"
+            placeholder="输入文件夹名称"
+            :disabled="loading || selecting || folderCreating"
+            @keyup.enter="createFolder" />
+          <n-button
+            secondary
+            :loading="folderCreating"
+            :disabled="loading || selecting || !folderName.trim()"
+            @click="createFolder">
+            创建
+          </n-button>
+          <n-button quaternary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
+            取消
+          </n-button>
         </div>
         <div class="storage-actions">
           <n-button secondary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
             <template #icon><JmIcon name="folder-plus" :size="16" aria-hidden="true" /></template>
             新建文件夹
           </n-button>
-          <n-button type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">选择此目录</n-button>
+          <n-button type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">
+            选择此目录
+          </n-button>
         </div>
       </footer>
     </section>
@@ -189,41 +230,215 @@ async function createFolder() {
 </template>
 
 <style scoped>
-.storage-shell { width: min(560px, calc(100vw - 40px)); height: min(640px, calc(100vh - 48px)); height: min(640px, calc(100dvh - 48px)); min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--jm-text); background: var(--jm-surface); border: 1px solid var(--jm-line); border-radius: var(--jm-r-xl); box-shadow: 0 16px 56px rgb(23 24 28 / 16%); }
-.storage-header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--jm-line); }
-.storage-header h2 { margin: 0; font-size: 20px; font-weight: 650; }
-.storage-close { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--jm-text-2); cursor: pointer; }
-.storage-close:hover { background: var(--jm-sunken); color: var(--jm-text); }
-.storage-close:focus-visible { outline: 2px solid var(--jm-brand); outline-offset: -2px; }
-.storage-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; scrollbar-gutter: stable; padding: 16px 24px; }
-.storage-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.storage-back { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-height: 40px; padding: 0 14px; border: 1px solid var(--jm-line); border-radius: 10px; background: transparent; color: var(--jm-text); cursor: pointer; font-size: 14px; font-weight: 550; }
-.storage-back:disabled { color: var(--jm-text-3); opacity: 0.5; cursor: default; }
-.storage-back:not(:disabled):hover { background: var(--jm-sunken); }
-.storage-back:focus-visible { outline: 2px solid var(--jm-brand); outline-offset: -2px; }
-.storage-path { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--jm-text-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.storage-jump { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-bottom: 16px; }
-.storage-jump :deep(.n-input) { min-height: 42px; }
-.storage-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.storage-entry { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--jm-text); cursor: pointer; font-size: 14px; text-align: left; }
-.storage-entry span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.storage-entry svg { flex: 0 0 auto; color: var(--jm-brand); }
-.storage-entry:not(:disabled):hover { background: var(--jm-sunken); }
-.storage-entry:disabled { cursor: default; }
-.storage-entry:focus-visible { outline: 2px solid var(--jm-brand); outline-offset: -2px; }
-.storage-empty { margin: 8px 0; color: var(--jm-text-2); font-size: 14px; }
-.storage-footer { flex: 0 0 auto; display: grid; gap: 12px; padding: 16px 24px; border-top: 1px solid var(--jm-line); background: var(--jm-surface); }
-.storage-create { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
-.storage-create :deep(.n-input) { min-height: 42px; }
-.storage-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-.storage-actions :deep(.n-button) { min-height: 40px; }
+.storage-shell {
+  width: min(560px, calc(100vw - 40px));
+  height: min(640px, calc(100vh - 48px));
+  height: min(640px, calc(100dvh - 48px));
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--jm-text);
+  background: var(--jm-surface);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-xl);
+  box-shadow: 0 16px 56px rgb(23 24 28 / 16%);
+}
+.storage-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--jm-line);
+}
+.storage-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+.storage-close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--jm-text-2);
+  cursor: pointer;
+}
+.storage-close:hover {
+  background: var(--jm-sunken);
+  color: var(--jm-text);
+}
+.storage-close:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: -2px;
+}
+.storage-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-gutter: stable;
+  padding: 16px 24px;
+}
+.storage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.storage-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--jm-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--jm-text);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 550;
+}
+.storage-back:disabled {
+  color: var(--jm-text-3);
+  opacity: 0.5;
+  cursor: default;
+}
+.storage-back:not(:disabled):hover {
+  background: var(--jm-sunken);
+}
+.storage-back:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: -2px;
+}
+.storage-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--jm-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.storage-jump {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.storage-jump :deep(.n-input) {
+  min-height: 42px;
+}
+.storage-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.storage-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--jm-text);
+  cursor: pointer;
+  font-size: 14px;
+  text-align: left;
+}
+.storage-entry span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.storage-entry svg {
+  flex: 0 0 auto;
+  color: var(--jm-brand);
+}
+.storage-entry:not(:disabled):hover {
+  background: var(--jm-sunken);
+}
+.storage-entry:disabled {
+  cursor: default;
+}
+.storage-entry:focus-visible {
+  outline: 2px solid var(--jm-brand);
+  outline-offset: -2px;
+}
+.storage-empty {
+  margin: 8px 0;
+  color: var(--jm-text-2);
+  font-size: 14px;
+}
+.storage-footer {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 12px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--jm-line);
+  background: var(--jm-surface);
+}
+.storage-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+}
+.storage-create :deep(.n-input) {
+  min-height: 42px;
+}
+.storage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+.storage-actions :deep(.n-button) {
+  min-height: 40px;
+}
 @media (max-width: 600px) {
-  .storage-shell { width: 100vw; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border: 0; border-radius: 0; }
-  .storage-header { padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px; }
-  .storage-scroll { padding: 12px 16px; }
-  .storage-footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
-  .storage-actions { display: grid; grid-template-columns: 1fr; }
-  .storage-actions :deep(.n-button), .storage-back { min-height: 48px; }
-  .storage-create :deep(.n-input), .storage-jump :deep(.n-input) { min-height: 48px; }
+  .storage-shell {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .storage-header {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+  }
+  .storage-scroll {
+    padding: 12px 16px;
+  }
+  .storage-footer {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .storage-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .storage-actions :deep(.n-button),
+  .storage-back {
+    min-height: 48px;
+  }
+  .storage-create :deep(.n-input),
+  .storage-jump :deep(.n-input) {
+    min-height: 48px;
+  }
 }
 </style>

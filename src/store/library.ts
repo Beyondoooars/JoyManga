@@ -1,5 +1,13 @@
 import { computed, ref, type Ref } from 'vue'
-import { commands, type ArchiveStage, type Comic, type ComicArchiveEvent, type ComicArchiveSnapshot, type LibraryDiagnosis, type TaskFailure } from '../bindings.ts'
+import {
+  commands,
+  type ArchiveStage,
+  type Comic,
+  type ComicArchiveEvent,
+  type ComicArchiveSnapshot,
+  type LibraryDiagnosis,
+  type TaskFailure,
+} from '../bindings.ts'
 import type { ProgressData } from '../types.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 
@@ -164,7 +172,8 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
       if (root !== getLibraryRoot()) continue
       if (change.event === 'Start' || change.event === 'Progress') {
         active.set(change.data.comicId, {
-          runId: change.data.runId, total: change.data.total,
+          runId: change.data.runId,
+          total: change.data.total,
           stage: change.event === 'Start' ? 'collecting' : change.data.stage,
           current: change.event === 'Start' ? 0 : change.data.current,
         })
@@ -172,7 +181,9 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     }
     return active
   })
-  function isArchiving(comicId: number) { return archivingComics.value.has(comicId) }
+  function isArchiving(comicId: number) {
+    return archivingComics.value.has(comicId)
+  }
 
   function archiveFailure(comicId: number): TaskFailure | undefined {
     const change = archiveStates.value.get(JSON.stringify([getLibraryRoot(), comicId]))?.change

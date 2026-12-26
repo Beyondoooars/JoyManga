@@ -12,10 +12,7 @@ export const IMAGE_DOMAIN_PRESETS: Record<Exclude<ImageDomainMode, 'Custom'>, st
 
 const DEFAULT_IMAGE_DOMAIN = IMAGE_DOMAIN_PRESETS.Domain3
 
-export function resolveImageDomain(
-  mode: ImageDomainMode | undefined,
-  customDomain: string | undefined,
-): string {
+export function resolveImageDomain(mode: ImageDomainMode | undefined, customDomain: string | undefined): string {
   if (mode === undefined) {
     return DEFAULT_IMAGE_DOMAIN
   }

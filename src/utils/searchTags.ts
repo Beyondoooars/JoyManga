@@ -34,8 +34,10 @@ export function searchContentTags(source: SearchLanguageSource): SearchContentTa
   }
 
   addCategory(source.category?.title)
-  if (!LANGUAGE_SUBCATEGORY_ID.test(normalizeForLanguage(source.categorySub?.id))
-    && !LANGUAGE_SUBCATEGORY_TITLE.test(normalizeForLanguage(source.categorySub?.title))) {
+  if (
+    !LANGUAGE_SUBCATEGORY_ID.test(normalizeForLanguage(source.categorySub?.id)) &&
+    !LANGUAGE_SUBCATEGORY_TITLE.test(normalizeForLanguage(source.categorySub?.title))
+  ) {
     addCategory(source.categorySub?.title)
   }
   return [...tags.values()]

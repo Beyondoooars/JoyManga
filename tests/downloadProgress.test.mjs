@@ -5,22 +5,44 @@ import assert from 'node:assert/strict'
 import { applyDownloadEvent, describeFailure, failureKindLabels } from '../src/utils/downloadProgress.ts'
 
 function snapshot(revision, state = 'Downloading', taskId = 'first', overrides = {}) {
-  return { event: 'Create', data: {
-    taskId, revision, state, comic: { id: 1 }, chapterInfo: { chapterId: 12 },
-    downloadedImgCount: 2, totalImgCount: 4, errorMessage: null,
-    stage: 'downloading', failure: null, attempts: 1, imageFailures: [],
-    ...overrides,
-  } }
+  return {
+    event: 'Create',
+    data: {
+      taskId,
+      revision,
+      state,
+      comic: { id: 1 },
+      chapterInfo: { chapterId: 12 },
+      downloadedImgCount: 2,
+      totalImgCount: 4,
+      errorMessage: null,
+      stage: 'downloading',
+      failure: null,
+      attempts: 1,
+      imageFailures: [],
+      ...overrides,
+    },
+  }
 }
 
 test('late startup snapshot cannot roll back a newer completion event', () => {
   const tasks = new Map()
   applyDownloadEvent(tasks, snapshot(10))
-  applyDownloadEvent(tasks, { event: 'Update', data: {
-    chapterId: 12, revision: 12, state: 'Completed', stage: 'done',
-    downloadedImgCount: 4, totalImgCount: 4, errorMessage: null,
-    failure: null, attempts: 1, imageFailures: [],
-  } })
+  applyDownloadEvent(tasks, {
+    event: 'Update',
+    data: {
+      chapterId: 12,
+      revision: 12,
+      state: 'Completed',
+      stage: 'done',
+      downloadedImgCount: 4,
+      totalImgCount: 4,
+      errorMessage: null,
+      failure: null,
+      attempts: 1,
+      imageFailures: [],
+    },
+  })
   applyDownloadEvent(tasks, snapshot(11))
   assert.equal(tasks.get(12).state, 'Completed')
   assert.equal(tasks.get(12).percentage, 100)
@@ -31,8 +53,13 @@ test('retry resets the previous failure and ignores stale events', () => {
   const failed = snapshot(15, 'Failed', 'first', {
     stage: 'downloading',
     failure: {
-      kind: 'network', message: '第 3 张图片读取超时', retryable: true,
-      stage: 'downloading', attempts: 1, line: 'img.example', at: 1,
+      kind: 'network',
+      message: '第 3 张图片读取超时',
+      retryable: true,
+      stage: 'downloading',
+      attempts: 1,
+      line: 'img.example',
+      at: 1,
     },
     attempts: 1,
   })
@@ -57,7 +84,10 @@ test('restored paused tasks have a correct indicator before the first live event
 
 test('stage overrides the indicator only while downloading', () => {
   const tasks = new Map()
-  applyDownloadEvent(tasks, snapshot(1, 'Downloading', 'meta', { stage: 'fetchMeta', downloadedImgCount: 0, totalImgCount: 0 }))
+  applyDownloadEvent(
+    tasks,
+    snapshot(1, 'Downloading', 'meta', { stage: 'fetchMeta', downloadedImgCount: 0, totalImgCount: 0 }),
+  )
   assert.equal(tasks.get(12).indicator, '获取章节信息')
 
   applyDownloadEvent(tasks, snapshot(2, 'Downloading', 'verify', { stage: 'verifying' }))
@@ -69,8 +99,13 @@ test('stage overrides the indicator only while downloading', () => {
 
 test('failure summary carries kind, stage, attempts and line', () => {
   const failure = {
-    kind: 'storage', message: 'no space left on device', retryable: false,
-    stage: 'archiving', attempts: 3, line: 'cdn.example', at: 1,
+    kind: 'storage',
+    message: 'no space left on device',
+    retryable: false,
+    stage: 'archiving',
+    attempts: 3,
+    line: 'cdn.example',
+    at: 1,
   }
   assert.equal(describeFailure(failure), '存储失败 · 归档阶段 · 第 3 次尝试 · cdn.example')
   assert.equal(describeFailure(null), '')
@@ -88,7 +123,9 @@ test('a notification is accepted synchronously only when a running chapter can b
   const cancelledIds = []
   t.mock.method(commands, 'cancelDownloadTask', (chapterId) => {
     cancelledIds.push(chapterId)
-    return new Promise((resolve) => { finishCommand = resolve })
+    return new Promise((resolve) => {
+      finishCommand = resolve
+    })
   })
 
   transfers.progresses.value.set(12, snapshot(1, 'Pending').data)
@@ -96,9 +133,12 @@ test('a notification is accepted synchronously only when a running chapter can b
   assert.equal(await cancellation, null)
   assert.deepEqual(cancelledIds, [])
 
-  transfers.progresses.value.set(12, snapshot(2, 'Downloading', 'active', {
-    chapterInfo: { chapterId: 12, chapterTitle: 'Test chapter' },
-  }).data)
+  transfers.progresses.value.set(
+    12,
+    snapshot(2, 'Downloading', 'active', {
+      chapterInfo: { chapterId: 12, chapterTitle: 'Test chapter' },
+    }).data,
+  )
   assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), false)
   assert.deepEqual(cancelledIds, [12])
   finishCommand({ status: 'ok', data: null })
@@ -107,12 +147,23 @@ test('a notification is accepted synchronously only when a running chapter can b
 
 test('transfer grouping counts queued chapter identities and preserves chapter actions in both tabs', async () => {
   const { groupTransfers } = await import('../src/utils/transferGroups.ts')
-  const rows = [[8, 'Completed', 1], [9, 'Failed', 1], [10, 'Pending', 1], [11, 'Cancelled', 1], [12, 'Paused', 2]]
-    .map(([id, state, comicId]) => [id, { state, comic: { id: comicId, name: String(comicId) } }])
+  const rows = [
+    [8, 'Completed', 1],
+    [9, 'Failed', 1],
+    [10, 'Pending', 1],
+    [11, 'Cancelled', 1],
+    [12, 'Paused', 2],
+  ].map(([id, state, comicId]) => [id, { state, comic: { id: comicId, name: String(comicId) } }])
   const [group, other] = groupTransfers(rows, 'uncompleted')
   assert.deepEqual([group.total, group.completed, group.failed, other.total], [3, 1, 1, 1])
-  assert.deepEqual(group.entries.map(([id]) => id), [10, 9])
-  assert.deepEqual(groupTransfers(rows, 'completed').map(g => g.entries.map(([id]) => id)), [[8]])
+  assert.deepEqual(
+    group.entries.map(([id]) => id),
+    [10, 9],
+  )
+  assert.deepEqual(
+    groupTransfers(rows, 'completed').map((g) => g.entries.map(([id]) => id)),
+    [[8]],
+  )
 })
 
 test('queues larger than 500 chapters retain newly completed tasks and resetProgressHistory invalidates stale reloadTasks', async (t) => {

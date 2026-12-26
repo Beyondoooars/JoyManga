@@ -152,7 +152,9 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     if (reloadTasksPromise) return reloadTasksPromise
     const epoch = ++reloadEpoch
     const promise: Promise<void> = (async () => {
-      loadingTasks.value = true; tasksHydrating = true; taskLoadError.value = ''
+      loadingTasks.value = true
+      tasksHydrating = true
+      taskLoadError.value = ''
       try {
         const snapshots = await commands.getDownloadTasks()
         if (epoch !== reloadEpoch) return
@@ -170,7 +172,8 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
         throw error
       } finally {
         if (epoch === reloadEpoch) {
-          tasksHydrating = false; loadingTasks.value = false
+          tasksHydrating = false
+          loadingTasks.value = false
           for (const event of bufferedTasks.splice(0)) handleTaskEvent(event)
           reloadTasksPromise = undefined
         }
@@ -192,7 +195,9 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     })().catch((error) => {
       tasksHydrating = false
       bufferedTasks.length = 0
-      taskUnlisten?.(); taskUnlisten = undefined; taskListenerPromise = undefined
+      taskUnlisten?.()
+      taskUnlisten = undefined
+      taskListenerPromise = undefined
       throw error
     })
     return taskListenerPromise

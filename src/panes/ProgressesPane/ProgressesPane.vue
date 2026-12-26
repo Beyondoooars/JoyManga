@@ -9,7 +9,8 @@ import JmIcon from '../../components/JmIcon.vue'
 const store = useStore()
 const message = useMessage()
 const uncompletedCount = computed(
-  () => [...store.progresses.values()].filter((task) => task.state !== 'Completed' && task.state !== 'Cancelled').length,
+  () =>
+    [...store.progresses.values()].filter((task) => task.state !== 'Completed' && task.state !== 'Cancelled').length,
 )
 const completedCount = computed(
   () => [...store.progresses.values()].filter((task) => task.state === 'Completed').length,

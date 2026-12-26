@@ -158,9 +158,7 @@ const proxyPort = computed<number | null>({
   set: (value) => {
     if (!store.config) return
     store.config.proxyPort =
-      value === null || !Number.isFinite(value)
-        ? 7890
-        : Math.min(65535, Math.max(1, Math.round(value)))
+      value === null || !Number.isFinite(value) ? 7890 : Math.min(65535, Math.max(1, Math.round(value)))
   },
 })
 
@@ -197,8 +195,8 @@ function subscribeVpnWatch() {
   stopVpnWatch?.()
   stopVpnWatch = watchNetworkVpn((active, currentNetworkKey) => {
     // 只比较 VPN 布尔值会漏掉 Wi-Fi↔蜂窝：后端把默认网络标识变化同样视为新路径。
-    const changed = lastVpnActive !== undefined
-      && (lastVpnActive !== active || lastNetworkPathKey !== currentNetworkKey)
+    const changed =
+      lastVpnActive !== undefined && (lastVpnActive !== active || lastNetworkPathKey !== currentNetworkKey)
     lastVpnActive = active
     lastNetworkPathKey = currentNetworkKey
     if (!changed) return
@@ -218,14 +216,18 @@ function subscribeVpnWatch() {
 /** 让后端尽快停止剩余线路，避免离开设置页或改配置后继续占用带宽。 */
 function cancelRunningSpeedTest() {
   if (!speedTesting.value) return
-  void commands.cancelImageSpeedTest().catch(() => { /* 旧后端没有该命令 */ })
+  void commands.cancelImageSpeedTest().catch(() => {
+    /* 旧后端没有该命令 */
+  })
 }
 
 function onlineSampleId() {
   const pickedId = store.pickedComic?.id
   if (pickedId !== undefined && pickedId > 0) return pickedId
-  return store.searchResult?.content.find(({ id }) => (id ?? 0) > 0)?.id
-    ?? store.getWeeklyResult?.list.find(({ id }) => (id ?? 0) > 0)?.id
+  return (
+    store.searchResult?.content.find(({ id }) => (id ?? 0) > 0)?.id ??
+    store.getWeeklyResult?.list.find(({ id }) => (id ?? 0) > 0)?.id
+  )
 }
 
 async function testImageSpeed() {
@@ -244,7 +246,8 @@ async function testImageSpeed() {
     if (result.status === 'error') speedError.value = result.error.err_message
     else speedReport.value = result.data
   } catch (error) {
-    if (current === speedGeneration && !disposed && runId === activeSpeedRunId) speedError.value = getErrorMessage(error)
+    if (current === speedGeneration && !disposed && runId === activeSpeedRunId)
+      speedError.value = getErrorMessage(error)
   } finally {
     if (runId === activeSpeedRunId) {
       clearSpeedTimeout()
@@ -316,7 +319,12 @@ async function checkNetwork() {
           <strong>手动设置线路</strong>
           <span>加载异常时更换</span>
         </div>
-        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: manualNetwork }" aria-hidden="true" />
+        <JmIcon
+          name="chevron-right"
+          :size="16"
+          class="chevron"
+          :class="{ expanded: manualNetwork }"
+          aria-hidden="true" />
       </button>
       <div v-if="manualNetwork" class="field-stack">
         <div class="speed-test">
@@ -405,7 +413,12 @@ async function checkNetwork() {
             {{ proxyMode === 'Custom' ? '手动 HTTP 代理' : proxyMode === 'NoProxy' ? '直接连接' : '跟随系统' }}
           </span>
         </div>
-        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: advancedNetwork }" aria-hidden="true" />
+        <JmIcon
+          name="chevron-right"
+          :size="16"
+          class="chevron"
+          :class="{ expanded: advancedNetwork }"
+          aria-hidden="true" />
       </button>
       <div v-if="advancedNetwork" class="field-stack">
         <n-select v-model:value="proxyMode" :options="proxyOptions" />

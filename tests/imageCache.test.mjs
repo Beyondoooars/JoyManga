@@ -16,10 +16,7 @@ test('路径整体按 UTF-8 百分号编码，只保留 URL 非保留字符', ()
 
 test('CBZ 的「归档路径|条目名」中的竖线被编码，避免被 URL 解析改写', () => {
   const url = imageUrlFor('/storage/a.cbz|第1话/001.jpg')
-  assert.equal(
-    url,
-    'http://jmimg.localhost/%2Fstorage%2Fa.cbz%7C%E7%AC%AC1%E8%AF%9D%2F001.jpg',
-  )
+  assert.equal(url, 'http://jmimg.localhost/%2Fstorage%2Fa.cbz%7C%E7%AC%AC1%E8%AF%9D%2F001.jpg')
   assert.ok(!url.includes('|'))
 })
 

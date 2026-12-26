@@ -71,7 +71,10 @@ test('maintenance waits for an in-flight save, cancels stale pending save, and s
 
     await nextTick()
     assert.equal(restoreStarted, false)
-    await assert.rejects(store.runConfigMaintenance(async () => {}), /配置维护正在进行/)
+    await assert.rejects(
+      store.runConfigMaintenance(async () => {}),
+      /配置维护正在进行/,
+    )
 
     // Resolve in-flight save #1 with server response
     pendingSave.resolve({ status: 'ok', data: makeConfig({ revision: 2, downloadDir: 'dir-edited' }) })
@@ -131,9 +134,12 @@ test('maintenance cancels an un-flushed pending debounce edit before applying re
 
 test('failed maintenance releases the guard for the next attempt', async () => {
   const store = useStore(createPinia())
-  await assert.rejects(store.runConfigMaintenance(async () => {
-    throw new Error('write failed')
-  }), /write failed/)
+  await assert.rejects(
+    store.runConfigMaintenance(async () => {
+      throw new Error('write failed')
+    }),
+    /write failed/,
+  )
   assert.equal(store.configMaintenanceInProgress, false)
   assert.equal(await store.runConfigMaintenance(async () => 'retried'), 'retried')
 })

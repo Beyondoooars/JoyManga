@@ -126,7 +126,10 @@ function checkoutVersion() {
   }
 
   const cargoTomlPath = path.join(root, 'src-tauri/Cargo.toml')
-  if (existsSync(cargoTomlPath) && readFileSync(cargoTomlPath, 'utf8').match(/^version = "([^"]+)"/m)?.[1] !== version) {
+  if (
+    existsSync(cargoTomlPath) &&
+    readFileSync(cargoTomlPath, 'utf8').match(/^version = "([^"]+)"/m)?.[1] !== version
+  ) {
     throw new Error('package.json 与 src-tauri/Cargo.toml 的版本号不一致')
   }
 
@@ -181,12 +184,18 @@ function verifyKeystoreBeforeBuild() {
     )
   } catch (error) {
     const detail = error.stderr?.toString('utf8')?.trim() || error.message
-    throw new Error(`签名证书或密码预检失败（请核对 .env.release.local 中的 KEYSTORE_PASSWORD 与 KEY_ALIAS）：${detail}`, {
-      cause: error,
-    })
+    throw new Error(
+      `签名证书或密码预检失败（请核对 .env.release.local 中的 KEYSTORE_PASSWORD 与 KEY_ALIAS）：${detail}`,
+      {
+        cause: error,
+      },
+    )
   }
 
-  const actual = out.match(/SHA256:\s*([0-9A-Fa-f:]+)/)?.[1]?.replace(/:/g, '').toLowerCase()
+  const actual = out
+    .match(/SHA256:\s*([0-9A-Fa-f:]+)/)?.[1]
+    ?.replace(/:/g, '')
+    .toLowerCase()
   if (!actual || actual !== certSha256) {
     throw new Error(`本地 release.keystore 证书指纹（${actual || '未知'}）与 ANDROID_CERT_SHA256 不一致`)
   }
@@ -197,9 +206,13 @@ function runPreflightChecks() {
   console.log('[local-release] 1/3 运行前端与主机 Rust 全量门禁 (pnpm check)...')
   runInherit('pnpm', ['check'])
 
-  console.log('[local-release] 2/3 运行 Android ARM64 目标编译检查...')
+  console.log('[local-release] 2/3 运行 Android ARM64 目标 Clippy 检查...')
   const { env } = resolveAndroidToolchain(process.env)
-  runInherit('cargo', ['check', '--manifest-path', 'src-tauri/Cargo.toml', '--target', 'aarch64-linux-android'], { env })
+  runInherit(
+    'cargo',
+    ['clippy', '--manifest-path', 'src-tauri/Cargo.toml', '--target', 'aarch64-linux-android', '--', '-D', 'warnings'],
+    { env },
+  )
 
   console.log('[local-release] 3/3 运行 APK ELF 对齐校验器自测...')
   const py = process.platform === 'win32' ? 'python.exe' : 'python3'
@@ -275,7 +288,10 @@ function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
     const signature = existsSync(apksignerJar)
       ? runOutput(javaBin, ['-jar', apksignerJar, 'verify', '--print-certs', apkPath])
       : runOutput(tool('apksigner'), ['verify', '--print-certs', apkPath])
-    const actual = signature.match(/Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)/i)?.[1]?.replace(/:/g, '').toLowerCase()
+    const actual = signature
+      .match(/Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)/i)?.[1]
+      ?.replace(/:/g, '')
+      .toLowerCase()
     if (!actual || actual !== certSha256) {
       throw new Error('APK 签名证书 SHA-256 摘要与 ANDROID_CERT_SHA256 不符')
     }
@@ -407,7 +423,12 @@ function createVersionCommit(source, version, buildStamp) {
 }
 
 function verifyReleaseAsset(asset, target, buildStamp, digest, release) {
-  if (!asset || asset.name !== 'joymanga-arm64-v8a.apk' || asset.state !== 'uploaded' || !digestPattern.test(asset.digest)) {
+  if (
+    !asset ||
+    asset.name !== 'joymanga-arm64-v8a.apk' ||
+    asset.state !== 'uploaded' ||
+    !digestPattern.test(asset.digest)
+  ) {
     throw new Error('远端 APK 资产的名称、上传状态或摘要不合法')
   }
   const record = readReceipt(release.body)
@@ -560,7 +581,9 @@ async function handleCheckPublisher() {
     if (aliases.length) console.log(`  KEY_ALIAS=${aliases.join(' / ')}`)
     if (digests.length) console.log(`  ANDROID_CERT_SHA256=${digests[0]}`)
   } else {
-    console.log('[local-release] 提示：尚未在 .env.release.local 填写 KEYSTORE_PASSWORD（仅校验 GitHub 发布者身份与推送通道）')
+    console.log(
+      '[local-release] 提示：尚未在 .env.release.local 填写 KEYSTORE_PASSWORD（仅校验 GitHub 发布者身份与推送通道）',
+    )
   }
   await publisherApi(repository)
   git(['push', '--dry-run', '--no-verify', '--no-follow-tags', 'origin', 'HEAD:refs/heads/main'])
@@ -607,10 +630,13 @@ function handlePushMain() {
   if (!skipChecks) {
     runPreflightChecks()
   }
-  git(['push', '--no-follow-tags', `--force-with-lease=refs/heads/main:${remoteMain}`, 'origin', 'HEAD:refs/heads/main'], {
-    env: { ...process.env, SKIP_CHECK: '1' },
-    stdio: 'inherit',
-  })
+  git(
+    ['push', '--no-follow-tags', `--force-with-lease=refs/heads/main:${remoteMain}`, 'origin', 'HEAD:refs/heads/main'],
+    {
+      env: { ...process.env, SKIP_CHECK: '1' },
+      stdio: 'inherit',
+    },
+  )
   console.log(`[local-release] ✓ 已将 main (${head.slice(0, 7)}) 推送至 GitHub`)
 }
 
@@ -774,7 +800,9 @@ async function handleRefreshContributors() {
     await api('', 'PATCH', { default_branch: 'main' })
     switched = false
     await api('/stats/contributors')
-    console.log('[local-release] ✓ 已完成默认分支切换刷新并触发 GitHub 后台重算贡献者列表（网页侧边栏通常在几分钟内更新）')
+    console.log(
+      '[local-release] ✓ 已完成默认分支切换刷新并触发 GitHub 后台重算贡献者列表（网页侧边栏通常在几分钟内更新）',
+    )
   } catch (error) {
     if (error.status === 403 || error.status === 404) {
       console.warn(
@@ -787,7 +815,10 @@ async function handleRefreshContributors() {
   } finally {
     if (switched) {
       await api('', 'PATCH', { default_branch: 'main' }).catch((restoreError) => {
-        console.error('[local-release] 警告：自动切回默认分支 main 失败，请立即在 GitHub Settings 中切回 main：', restoreError)
+        console.error(
+          '[local-release] 警告：自动切回默认分支 main 失败，请立即在 GitHub Settings 中切回 main：',
+          restoreError,
+        )
       })
     }
     spawnSync('git', ['push', '--no-verify', 'origin', `--delete`, tempBranch], { cwd: root, stdio: 'inherit' })

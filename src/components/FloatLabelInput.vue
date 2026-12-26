@@ -54,13 +54,7 @@ defineExpose({ NInputRef })
     @focus="onFocus"
     @blur="onBlur">
     <template #prefix>
-      <n-el
-        tag="span"
-        :class="[
-          'float-label',
-          size ? `size-${size}` : '',
-          { 'is-floating': floating },
-        ]">
+      <n-el tag="span" :class="['float-label', size ? `size-${size}` : '', { 'is-floating': floating }]">
         {{ label }}
       </n-el>
     </template>

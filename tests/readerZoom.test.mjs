@@ -100,13 +100,15 @@ test('clampTransform and panTransform allow full edge-to-edge panning when conte
   const phoneViewport = { width: 390, height: 800 }
   const doubleSpread = { width: 1190, height: 800 }
   // Even at 1x (fit-height double spread), pan reaches ±400px instead of being locked to 0
-  assert.deepEqual(
-    panTransform({ scale: 1, offsetX: 0, offsetY: 0 }, 600, 120, phoneViewport, doubleSpread),
-    { scale: 1, offsetX: 400, offsetY: 0 },
-  )
+  assert.deepEqual(panTransform({ scale: 1, offsetX: 0, offsetY: 0 }, 600, 120, phoneViewport, doubleSpread), {
+    scale: 1,
+    offsetX: 400,
+    offsetY: 0,
+  })
   // At 1.5x, rendered width = 1785 -> maxX = (1785 - 390) / 2 = 697.5
-  assert.deepEqual(
-    clampTransform({ scale: 1.5, offsetX: -900, offsetY: 0 }, phoneViewport, doubleSpread),
-    { scale: 1.5, offsetX: -697.5, offsetY: 0 },
-  )
+  assert.deepEqual(clampTransform({ scale: 1.5, offsetX: -900, offsetY: 0 }, phoneViewport, doubleSpread), {
+    scale: 1.5,
+    offsetX: -697.5,
+    offsetY: 0,
+  })
 })

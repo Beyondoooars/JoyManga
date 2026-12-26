@@ -111,7 +111,10 @@ export function handleRootBackExit(showExitToast: (msg: string) => void): boolea
   const now = Date.now()
   if (now - lastBackPressTime < 2000) {
     lastBackPressTime = 0
-    if (window.JmAndroid) { window.JmAndroid.exitApp(); return true }
+    if (window.JmAndroid) {
+      window.JmAndroid.exitApp()
+      return true
+    }
     return false
   }
   lastBackPressTime = now

@@ -1,10 +1,4 @@
-import type {
-  DownloadTaskEvent,
-  DownloadTaskState,
-  FailureKind,
-  TaskFailure,
-  TaskStage,
-} from '../bindings.ts'
+import type { DownloadTaskEvent, DownloadTaskState, FailureKind, TaskFailure, TaskStage } from '../bindings.ts'
 import type { ProgressData } from '../types.ts'
 
 const stateLabels: Record<DownloadTaskState, string> = {
@@ -78,17 +72,18 @@ export function applyDownloadEvent(
   if (event.event === 'Update' && previous === undefined) return
 
   const seq = ++nextProgressSeq
-  const progress = event.event === 'Create'
-    ? {
-        ...event.data,
-        percentage: 0,
-        indicator: '',
-        createdSeq: previous?.taskId === event.data.taskId ? (previous.createdSeq ?? seq) : seq,
-        updatedSeq: seq,
-      }
-    : Object.assign(previous!, event.data, { updatedSeq: seq })
+  const progress =
+    event.event === 'Create'
+      ? {
+          ...event.data,
+          percentage: 0,
+          indicator: '',
+          createdSeq: previous?.taskId === event.data.taskId ? (previous.createdSeq ?? seq) : seq,
+          updatedSeq: seq,
+        }
+      : Object.assign(previous!, event.data, { updatedSeq: seq })
   const { totalImgCount, downloadedImgCount } = progress
-  progress.percentage = totalImgCount === 0 ? 0 : Math.min(100, downloadedImgCount / totalImgCount * 100)
+  progress.percentage = totalImgCount === 0 ? 0 : Math.min(100, (downloadedImgCount / totalImgCount) * 100)
   progress.indicator = indicatorFor(progress)
   progresses.set(chapterId, progress)
   return progress

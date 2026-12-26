@@ -51,10 +51,7 @@ test('SAF uses native randomUUID when available', async (t) => {
 })
 
 test('SAF uses getRandomValues to build v4 UUIDs without randomUUID', async (t) => {
-  const randomBytes = [
-    Buffer.from('919108f752d133205bacf847db4148a8', 'hex'),
-    new Uint8Array(16),
-  ]
+  const randomBytes = [Buffer.from('919108f752d133205bacf847db4148a8', 'hex'), new Uint8Array(16)]
   const bridge = mockBridge(t, {
     getRandomValues: t.mock.fn((bytes) => {
       assert.ok(bytes instanceof Uint8Array)

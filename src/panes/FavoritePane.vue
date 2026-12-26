@@ -27,13 +27,15 @@ const errorMessage = ref('')
 const folderMenuOpen = ref(false)
 const favoriteResultLibraryEpoch = ref(store.downloadedLibraryResetEpoch)
 let favoriteRequestGeneration = 0
-let lastFavoriteAttempt: {
-  uid: string | undefined
-  epoch: number
-  folderId: number
-  page: number
-  sort: FavoriteSort
-} | undefined
+let lastFavoriteAttempt:
+  | {
+      uid: string | undefined
+      epoch: number
+      folderId: number
+      page: number
+      sort: FavoriteSort
+    }
+  | undefined
 
 const folders = computed(() =>
   (store.getFavoriteResult?.folderList || [])
@@ -266,8 +268,14 @@ function pickFolder(folderId: number) {
           </button>
         </div>
         <div class="favorite-download-actions">
-          <FavoriteUpdates v-if="store.userProfile?.uid" :key="JSON.stringify([store.userProfile.uid, store.sessionEpoch, folderIdSelected])"
-            :uid="store.userProfile.uid" :folder-id="folderIdSelected" :label="activeFolderLabel" :epoch="store.sessionEpoch" :disabled="loading || syncing" />
+          <FavoriteUpdates
+            v-if="store.userProfile?.uid"
+            :key="JSON.stringify([store.userProfile.uid, store.sessionEpoch, folderIdSelected])"
+            :uid="store.userProfile.uid"
+            :folder-id="folderIdSelected"
+            :label="activeFolderLabel"
+            :epoch="store.sessionEpoch"
+            :disabled="loading || syncing" />
           <DownloadAllFavoriteButton :folder-id="folderIdSelected" />
         </div>
       </div>
@@ -285,13 +293,7 @@ function pickFolder(folderId: number) {
           <strong>加载收藏失败</strong>
           <p>{{ errorMessage }}</p>
           <div class="jm-empty-actions">
-            <button
-              type="button"
-              class="jm-btn"
-              :disabled="loading"
-              @click="retryFavorite">
-              重试
-            </button>
+            <button type="button" class="jm-btn" :disabled="loading" @click="retryFavorite">重试</button>
             <button
               v-if="errorMessage.includes('登录') || errorMessage.includes('登入') || errorMessage.includes('401')"
               type="button"
@@ -361,8 +363,15 @@ function pickFolder(folderId: number) {
 </template>
 
 <style scoped>
-.favorite-download-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.favorite-actions { flex-wrap: wrap; }
+.favorite-download-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.favorite-actions {
+  flex-wrap: wrap;
+}
 .favorite-page {
   display: flex;
   height: 100%;

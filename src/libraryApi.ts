@@ -40,7 +40,7 @@ export function onOpenExternalComic<T>(handler: {
       try {
         await handler.onOpen(path, context)
       } catch (error) {
-        const cause: unknown = error instanceof Error ? error.cause : undefined
+        const cause: unknown = error instanceof Error && 'cause' in error ? error.cause : undefined
         if (typeof cause === 'object' && cause !== null && 'kind' in cause && cause.kind === 'Cancelled') return
         try {
           handler.onError(getErrorMessage(error))

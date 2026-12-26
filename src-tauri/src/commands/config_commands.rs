@@ -210,7 +210,7 @@ pub async fn initialize_android_storage(
 ) -> CommandResult<Config> {
     #[cfg(target_os = "android")]
     {
-        return tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             // 先做词法规范化再判定：`/storage/…/Download/../Documents/Download/JoyManga`
             // 这类路径不能因为字符串后缀通过校验。目录可能尚不存在，不能用 canonicalize
             // （它会解析到挂载命名空间路径，导致存储下来的书库路径与桥接层不一致）。
@@ -270,7 +270,7 @@ pub async fn initialize_android_storage(
             Ok(saved)
         })
         .await
-        .map_err(|err| CommandError::from("初始化书库任务失败", err))?;
+        .map_err(|err| CommandError::from("初始化书库任务失败", err))?
     }
     #[cfg(not(target_os = "android"))]
     {

@@ -23,14 +23,23 @@ const selectionMode = ref(false)
 
 const onlyFailed = ref(false)
 const groups = computed(() => groupTransfers(store.progresses, 'uncompleted'))
-const visibleGroups = computed(() => onlyFailed.value ? groups.value.filter(group => group.failed > 0) : groups.value)
-const uncompletedProgresses = computed(() => groups.value.flatMap(group => group.entries))
-const visibleTasks = computed(() => onlyFailed.value
-  ? uncompletedProgresses.value.filter(([, task]) => task.state === 'Failed')
-  : uncompletedProgresses.value)
+const visibleGroups = computed(() =>
+  onlyFailed.value ? groups.value.filter((group) => group.failed > 0) : groups.value,
+)
+const uncompletedProgresses = computed(() => groups.value.flatMap((group) => group.entries))
+const visibleTasks = computed(() =>
+  onlyFailed.value
+    ? uncompletedProgresses.value.filter(([, task]) => task.state === 'Failed')
+    : uncompletedProgresses.value,
+)
 
 watch(onlyFailed, clearSelection)
-watch(() => uncompletedProgresses.value.length, count => { if (!count) onlyFailed.value = false })
+watch(
+  () => uncompletedProgresses.value.length,
+  (count) => {
+    if (!count) onlyFailed.value = false
+  },
+)
 
 watch(visibleTasks, (list) => {
   if (list.length === 0) {
@@ -63,9 +72,7 @@ function toggleSelect(chapterId: number) {
   else selectedIds.value.add(chapterId)
 }
 
-const allSelected = computed(
-  () => visibleTasks.value.length > 0 && selectedIds.value.size >= visibleTasks.value.length,
-)
+const allSelected = computed(() => visibleTasks.value.length > 0 && selectedIds.value.size >= visibleTasks.value.length)
 
 function toggleSelectAll() {
   selectionMode.value = true
@@ -103,11 +110,12 @@ async function handleProgressDoubleClick(state: DownloadTaskState, chapterId: nu
   try {
     const progress = store.progresses.get(chapterId)
     if (progress === undefined) return
-    const result = state === 'Downloading' || state === 'Pending'
-      ? await commands.pauseDownloadTask(chapterId)
-      : state === 'Paused'
-        ? await commands.resumeDownloadTask(chapterId)
-        : await commands.createDownloadTask(progress.comic, chapterId, null)
+    const result =
+      state === 'Downloading' || state === 'Pending'
+        ? await commands.pauseDownloadTask(chapterId)
+        : state === 'Paused'
+          ? await commands.resumeDownloadTask(chapterId)
+          : await commands.createDownloadTask(progress.comic, chapterId, null)
     if (result.status === 'error') message.error(formatCommandError(result.error))
   } catch (error) {
     message.error(getErrorMessage(error))
@@ -202,11 +210,7 @@ async function cancelSelected() {
     [...selectedIds.value],
     async (chapterId) => {
       const progressData = store.progresses.get(chapterId)
-      if (
-        progressData === undefined ||
-        progressData.state === 'Cancelled' ||
-        progressData.state === 'Completed'
-      ) {
+      if (progressData === undefined || progressData.state === 'Cancelled' || progressData.state === 'Completed') {
         return undefined
       }
       return commands.cancelDownloadTask(chapterId)
@@ -219,13 +223,9 @@ const hasActiveTasks = computed(() =>
   uncompletedProgresses.value.some(([, { state }]) => state === 'Downloading' || state === 'Pending'),
 )
 
-const hasPausedTasks = computed(() =>
-  uncompletedProgresses.value.some(([, { state }]) => state === 'Paused'),
-)
+const hasPausedTasks = computed(() => uncompletedProgresses.value.some(([, { state }]) => state === 'Paused'))
 
-const hasFailedTasks = computed(() =>
-  uncompletedProgresses.value.some(([, { state }]) => state === 'Failed'),
-)
+const hasFailedTasks = computed(() => uncompletedProgresses.value.some(([, { state }]) => state === 'Failed'))
 
 async function pauseAll() {
   const active = uncompletedProgresses.value
@@ -276,7 +276,6 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
     return 'default'
   }
 }
-
 </script>
 
 <template>
@@ -313,20 +312,49 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
           </button>
         </template>
         <template v-else>
-          <button v-if="hasActiveTasks && !onlyFailed" type="button" class="batch-btn" :disabled="batchOperating" @click="pauseAll">
+          <button
+            v-if="hasActiveTasks && !onlyFailed"
+            type="button"
+            class="batch-btn"
+            :disabled="batchOperating"
+            @click="pauseAll">
             <JmIcon name="pause" :size="13" />
             全部暂停
           </button>
-          <button v-if="hasPausedTasks && !onlyFailed" type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeAll">
+          <button
+            v-if="hasPausedTasks && !onlyFailed"
+            type="button"
+            class="batch-btn is-accent"
+            :disabled="batchOperating"
+            @click="resumeAll">
             <JmIcon name="play" :size="13" />
             全部继续
           </button>
-          <button v-if="hasFailedTasks" type="button" class="batch-btn is-danger" :disabled="batchOperating" @click="retryAllFailed">
+          <button
+            v-if="hasFailedTasks"
+            type="button"
+            class="batch-btn is-danger"
+            :disabled="batchOperating"
+            @click="retryAllFailed">
             <JmIcon name="refresh" :size="13" />
             重试失败
           </button>
-          <button v-if="hasFailedTasks || onlyFailed" type="button" class="batch-btn" :aria-pressed="onlyFailed" @click="onlyFailed = !onlyFailed">{{ onlyFailed ? '显示全部' : '只看失败' }}</button>
-          <button v-if="!onlyFailed" type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="cancelAll">全部取消</button>
+          <button
+            v-if="hasFailedTasks || onlyFailed"
+            type="button"
+            class="batch-btn"
+            :aria-pressed="onlyFailed"
+            @click="onlyFailed = !onlyFailed">
+            {{ onlyFailed ? '显示全部' : '只看失败' }}
+          </button>
+          <button
+            v-if="!onlyFailed"
+            type="button"
+            class="batch-btn is-neutral"
+            :disabled="batchOperating"
+            @click="cancelAll">
+            全部取消
+          </button>
         </template>
       </div>
 
@@ -357,7 +385,11 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                 <div class="task-titles">
                   <strong :title="chapterInfo.chapterTitle">{{ chapterInfo.chapterTitle }}</strong>
                 </div>
-                <span v-if="selectionMode" class="task-check" :class="{ 'is-on': selectedIds.has(chapterId) }" aria-hidden="true"></span>
+                <span
+                  v-if="selectionMode"
+                  class="task-check"
+                  :class="{ 'is-on': selectedIds.has(chapterId) }"
+                  aria-hidden="true"></span>
                 <span class="task-indicator">{{ indicator }}</span>
                 <button
                   v-if="!selectionMode"
@@ -365,8 +397,12 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                   class="task-action-btn"
                   :class="{ 'is-failed': state === 'Failed', 'is-paused': state === 'Paused' }"
                   :disabled="pendingActions.has(chapterId)"
-                  :title="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
-                  :aria-label="state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'"
+                  :title="
+                    state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'
+                  "
+                  :aria-label="
+                    state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'
+                  "
                   @click.stop="handleProgressDoubleClick(state, chapterId)">
                   <JmIcon name="pause" v-if="state === 'Downloading' || state === 'Pending'" :size="13" />
                   <JmIcon name="play" v-else-if="state === 'Paused'" :size="13" />
@@ -387,10 +423,18 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                 <div v-if="failure" class="task-failure-meta">{{ describeFailure(failure) }}</div>
                 <div role="status">{{ failure?.message || errorMessage || '下载失败，请重试或查看日志' }}</div>
                 <div class="task-error-actions">
-                  <button type="button" class="tiny-btn" :disabled="pendingActions.has(chapterId)" @click.stop="handleProgressDoubleClick(state, chapterId)">
+                  <button
+                    type="button"
+                    class="tiny-btn"
+                    :disabled="pendingActions.has(chapterId)"
+                    @click.stop="handleProgressDoubleClick(state, chapterId)">
                     {{ pendingActions.has(chapterId) ? '正在重试…' : '重试 / 补全' }}
                   </button>
-                  <button type="button" class="tiny-btn is-ghost" :disabled="pendingActions.has(chapterId)" @click.stop="removeFailedTask(chapterId)">
+                  <button
+                    type="button"
+                    class="tiny-btn is-ghost"
+                    :disabled="pendingActions.has(chapterId)"
+                    @click.stop="removeFailedTask(chapterId)">
                     移除任务
                   </button>
                 </div>

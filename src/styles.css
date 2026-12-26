@@ -6,34 +6,34 @@
 
 :root {
   /* --- 品牌 --- */
-  --jm-brand: #FB7299;
-  --jm-brand-hover: #FF8CB0;
-  --jm-brand-press: #E45B84;
-  --jm-brand-soft: #FFF0F5;
+  --jm-brand: #fb7299;
+  --jm-brand-hover: #ff8cb0;
+  --jm-brand-press: #e45b84;
+  --jm-brand-soft: #fff0f5;
   --jm-brand-tint: rgba(251, 114, 153, 0.12);
   --jm-brand-ring: rgba(251, 114, 153, 0.36);
-  --jm-accent: #00AEEC;
-  --jm-accent-deep: #0E84B4;
+  --jm-accent: #00aeec;
+  --jm-accent-deep: #0e84b4;
   --jm-accent-soft: rgba(0, 174, 236, 0.1);
-  --jm-coin: #D99A00;
+  --jm-coin: #d99a00;
 
   /* --- 语义色 --- */
-  --jm-success: #1F9D63;
-  --jm-warning: #D98300;
+  --jm-success: #1f9d63;
+  --jm-warning: #d98300;
   --jm-warning-soft: rgba(217, 131, 0, 0.12);
-  --jm-danger: #DE3B3B;
+  --jm-danger: #de3b3b;
   --jm-danger-soft: rgba(222, 59, 59, 0.1);
 
   /* --- 表面与文字 --- */
-  --jm-bg: #F5F6F8;
-  --jm-surface: #FFFFFF;
-  --jm-sunken: #F1F2F4;
-  --jm-line: #E8EAEE;
-  --jm-line-strong: #DDE0E5;
-  --jm-text: #17181C;
-  --jm-text-2: #565C66;
-  --jm-text-3: #8A9099;
-  --jm-text-4: #B3B8C0;
+  --jm-bg: #f5f6f8;
+  --jm-surface: #ffffff;
+  --jm-sunken: #f1f2f4;
+  --jm-line: #e8eaee;
+  --jm-line-strong: #dde0e5;
+  --jm-text: #17181c;
+  --jm-text-2: #565c66;
+  --jm-text-3: #8a9099;
+  --jm-text-4: #b3b8c0;
 
   /* --- 圆角 --- */
   --jm-r-xs: 6px;
@@ -356,7 +356,7 @@ a:focus-visible,
 /* 骨架屏 */
 .jm-skeleton {
   border-radius: var(--jm-r-md);
-  background: linear-gradient(90deg, #EFF1F4 25%, #F7F8FA 37%, #EFF1F4 63%);
+  background: linear-gradient(90deg, #eff1f4 25%, #f7f8fa 37%, #eff1f4 63%);
   background-size: 400% 100%;
   animation: jm-shimmer 1.4s ease infinite;
 }
@@ -370,7 +370,7 @@ a:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .jm-skeleton {
-    background: #EFF1F4;
+    background: #eff1f4;
     animation: none;
   }
 }

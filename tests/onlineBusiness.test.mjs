@@ -12,7 +12,9 @@ test('online local-state warning is deduplicated by key across unrelated notices
   context.mock.method(Date, 'now', () => now)
   context.mock.method(events.backgroundFailureEvent, 'listen', async (handler) => {
     listener = handler
-    return () => { stopped = true }
+    return () => {
+      stopped = true
+    }
   })
   const notices = []
   const stop = store.initBackgroundFailureListener((title) => notices.push(title))

@@ -16,10 +16,7 @@ export function isRtl(direction: ReadingDirection): boolean {
 }
 
 /** 页面内容随手指移动时，RTL 下"看下一页"对应向左滑 */
-export function pageActionForHorizontalGesture(
-  direction: ReadingDirection,
-  gesture: 'left' | 'right',
-): PageAction {
+export function pageActionForHorizontalGesture(direction: ReadingDirection, gesture: 'left' | 'right'): PageAction {
   const forward = gesture === 'left'
   return forward === !isRtl(direction) ? 'next' : 'prev'
 }
@@ -40,9 +37,7 @@ export function pageActionForTapZone(zone: 'left' | 'right'): PageAction {
  * IntersectionObserver 一次可能回调多页，只按「回调顺序」取会跳页；
  * 按页面在文档中的位置排序才稳定。`tops` 为各页相对滚动容器的顶部偏移。
  */
-export function currentPageFromVisiblePages(
-  visible: Array<{ page: number; top: number }>,
-): number | null {
+export function currentPageFromVisiblePages(visible: Array<{ page: number; top: number }>): number | null {
   if (visible.length === 0) return null
   return visible.reduce((top, item) => (item.top < top.top ? item : top)).page
 }
@@ -53,10 +48,7 @@ export function currentPageFromVisiblePages(
  * 常规取「最靠上的可见页」；滚到章节末尾时改取最后一页——最后几页常常不足一屏、
  * 贴不到顶部，按最靠上判断会让读到底的进度停在倒数第二页，章节永远显示读不完。
  */
-export function currentPageFromViewport(
-  visible: Array<{ page: number; top: number }>,
-  atEnd: boolean,
-): number | null {
+export function currentPageFromViewport(visible: Array<{ page: number; top: number }>, atEnd: boolean): number | null {
   if (atEnd && visible.length > 0) {
     return visible.reduce((last, item) => (item.page > last.page ? item : last)).page
   }

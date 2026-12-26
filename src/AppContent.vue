@@ -74,13 +74,9 @@ useBackHandler(() => {
   return handleRootBackExit((msg) => message.info(msg))
 }, 1)
 
-const {
-  initializing,
-  initializationError,
-  storageOnboardingShowing,
-  appReady,
-  initializeApp,
-} = useAppBootstrap({ onNavigateToTab: navigateToTab })
+const { initializing, initializationError, storageOnboardingShowing, appReady, initializeApp } = useAppBootstrap({
+  onNavigateToTab: navigateToTab,
+})
 </script>
 
 <template>
@@ -91,12 +87,19 @@ const {
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 48 48" focusable="false">
             <g stroke="#241C2B" stroke-width="3" stroke-linejoin="round">
-              <path d="M3.5 5.5H15C20.5228 5.5 25 9.97715 25 15.5V40.5C25 36.0817 21.4183 32.5 17 32.5H3.5V5.5Z" fill="#FB7299" />
-              <path d="M44.5 5.5H33C27.4772 5.5 23 9.97715 23 15.5V40.5C23 36.0817 26.5817 32.5 31 32.5H44.5V5.5Z" fill="#00AEEC" />
+              <path
+                d="M3.5 5.5H15C20.5228 5.5 25 9.97715 25 15.5V40.5C25 36.0817 21.4183 32.5 17 32.5H3.5V5.5Z"
+                fill="#FB7299" />
+              <path
+                d="M44.5 5.5H33C27.4772 5.5 23 9.97715 23 15.5V40.5C23 36.0817 26.5817 32.5 31 32.5H44.5V5.5Z"
+                fill="#00AEEC" />
             </g>
           </svg>
         </span>
-        <span class="brand-title">Joy<span>Manga</span></span>
+        <span class="brand-title">
+          Joy
+          <span>Manga</span>
+        </span>
       </button>
 
       <div class="header-tools">
@@ -124,10 +127,7 @@ const {
 
     <main class="app-body">
       <KeepAlive>
-        <ChapterPane
-          v-if="store.chapterDetailShowing"
-          key="chapter-detail"
-          @back="store.closeComicDetail" />
+        <ChapterPane v-if="store.chapterDetailShowing" key="chapter-detail" @back="store.closeComicDetail" />
         <component
           v-else
           :is="currentPaneComponent"
@@ -146,7 +146,9 @@ const {
         :class="{ 'is-active': store.currentTabName === 'search' }"
         :aria-current="store.currentTabName === 'search' ? 'page' : undefined"
         @click="navigateToTab('search')">
-        <span class="tab-icon"><JmIcon name="compass" :size="23" :variant="store.currentTabName === 'search' ? 'duotone' : 'outline'" /></span>
+        <span class="tab-icon">
+          <JmIcon name="compass" :size="23" :variant="store.currentTabName === 'search' ? 'duotone' : 'outline'" />
+        </span>
         <span class="tab-label">发现</span>
       </button>
 
@@ -156,7 +158,9 @@ const {
         :class="{ 'is-active': store.currentTabName === 'favorite' }"
         :aria-current="store.currentTabName === 'favorite' ? 'page' : undefined"
         @click="navigateToTab('favorite')">
-        <span class="tab-icon"><JmIcon name="heart" :size="23" :variant="store.currentTabName === 'favorite' ? 'duotone' : 'outline'" /></span>
+        <span class="tab-icon">
+          <JmIcon name="heart" :size="23" :variant="store.currentTabName === 'favorite' ? 'duotone' : 'outline'" />
+        </span>
         <span class="tab-label">收藏</span>
       </button>
 
@@ -168,7 +172,9 @@ const {
         @click="navigateToTab('downloaded')">
         <span class="tab-icon">
           <JmIcon name="books" :size="23" :variant="store.currentTabName === 'downloaded' ? 'duotone' : 'outline'" />
-          <span v-if="store.activeDownloadCount > 0" class="tab-badge">{{ store.activeDownloadCount > 99 ? '99+' : store.activeDownloadCount }}</span>
+          <span v-if="store.activeDownloadCount > 0" class="tab-badge">
+            {{ store.activeDownloadCount > 99 ? '99+' : store.activeDownloadCount }}
+          </span>
         </span>
         <span class="tab-label">书库</span>
       </button>
@@ -179,7 +185,9 @@ const {
         :class="{ 'is-active': store.currentTabName === 'account' }"
         :aria-current="store.currentTabName === 'account' ? 'page' : undefined"
         @click="navigateToTab('account')">
-        <span class="tab-icon"><JmIcon name="user" :size="23" :variant="store.currentTabName === 'account' ? 'duotone' : 'outline'" /></span>
+        <span class="tab-icon">
+          <JmIcon name="user" :size="23" :variant="store.currentTabName === 'account' ? 'duotone' : 'outline'" />
+        </span>
         <span class="tab-label">我的</span>
       </button>
     </nav>
@@ -202,7 +210,10 @@ const {
   <div v-else class="app-loading" aria-live="polite">
     <img :src="icon" alt="JoyManga" class="loading-logo is-pulsing" />
     <div class="loading-copy">
-      <strong>Joy<span>Manga</span></strong>
+      <strong>
+        Joy
+        <span>Manga</span>
+      </strong>
       <span>正在加载精彩漫库…</span>
     </div>
     <div class="loading-bar"><i></i></div>

@@ -150,9 +150,8 @@ function resetSettings() {
         store.applySession(await commands.getSession())
         store.resetProgressHistory()
         if (isAndroid && window.JmAndroid) {
-          const targetDir = hasAllFilesAccess() && canWritePublicDownloads()
-            ? downloadsPath()
-            : (window.JmAndroid.libraryPath() ?? '')
+          const targetDir =
+            hasAllFilesAccess() && canWritePublicDownloads() ? downloadsPath() : (window.JmAndroid.libraryPath() ?? '')
           if (targetDir) {
             const initResult = await commands.initializeAndroidStorage(targetDir)
             if (initResult.status === 'ok') {
@@ -257,16 +256,17 @@ watch(advancedData, (open) => {
     </section>
 
     <section class="group">
-      <button
-        type="button"
-        class="nav-row inner"
-        :aria-expanded="advancedData"
-        @click="advancedData = !advancedData">
+      <button type="button" class="nav-row inner" :aria-expanded="advancedData" @click="advancedData = !advancedData">
         <div class="nav-copy">
           <strong>更多维护</strong>
           <span>日志等级、清理日志、重置设置</span>
         </div>
-        <JmIcon name="chevron-right" :size="16" class="chevron" :class="{ expanded: advancedData }" aria-hidden="true" />
+        <JmIcon
+          name="chevron-right"
+          :size="16"
+          class="chevron"
+          :class="{ expanded: advancedData }"
+          aria-hidden="true" />
       </button>
       <div v-if="advancedData" class="field-stack">
         <div class="field">

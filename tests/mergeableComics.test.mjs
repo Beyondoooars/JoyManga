@@ -2,7 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isMergeableComic, localChapters } from '../src/utils/mergeableComics.ts'
 
-const chapter = (id, path, downloaded = true) => ({ chapterId: id, order: id, chapterTitle: `第${id}话`, isDownloaded: downloaded, chapterDownloadDir: path })
+const chapter = (id, path, downloaded = true) => ({
+  chapterId: id,
+  order: id,
+  chapterTitle: `第${id}话`,
+  isDownloaded: downloaded,
+  chapterDownloadDir: path,
+})
 const comic = (chapters) => ({ id: 1, isDownloaded: true, comicDownloadDir: 'library/book', chapterInfos: chapters })
 
 test('only independently downloaded chapters of a local comic expose merge', () => {

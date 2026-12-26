@@ -16,7 +16,7 @@ const props = withDefaults(
 const def = computed(() => ICONS[props.name])
 
 /** 图标按 16 单位栅格绘制：16px 起描边保持 1.25px，更小的尺寸减到 1px 防止糊成一团 */
-const strokeWidth = computed(() => Number(((props.size >= 16 ? 1.25 : 1) * 16 / props.size).toFixed(3)))
+const strokeWidth = computed(() => Number((((props.size >= 16 ? 1.25 : 1) * 16) / props.size).toFixed(3)))
 
 const tint = computed<readonly IconShape[]>(() => {
   const shapes = def.value.tint

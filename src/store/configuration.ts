@@ -11,9 +11,7 @@ export function createConfiguration(options: {
   const config = ref<Config>()
   const authoritativeConfig = ref<Config>()
   const apiDomainPresets = ref<ApiDomainPreset[]>([])
-  const imageDomain = computed(() =>
-    resolveImageDomain(config.value?.imageDomainMode, config.value?.customImageDomain),
-  )
+  const imageDomain = computed(() => resolveImageDomain(config.value?.imageDomainMode, config.value?.customImageDomain))
 
   let inFlightConfigSnapshot: Config | undefined
   let lastScheduledSnapshot: Config | undefined
@@ -22,17 +20,23 @@ export function createConfiguration(options: {
     if (authoritativeConfig.value && (server.revision ?? 0) < (authoritativeConfig.value.revision ?? 0)) return
     const old = authoritativeConfig.value
     const previousDownloadDir = config.value?.downloadDir
-    const previousCredentials = config.value === undefined ? undefined : `${config.value.username}\u0000${config.value.password}`
+    const previousCredentials =
+      config.value === undefined ? undefined : `${config.value.username}\u0000${config.value.password}`
     const mergeBase = mergeBaseOverride ?? inFlightConfigSnapshot ?? old
     if (discardLocal) lastScheduledSnapshot = undefined
     config.value = discardLocal ? { ...server } : mergeServerConfig(config.value, mergeBase, server)
     authoritativeConfig.value = { ...server }
-    if ((old !== undefined && old.downloadDir !== server.downloadDir)
-      || (previousDownloadDir !== undefined && previousDownloadDir !== config.value.downloadDir)) {
+    if (
+      (old !== undefined && old.downloadDir !== server.downloadDir) ||
+      (previousDownloadDir !== undefined && previousDownloadDir !== config.value.downloadDir)
+    ) {
       options.onDownloadDirectoryChanged()
     }
     // 记住的账密被服务端配置改写（重置/恢复/退出登录）时，账号页表单要重新同步
-    if (previousCredentials !== undefined && previousCredentials !== `${config.value.username}\u0000${config.value.password}`) {
+    if (
+      previousCredentials !== undefined &&
+      previousCredentials !== `${config.value.username}\u0000${config.value.password}`
+    ) {
       options.onCredentialsChanged()
     }
   }

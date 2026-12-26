@@ -46,14 +46,15 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   let stopConfigFlushListener: (() => void) | undefined
 
   watch(
-    () => downloadSnapshotReady.value
-      ? [
-          store.activeDownloadCount,
-          store.downloadSpeed,
-          store.activeDownloadPages.current,
-          store.activeDownloadPages.total,
-        ] as const
-      : undefined,
+    () =>
+      downloadSnapshotReady.value
+        ? ([
+            store.activeDownloadCount,
+            store.downloadSpeed,
+            store.activeDownloadPages.current,
+            store.activeDownloadPages.total,
+          ] as const)
+        : undefined,
     (snapshot, oldValue) => {
       if (!snapshot || unmounted || !isAndroid) return
       const [active, speed, current, total] = snapshot
@@ -109,11 +110,14 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
 
     store.downloadedSubTab = 'library'
     options.onNavigateToTab('downloaded')
-    store.continueReading({
-      id: target.comicId,
-      name: target.comicTitle,
-      chapterInfos: target.chapterIds.map((chapterId) => ({ chapterId, isDownloaded: true })),
-    }, target.token)
+    store.continueReading(
+      {
+        id: target.comicId,
+        name: target.comicTitle,
+        chapterInfos: target.chapterIds.map((chapterId) => ({ chapterId, isDownloaded: true })),
+      },
+      target.token,
+    )
   }
 
   function startExternalComicListener() {
@@ -121,15 +125,22 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     const config = store.authoritativeConfig
     if (!config?.downloadDir.trim()) return
     // 主界面可以先进入，但注册监听会通知 Android 释放暂存的外部打开请求。
-    if (isAndroid && (!window.JmAndroid || !config.androidStorageInitialized
-      || (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))) return
+    if (
+      isAndroid &&
+      (!window.JmAndroid ||
+        !config.androidStorageInitialized ||
+        (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))
+    )
+      return
     stopOpenFileListener = onOpenExternalComic({
       capture: () => ({
         downloadDir: store.authoritativeConfig?.downloadDir,
         libraryResetEpoch: store.downloadedLibraryResetEpoch,
       }),
       onOpen: openExternalComic,
-      onError: (text) => { if (!unmounted) message.error(`打开文件失败：${text}`) },
+      onError: (text) => {
+        if (!unmounted) message.error(`打开文件失败：${text}`)
+      },
     })
   }
 
@@ -215,23 +226,26 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       const username = store.config.username
       const password = store.config.password
       const startSessionEpoch = store.sessionEpoch
-      const isOwnSettledSession = (settledData?: LoginRespData) => settledData !== undefined
-        && store.sessionEpoch === settledData.sessionEpoch
-        && store.userProfile?.uid === settledData.profile.uid
-        && !store.manualLoginInProgress
-        && store.config?.username === username
-        && store.config?.password === password
+      const isOwnSettledSession = (settledData?: LoginRespData) =>
+        settledData !== undefined &&
+        store.sessionEpoch === settledData.sessionEpoch &&
+        store.userProfile?.uid === settledData.profile.uid &&
+        !store.manualLoginInProgress &&
+        store.config?.username === username &&
+        store.config?.password === password
       const outcome = await runAutoLogin({
         username,
         password,
         login: (name, secret) => commands.login(name, secret),
         // 用户已手动登录、正在手动登录，或手动改了表单：停止自动重试，
         // 避免自动登录的新请求把正在进行的会话顶掉；若是本次自动登录的 SessionChangedEvent 先到达，则放行完成。
-        shouldStop: (settledData) => unmounted
-          || (!isOwnSettledSession(settledData) && (store.sessionEpoch !== startSessionEpoch || store.userProfile !== undefined))
-          || store.manualLoginInProgress
-          || store.config?.username !== username
-          || store.config?.password !== password,
+        shouldStop: (settledData) =>
+          unmounted ||
+          (!isOwnSettledSession(settledData) &&
+            (store.sessionEpoch !== startSessionEpoch || store.userProfile !== undefined)) ||
+          store.manualLoginInProgress ||
+          store.config?.username !== username ||
+          store.config?.password !== password,
         onRetry: (attempt, error) => console.warn(`自动登录第 ${attempt} 次失败，准备重试`, error),
       })
       if (unmounted) return
@@ -273,9 +287,12 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     }
     const enqueueNetworkStateUpdate = (task: () => Promise<unknown>) => {
       // IPC 命令可能并发执行；按原生事件顺序串行提交，避免计费/VPN 回调竞态相互覆盖。
-      networkStateQueue = networkStateQueue
-        .then(task)
-        .then(() => undefined, () => { /* 旧后端无此命令时忽略，且不能阻断后续上报 */ })
+      networkStateQueue = networkStateQueue.then(task).then(
+        () => undefined,
+        () => {
+          /* 旧后端无此命令时忽略，且不能阻断后续上报 */
+        },
+      )
     }
     // 把 Android 的网络计费状态同步给后端，「仅 Wi-Fi 下载」依赖它做判断
     stopNetworkWatch = watchNetworkMetered((metered) => {

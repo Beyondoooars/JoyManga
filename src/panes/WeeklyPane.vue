@@ -31,7 +31,7 @@ const issueOptions = computed(() =>
   ),
 )
 const typeOptions = computed(() =>
-  (weeklyInfo.value?.type ?? []).flatMap(({ id, title }) => id ? [{ label: title || id, value: id }] : []),
+  (weeklyInfo.value?.type ?? []).flatMap(({ id, title }) => (id ? [{ label: title || id, value: id }] : [])),
 )
 const activeIssueLabel = computed(() => issueOptions.value.find(({ value }) => value === selectedIssueId.value)?.label)
 const activeTypeLabel = computed(() => typeOptions.value.find(({ value }) => value === selectedTypeId.value)?.label)
@@ -99,26 +99,26 @@ onUnmounted(() => {
   requestGeneration++
 })
 
+watch([selectedIssueId, selectedTypeId], () => {
+  if (!initialized) return
+  store.getWeeklyResult = undefined
+  loadError.value = null
+  void getWeekly()
+})
+
 watch(
-  [selectedIssueId, selectedTypeId],
+  () => store.sessionEpoch,
   () => {
-    if (!initialized) return
-    store.getWeeklyResult = undefined
-    loadError.value = null
-    void getWeekly()
+    requestGeneration++
+    loading.value = false
+    activeRequestKey = ''
+    if (!paneActive) {
+      if (initialized) epochStaleWhileInactive = true
+      return
+    }
+    if (initialized) void getWeekly()
   },
 )
-
-watch(() => store.sessionEpoch, () => {
-  requestGeneration++
-  loading.value = false
-  activeRequestKey = ''
-  if (!paneActive) {
-    if (initialized) epochStaleWhileInactive = true
-    return
-  }
-  if (initialized) void getWeekly()
-})
 
 async function getWeekly() {
   const issueId = selectedIssueId.value
@@ -132,8 +132,11 @@ async function getWeekly() {
   const observedRevision = store.favoriteRevision
   const libraryResetEpoch = store.downloadedLibraryResetEpoch
   const isCurrentRequest = () =>
-    isMounted && generation === requestGeneration && epoch === store.sessionEpoch
-    && issueId === selectedIssueId.value && typeId === selectedTypeId.value
+    isMounted &&
+    generation === requestGeneration &&
+    epoch === store.sessionEpoch &&
+    issueId === selectedIssueId.value &&
+    typeId === selectedTypeId.value
 
   loading.value = true
   loadError.value = null
@@ -197,23 +200,13 @@ async function getWeekly() {
       <header class="weekly-head">
         <div class="weekly-title">
           <h2 id="weekly-heading">每周必看</h2>
-          <n-popselect
-            v-model:value="selectedIssueId"
-            :options="issueOptions"
-            trigger="click"
-            size="small"
-            scrollable>
+          <n-popselect v-model:value="selectedIssueId" :options="issueOptions" trigger="click" size="small" scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单期数">
               <span>{{ activeIssueLabel || '选择期数' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
           </n-popselect>
-          <n-popselect
-            v-model:value="selectedTypeId"
-            :options="typeOptions"
-            trigger="click"
-            size="small"
-            scrollable>
+          <n-popselect v-model:value="selectedTypeId" :options="typeOptions" trigger="click" size="small" scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单分类">
               <span>{{ activeTypeLabel || '选择分类' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />

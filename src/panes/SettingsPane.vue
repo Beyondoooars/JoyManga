@@ -4,11 +4,7 @@ import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
-import {
-  type NetworkProbe,
-  type ReadingDirection,
-  type ReadingMode,
-} from '../bindings.ts'
+import { type NetworkProbe, type ReadingDirection, type ReadingMode } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'

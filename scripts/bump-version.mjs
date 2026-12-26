@@ -23,7 +23,9 @@ export function compareSemver(left, right) {
 export function androidVersionCode(version) {
   const [major, minor, patch] = versionParts(version)
   if (minor >= 1000 || patch >= 1000) {
-    throw new Error(`版本号 ${version} 的次版本号或修订号不能达到 1000（避免 Android versionCode 进位碰撞），请进位升级`)
+    throw new Error(
+      `版本号 ${version} 的次版本号或修订号不能达到 1000（避免 Android versionCode 进位碰撞），请进位升级`,
+    )
   }
   const code = major * 1000000 + minor * 1000 + patch
   if (code <= 0 || code > 2147483647) throw new Error(`Android versionCode 超出有效整数范围 ${version}`)
@@ -48,7 +50,9 @@ export function updateVersion(targetRootDir, targetVersion, { updateReadme = fal
   const currentVersion = pkg.version
   const targetVersionCode = androidVersionCode(targetVersion)
 
-  console.log(`[bump-version] 开始同步升级版本: v${currentVersion} -> v${targetVersion} (Android versionCode: ${targetVersionCode})`)
+  console.log(
+    `[bump-version] 开始同步升级版本: v${currentVersion} -> v${targetVersion} (Android versionCode: ${targetVersionCode})`,
+  )
 
   pkg.version = targetVersion
   fs.writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8')
@@ -85,9 +89,14 @@ export function updateVersion(targetRootDir, targetVersion, { updateReadme = fal
   if (fs.existsSync(tauriPropPath)) {
     let propContent = fs.readFileSync(tauriPropPath, 'utf-8')
     propContent = propContent.replace(/tauri\.android\.versionName=.*/, `tauri.android.versionName=${targetVersion}`)
-    propContent = propContent.replace(/tauri\.android\.versionCode=.*/, `tauri.android.versionCode=${targetVersionCode}`)
+    propContent = propContent.replace(
+      /tauri\.android\.versionCode=.*/,
+      `tauri.android.versionCode=${targetVersionCode}`,
+    )
     fs.writeFileSync(tauriPropPath, propContent, 'utf-8')
-    console.log(`  ✓ 更新 src-tauri/gen/android/app/tauri.properties: versionName=${targetVersion}, versionCode=${targetVersionCode}`)
+    console.log(
+      `  ✓ 更新 src-tauri/gen/android/app/tauri.properties: versionName=${targetVersion}, versionCode=${targetVersionCode}`,
+    )
   }
 
   const readmePath = path.join(targetRootDir, 'README.md')

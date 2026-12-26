@@ -91,7 +91,9 @@ watch(coverSrc, () => {
       <span v-if="isDownloaded" class="downloaded-mark" title="已入库">
         <JmIcon name="check" :size="13" />
       </span>
-      <span v-else-if="downloadStatus === null" class="downloaded-mark is-unknown" title="本地下载状态未知">本地状态未知</span>
+      <span v-else-if="downloadStatus === null" class="downloaded-mark is-unknown" title="本地下载状态未知">
+        本地状态未知
+      </span>
 
       <FavoriteButton
         class="cover-favorite"
@@ -122,7 +124,9 @@ watch(coverSrc, () => {
           class="quick-download"
           :disabled="downloading || downloadStatus !== false"
           :title="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : '下载全部章节'"
-          :aria-label="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`"
+          :aria-label="
+            downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`
+          "
           @click.stop="downloadComic">
           <JmIcon name="download" :size="17" />
         </button>

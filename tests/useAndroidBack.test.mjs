@@ -208,17 +208,26 @@ test('handleRootBackExit prompts once then exits on second press within window',
   const messages = []
   try {
     t.mock.timers.setTime(10_000)
-    assert.equal(handleRootBackExit((msg) => messages.push(msg)), true)
+    assert.equal(
+      handleRootBackExit((msg) => messages.push(msg)),
+      true,
+    )
     assert.deepEqual(messages, ['再按一次返回桌面'])
     assert.equal(mockWindow.exitCalls, 0)
 
     t.mock.timers.setTime(10_500)
-    assert.equal(handleRootBackExit((msg) => messages.push(msg)), true)
+    assert.equal(
+      handleRootBackExit((msg) => messages.push(msg)),
+      true,
+    )
     assert.equal(mockWindow.exitCalls, 1)
 
     // After exiting reset, next press prompts again cleanly
     t.mock.timers.setTime(11_000)
-    assert.equal(handleRootBackExit((msg) => messages.push(msg)), true)
+    assert.equal(
+      handleRootBackExit((msg) => messages.push(msg)),
+      true,
+    )
     assert.deepEqual(messages, ['再按一次返回桌面', '再按一次返回桌面'])
     assert.equal(mockWindow.exitCalls, 1)
   } finally {

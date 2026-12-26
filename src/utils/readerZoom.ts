@@ -54,11 +54,15 @@ export function toggleZoom(current: Transform, point: Point, container: Size, co
   // 让点击位置保持在视野中心：平移量 = -(触点到中心的偏移) * (scale - 1)
   const dx = point.x - container.width / 2
   const dy = point.y - container.height / 2
-  return clampTransform({
-    scale,
-    offsetX: -dx * (scale - 1),
-    offsetY: -dy * (scale - 1),
-  }, container, content)
+  return clampTransform(
+    {
+      scale,
+      offsetX: -dx * (scale - 1),
+      offsetY: -dy * (scale - 1),
+    },
+    container,
+    content,
+  )
 }
 
 /** 1x 默认状态下，内容渲染尺寸是否已超出容器（如适合宽度下的长页、适合高度下的双页跨页图、原始尺寸大图）。 */
@@ -108,11 +112,15 @@ export function pinchTransform(
   const effectiveRatio = start.scale > 0 ? scale / start.scale : 1
   const dx = anchor.x - container.width / 2
   const dy = anchor.y - container.height / 2
-  return clampTransform({
-    scale,
-    offsetX: start.offsetX * effectiveRatio - dx * (effectiveRatio - 1),
-    offsetY: start.offsetY * effectiveRatio - dy * (effectiveRatio - 1),
-  }, container, content)
+  return clampTransform(
+    {
+      scale,
+      offsetX: start.offsetX * effectiveRatio - dx * (effectiveRatio - 1),
+      offsetY: start.offsetY * effectiveRatio - dy * (effectiveRatio - 1),
+    },
+    container,
+    content,
+  )
 }
 
 /** 放大状态或内容溢出容器时的单指拖动平移，边界始终被 clampTransform 夹紧。 */
@@ -124,11 +132,15 @@ export function panTransform(
   content?: Size,
 ): Transform {
   if (start.scale <= 1.01 && !canPanAtRest(container, content)) return { ...IDENTITY_TRANSFORM }
-  return clampTransform({
-    scale: start.scale <= 1.01 ? 1 : start.scale,
-    offsetX: start.offsetX + deltaX,
-    offsetY: start.offsetY + deltaY,
-  }, container, content)
+  return clampTransform(
+    {
+      scale: start.scale <= 1.01 ? 1 : start.scale,
+      offsetX: start.offsetX + deltaX,
+      offsetY: start.offsetY + deltaY,
+    },
+    container,
+    content,
+  )
 }
 
 /** 滚动模式下当前挂载图片的页码窗口（含首尾页，1-based）。 */

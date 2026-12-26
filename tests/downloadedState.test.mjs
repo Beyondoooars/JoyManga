@@ -98,7 +98,9 @@ test('markComicRemoved immediately updates badges, downloadedComics, and pickedC
     is_favorite: false,
     isDownloaded: true,
     comicDownloadDir: '/lib/100.cbz',
-    chapterInfos: [{ chapterId: 1001, chapterTitle: 'Ch 1', order: 1, isDownloaded: true, chapterDownloadDir: '/lib/100.cbz' }],
+    chapterInfos: [
+      { chapterId: 1001, chapterTitle: 'Ch 1', order: 1, isDownloaded: true, chapterDownloadDir: '/lib/100.cbz' },
+    ],
   }
   const comic200 = {
     id: 200,
@@ -119,7 +121,10 @@ test('markComicRemoved immediately updates badges, downloadedComics, and pickedC
     store.markComicRemoved(100)
     assert.equal(store.isComicDownloaded(100, true), false)
     assert.equal(store.downloadedComicIds.has(100), false)
-    assert.deepEqual(store.downloadedComics.map((c) => c.id), [200])
+    assert.deepEqual(
+      store.downloadedComics.map((c) => c.id),
+      [200],
+    )
     assert.equal(store.pickedComic.isDownloaded, false)
     assert.equal(store.pickedComic.comicDownloadDir, null)
     assert.equal(store.pickedComic.chapterInfos[0].isDownloaded, false)
@@ -142,7 +147,9 @@ test('invalidateDownloadedLibrary({ clear: true }) invalidates old epoch discove
     is_favorite: false,
     isDownloaded: true,
     comicDownloadDir: '/old/500.cbz',
-    chapterInfos: [{ chapterId: 5001, chapterTitle: 'Ch 1', order: 1, isDownloaded: true, chapterDownloadDir: '/old/500.cbz' }],
+    chapterInfos: [
+      { chapterId: 5001, chapterTitle: 'Ch 1', order: 1, isDownloaded: true, chapterDownloadDir: '/old/500.cbz' },
+    ],
   })
   store.markComicDownloaded(501)
   assert.equal(store.isComicDownloaded(500, true, oldEpoch), true)
@@ -203,7 +210,10 @@ test('concurrent consumers share a library scan until the library changes', asyn
 
   later.resolve(ok(snapshot([{ id: 200, name: 'Current', chapterInfos: [] }])))
   assert.deepEqual(await Promise.all([newLibrary, otherConsumer]), [true, true])
-  assert.deepEqual(store.downloadedComics.map((comic) => comic.id), [200])
+  assert.deepEqual(
+    store.downloadedComics.map((comic) => comic.id),
+    [200],
+  )
 })
 
 test('markComicRemoved with deletedFiles clears Completed download progresses for that comic only', async () => {
@@ -250,10 +260,14 @@ test('Tauri scan errors preserve the prior snapshot and only a real empty array 
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
-    value: { __TAURI_INTERNALS__: { invoke(command) {
-      assert.equal(command, 'get_downloaded_comics')
-      return wire.shift()()
-    } } },
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke(command) {
+          assert.equal(command, 'get_downloaded_comics')
+          return wire.shift()()
+        },
+      },
+    },
   })
   t.after(() => {
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
@@ -262,13 +276,19 @@ test('Tauri scan errors preserve the prior snapshot and only a real empty array 
 
   assert.equal(await store.refreshDownloadedComics(), true)
   await assert.rejects(store.refreshDownloadedComics(), (error) => error === storageError)
-  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [700])
+  assert.deepEqual(
+    store.downloadedComics.map(({ id }) => id),
+    [700],
+  )
   assert.equal(store.downloadedComicsLoaded, true)
   assert.equal(store.downloadedComicsStale, true)
   assert.equal(store.isComicDownloaded(701, false), null)
   assert.match(store.libraryRefreshError, /目录不可读/)
   await assert.rejects(store.refreshDownloadedComics(), /worker failed/)
-  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [700])
+  assert.deepEqual(
+    store.downloadedComics.map(({ id }) => id),
+    [700],
+  )
   assert.equal(await store.refreshDownloadedComics(), true)
   assert.deepEqual(store.downloadedComics, [])
   assert.equal(store.downloadedComicsStale, false)
@@ -284,7 +304,10 @@ test('partial scan confirms only readable comics while retaining diagnostic deta
   t.mock.method(commands, 'diagnoseLibrary', async () => ok(diagnosis))
 
   assert.equal(await store.refreshDownloadedComics(), true)
-  assert.deepEqual(store.downloadedComics.map(({ id }) => id), [703])
+  assert.deepEqual(
+    store.downloadedComics.map(({ id }) => id),
+    [703],
+  )
   assert.equal(store.isComicDownloaded(703, false), true)
   assert.equal(store.isComicDownloaded(704, false), null)
   assert.equal(store.isComicDownloaded(705, true), null)
@@ -339,7 +362,9 @@ test('archive progress survives missed start and snapshots and late events respe
   const root = ref('A')
   const library = createLibrary(selected, () => root.value)
   const event = (root, revision, name, fields) => ({
-    root, revision, change: { event: name, data: { comicId: 23, runId: 1, ...fields } },
+    root,
+    revision,
+    change: { event: name, data: { comicId: 23, runId: 1, ...fields } },
   })
   const progress = event('A', 4, 'Progress', { stage: 'packing', current: 1, total: 2 })
   library.handleArchiveSnapshot({ revision: 4, events: [progress] })
@@ -374,7 +399,9 @@ test('isComicDownloaded preserves null before library loads and resolves from st
   store.markComicRemoved(901)
   assert.equal(store.isComicDownloaded(901, null, epoch), false)
 
-  t.mock.method(commands, 'getDownloadedComics', async () => ok(snapshot([{ id: 903, name: 'Loaded', chapterInfos: [] }])))
+  t.mock.method(commands, 'getDownloadedComics', async () =>
+    ok(snapshot([{ id: 903, name: 'Loaded', chapterInfos: [] }])),
+  )
   assert.equal(await store.refreshDownloadedComics(), true)
   assert.equal(store.isComicDownloaded(903, null, epoch), true)
   assert.equal(store.isComicDownloaded(902, null, epoch), false)

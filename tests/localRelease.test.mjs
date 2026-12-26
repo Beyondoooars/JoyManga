@@ -103,7 +103,12 @@ test('rejects dirty working tree, non-main branch, or non-increasing version', (
   f.git(f.local, 'checkout', '--', 'package.json')
 
   assert.throws(
-    () => execFileSync(execPath, [script, 'release', '0.3.29', '--dry-run'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    () =>
+      execFileSync(execPath, [script, 'release', '0.3.29', '--dry-run'], {
+        cwd: f.local,
+        env: f.gitEnv,
+        stdio: 'pipe',
+      }),
     /必须高于当前版本/,
   )
 
@@ -170,9 +175,13 @@ test('refresh-contributors toggles default branch and cleans up temporary remote
     const body = chunks.length ? JSON.parse(chunks.map((c) => c.toString()).join('')) : null
     calls.push({ method: request.method, url: request.url, body })
     if (request.url === '/user') {
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ login: 'Beyondoooars', id: 101119019 }))
+      response
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ login: 'Beyondoooars', id: 101119019 }))
     } else if (request.url === '/repos/Beyondoooars/JoyManga' && request.method === 'PATCH') {
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ default_branch: body.default_branch }))
+      response
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ default_branch: body.default_branch }))
     } else if (request.url === '/repos/Beyondoooars/JoyManga/stats/contributors') {
       response.writeHead(202).end()
     } else {
@@ -204,7 +213,8 @@ test('refresh-contributors toggles default branch and cleans up temporary remote
 test('rejects unknown CLI flags or invalid command-flag combinations before doing any work', (t) => {
   const f = gitFixture(t)
   assert.throws(
-    () => execFileSync(execPath, [script, 'release', 'patch', '--dryrun'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    () =>
+      execFileSync(execPath, [script, 'release', 'patch', '--dryrun'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
     /不支持的命令行参数：--dryrun/,
   )
   assert.throws(

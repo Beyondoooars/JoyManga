@@ -48,8 +48,10 @@ export function findPreviousRelease(rootDir, targetVersion, { headRef = 'HEAD', 
     const [major, minor, patch] = versionParts(tag.slice(1))
     const order = major - current[0] || minor - current[1] || patch - current[2]
     if (order >= 0) continue
-    const [commit, tree, subject] = git(['show', '-s', '--format=%H%x09%T%x09%s', `refs/tags/${tag}^{commit}`])
-      .split('\t', 3)
+    const [commit, tree, subject] = git(['show', '-s', '--format=%H%x09%T%x09%s', `refs/tags/${tag}^{commit}`]).split(
+      '\t',
+      3,
+    )
     if (byCommit.has(commit)) return { tag, commit }
     const equivalent = history.find(
       ([, candidateTree, candidateSubject]) => candidateTree === tree && candidateSubject === subject,
@@ -64,7 +66,9 @@ export function generateReleaseNotes(
   rawVersion,
   { repository = 'Beyondoooars/JoyManga', headRef = 'HEAD', gitEnv = process.env } = {},
 ) {
-  const version = String(rawVersion || '').trim().replace(/^v/, '')
+  const version = String(rawVersion || '')
+    .trim()
+    .replace(/^v/, '')
   versionParts(version)
   const git = (args) => execFileSync('git', args, { cwd: rootDir, env: gitEnv, encoding: 'utf8' }).trim()
 

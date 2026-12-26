@@ -1,7 +1,14 @@
 import { isAndroid } from '../composables/useIsMobile.ts'
 
 export type PickMode = 'cbz' | 'backup' | 'directory'
-export interface MobileResult { requestId: string; paths?: string[]; cancelled?: boolean; error?: string; exported?: number; phase?: 'copying' }
+export interface MobileResult {
+  requestId: string
+  paths?: string[]
+  cancelled?: boolean
+  error?: string
+  exported?: number
+  phase?: 'copying'
+}
 
 declare global {
   interface Window {
@@ -11,7 +18,13 @@ declare global {
       discardImports(requestId: string): void
       exportDocuments(requestId: string, path: string): void
       downloadStatus(active: number, speed: string, current: number, total: number): void
-      downloadStatusWithCompletion?(active: number, speed: string, current: number, total: number, notifyCompleted: boolean): void
+      downloadStatusWithCompletion?(
+        active: number,
+        speed: string,
+        current: number,
+        total: number,
+        notifyCompleted: boolean,
+      ): void
       exitApp(): void
       setKeepScreenOn(enabled: boolean): void
       setImmersiveMode(enabled: boolean): void
@@ -57,17 +70,24 @@ function request(action: (id: string) => void): Promise<MobileResult> {
     }
     const cancel = (message: string) => {
       cleanup()
-      try { window.JmAndroid?.discardImports(requestId) } catch (error) { console.error('取消原生文件操作失败', error) }
+      try {
+        window.JmAndroid?.discardImports(requestId)
+      } catch (error) {
+        console.error('取消原生文件操作失败', error)
+      }
       reject(new Error(message))
     }
     const onPageHide = () => cancel('文件操作已因页面关闭而取消')
     const armTimer = () => {
       clearTimeout(timeout)
-      timeout = setTimeout(() => {
-        // 系统选择器遮住 WebView 时允许用户继续挑选。复制阶段只按实际进展计时。
-        if (!copying && document.visibilityState === 'hidden') armTimer()
-        else cancel(copying ? '文件复制长时间没有进展，已取消，请重试' : '等待系统文件选择器超时，请重试')
-      }, 5 * 60 * 1000)
+      timeout = setTimeout(
+        () => {
+          // 系统选择器遮住 WebView 时允许用户继续挑选。复制阶段只按实际进展计时。
+          if (!copying && document.visibilityState === 'hidden') armTimer()
+          else cancel(copying ? '文件复制长时间没有进展，已取消，请重试' : '等待系统文件选择器超时，请重试')
+        },
+        5 * 60 * 1000,
+      )
     }
     const listener = (event: Event) => {
       const result = (event as CustomEvent<MobileResult>).detail
@@ -84,16 +104,26 @@ function request(action: (id: string) => void): Promise<MobileResult> {
     window.addEventListener('jm-mobile-result', listener)
     window.addEventListener('pagehide', onPageHide)
     armTimer()
-    try { action(requestId) } catch (error) { cleanup(); reject(error) }
+    try {
+      action(requestId)
+    } catch (error) {
+      cleanup()
+      reject(error)
+    }
   })
 }
 
-export async function withAndroidSelection<T>(mode: PickMode, action: (paths: string[]) => Promise<T>): Promise<T | undefined> {
+export async function withAndroidSelection<T>(
+  mode: PickMode,
+  action: (paths: string[]) => Promise<T>,
+): Promise<T | undefined> {
   const result = await request((id) => window.JmAndroid!.pickDocuments(id, mode))
   try {
     if (result.cancelled || !result.paths?.length) return
     return await action(result.paths)
-  } finally { window.JmAndroid?.discardImports(result.requestId) }
+  } finally {
+    window.JmAndroid?.discardImports(result.requestId)
+  }
 }
 
 export function exportToAndroidDownloads(path: string) {
@@ -320,10 +350,7 @@ export function watchNetworkVpn(handler: (active: boolean, networkKey: string | 
       const state = JSON.parse(snapshot) as { active?: unknown; networkKey?: unknown }
       handler(state.active === true, typeof state.networkKey === 'string' ? state.networkKey : null)
     } else {
-      handler(
-        window.JmAndroid?.isVpnActive?.() ?? false,
-        window.JmAndroid?.networkKey?.() ?? null,
-      )
+      handler(window.JmAndroid?.isVpnActive?.() ?? false, window.JmAndroid?.networkKey?.() ?? null)
     }
   } catch (error) {
     console.error('读取 VPN 状态失败', error)
@@ -342,7 +369,13 @@ export function onOpenFile(handler: (detail: { id?: string; path: string }) => v
   const pageId = typeof bridge?.notifyOpenFileReadyForPage === 'function' ? createRequestId() : null
   const listener = (event: Event) => {
     const detail = (event as CustomEvent<{ id?: string; path?: string; pageId?: string | null }>).detail
-    if (event.defaultPrevented || (detail?.pageId ?? null) !== pageId || typeof detail?.path !== 'string' || !detail.path) return
+    if (
+      event.defaultPrevented ||
+      (detail?.pageId ?? null) !== pageId ||
+      typeof detail?.path !== 'string' ||
+      !detail.path
+    )
+      return
     handler({ id: detail.id, path: detail.path })
     event.preventDefault()
   }
@@ -373,4 +406,3 @@ export function onVolumeKeyPage(handler: (action: 'next' | 'prev') => void): () 
   window.addEventListener('jm-volume-page', listener)
   return () => window.removeEventListener('jm-volume-page', listener)
 }
-

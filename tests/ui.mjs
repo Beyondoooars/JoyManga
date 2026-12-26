@@ -17,7 +17,7 @@ if (androidStorageMock) {
 // 离线夹具不联网请求 GitHub Release API，避免触发 CSP connect-src 报错。
 const originalFetch = window.fetch.bind(window)
 window.fetch = (input, init) => {
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url ?? ''
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input?.url ?? '')
   if (url.startsWith('https://api.github.com/repos/Beyondoooars/JoyManga/releases/latest')) {
     return Promise.resolve(
       new Response(
@@ -237,7 +237,9 @@ window.__uiFixtureSetNetwork = ({ vpn, metered, networkKey } = {}) => {
   }
   if (typeof vpn === 'boolean') {
     networkState.vpn = vpn
-    window.dispatchEvent(new CustomEvent('jm-network-vpn', { detail: { active: vpn, networkKey: networkState.networkKey } }))
+    window.dispatchEvent(
+      new CustomEvent('jm-network-vpn', { detail: { active: vpn, networkKey: networkState.networkKey } }),
+    )
   }
 }
 const pendingExternalFiles = []
@@ -261,7 +263,9 @@ let resumeImport
 let pausedPicker
 let resumePicker
 window.__uiFixturePausePicker = () => {
-  pausedPicker = new Promise((resolve) => { resumePicker = resolve })
+  pausedPicker = new Promise((resolve) => {
+    resumePicker = resolve
+  })
 }
 window.__uiFixtureResumePicker = () => {
   resumePicker?.()
@@ -269,7 +273,9 @@ window.__uiFixtureResumePicker = () => {
   pausedPicker = undefined
 }
 window.__uiFixturePauseImport = () => {
-  pausedImport = new Promise((resolve) => { resumeImport = resolve })
+  pausedImport = new Promise((resolve) => {
+    resumeImport = resolve
+  })
 }
 window.__uiFixtureResumeImport = () => {
   resumeImport?.()
@@ -291,7 +297,9 @@ window.__uiFixtureOpenFile = (name = 'travel.cbz') => {
   else pendingExternalFiles.push(detail)
 }
 const dispatchStoragePermission = () => {
-  window.dispatchEvent(new CustomEvent('jm-permission-result', { detail: { request: 'storage', granted: allFilesAccess } }))
+  window.dispatchEvent(
+    new CustomEvent('jm-permission-result', { detail: { request: 'storage', granted: allFilesAccess } }),
+  )
 }
 window.__uiFixtureGrantStorage = () => {
   allFilesAccess = true
@@ -301,7 +309,7 @@ if (externalOpenMode && externalOpenMode !== 'manual') window.__uiFixtureOpenFil
 
 if (!window.JmAndroid) {
   window.JmAndroid = {
-    libraryPath: () => androidStorageMock ? privateLibraryPath : config.downloadDir,
+    libraryPath: () => (androidStorageMock ? privateLibraryPath : config.downloadDir),
     pickDocuments: (requestId, mode) => {
       externalOpenTrace.push({ action: 'pick', requestId, mode })
       const paths =
@@ -325,14 +333,15 @@ if (!window.JmAndroid) {
     setKeepScreenOn: () => {},
     setImmersiveMode: () => {},
     setVolumeKeyPaging: () => {},
-    downloadsPath: () => androidStorageMock ? publicLibraryPath : config.downloadDir,
+    downloadsPath: () => (androidStorageMock ? publicLibraryPath : config.downloadDir),
     hasAllFilesAccess: () => allFilesAccess,
     supportsPublicStorage: () => true,
     canWritePublicDownloads: () => true,
     isVpnActive: () => networkState.vpn,
     isMetered: () => networkState.metered,
     networkKey: () => networkState.networkKey,
-    networkSnapshot: () => JSON.stringify({ active: networkState.vpn, metered: networkState.metered, networkKey: networkState.networkKey }),
+    networkSnapshot: () =>
+      JSON.stringify({ active: networkState.vpn, metered: networkState.metered, networkKey: networkState.networkKey }),
     requestAllFilesAccess: () => setTimeout(dispatchStoragePermission, 0),
     notifyOpenFileReady: () => {
       externalOpenReady = true
@@ -348,7 +357,9 @@ function createSearchFilterFixture() {
   let resumePage
   window.__uiFixtureSearchTrace = requests
   window.__uiFixtureHoldSearchPage = () => {
-    pageGate = new Promise((resolve) => { resumePage = resolve })
+    pageGate = new Promise((resolve) => {
+      resumePage = resolve
+    })
   }
   window.__uiFixtureResumeSearchPage = () => {
     resumePage?.()
@@ -389,12 +400,15 @@ function createSearchFilterFixture() {
   const variant = (searchQuery, content, total, hasMore) => ({ SearchResult: { searchQuery, content, total, hasMore } })
   return async (args) => {
     if (args.originalPage === 2) await pageGate
-    const original = args.originalPage === null ? null : variant(
-      args.keyword,
-      args.originalPage === 1 ? firstPage : secondPage,
-      firstPage.length + secondPage.length,
-      args.originalPage === 1,
-    )
+    const original =
+      args.originalPage === null
+        ? null
+        : variant(
+            args.keyword,
+            args.originalPage === 1 ? firstPage : secondPage,
+            firstPage.length + secondPage.length,
+            args.originalPage === 1,
+          )
     const converted = args.convertedPage === null ? null : variant('漫畫', convertedPage, convertedPage.length, false)
     return { original, converted, originalError: null, convertedError: null, convertedKeyword: '漫畫', warnings: [] }
   }
@@ -522,8 +536,12 @@ window.__uiFixtureInvoke = async (command, args) => {
     const localComics = imported && rawComics === comics ? [imported, ...comics] : rawComics
     const visible = localComics.filter((comic) => !removedComics.has(comic.id))
     lastScannedIds = visible.map((comic) => comic.id)
-    externalOpenTrace.push({ action: 'scan', libraryDir: config.downloadDir,
-      rawIds: rawComics.map((comic) => comic.id), ids: lastScannedIds })
+    externalOpenTrace.push({
+      action: 'scan',
+      libraryDir: config.downloadDir,
+      rawIds: rawComics.map((comic) => comic.id),
+      ids: lastScannedIds,
+    })
     return { comics: structuredClone(visible), complete: true, root: config.downloadDir, revision: libraryRevision }
   }
   if (command === 'get_archive_snapshot') return { revision: 0, events: [] }
@@ -672,9 +690,13 @@ window.__uiFixtureInvoke = async (command, args) => {
     const imported = importsByRoot.get(config.downloadDir)
     if (args.readerToken) {
       const location = latestReaderLocation
-      if (location?.token !== args.readerToken || location.root !== config.downloadDir
-        || location.generation !== importRootGeneration || location.comicId !== args.comicId
-        || removedComics.has(args.comicId)) {
+      if (
+        location?.token !== args.readerToken ||
+        location.root !== config.downloadDir ||
+        location.generation !== importRootGeneration ||
+        location.comicId !== args.comicId ||
+        removedComics.has(args.comicId)
+      ) {
         throw { err_title: '读取本地漫画失败', err_message: '外部阅读位置已失效', kind: 'Unknown' }
       }
     } else if (args.comicId === -100 && !lastScannedIds.includes(args.comicId)) {
@@ -683,7 +705,9 @@ window.__uiFixtureInvoke = async (command, args) => {
     return {
       comicId: args.comicId,
       chapterId: args.chapterId,
-      comicTitle: (imported?.id === args.comicId ? imported : comics.find((comic) => comic.id === args.comicId))?.name ?? '模拟漫画',
+      comicTitle:
+        (imported?.id === args.comicId ? imported : comics.find((comic) => comic.id === args.comicId))?.name ??
+        '模拟漫画',
       chapterTitle: '第一章',
       imagePaths: ['fixture-page-1', 'fixture-page-2', 'fixture-page-3', 'fixture-page-4', 'fixture-page-5'],
       pageSizes: Array.from({ length: 5 }, () => ({ width: 720, height: 1080 })),
@@ -697,8 +721,15 @@ window.__uiFixtureInvoke = async (command, args) => {
     const root = config.downloadDir
     const expectedRoot = args.expectedRoot ?? root
     const generation = importRootGeneration
-    externalOpenTrace.push({ action: 'import', paths: args.paths, expectedRoot, libraryDir: root, forReading: args.forReading })
-    const rejectRootChange = () => Promise.reject({ err_title: '导入失败', err_message: '书库位置已变化，请重新选择文件' })
+    externalOpenTrace.push({
+      action: 'import',
+      paths: args.paths,
+      expectedRoot,
+      libraryDir: root,
+      forReading: args.forReading,
+    })
+    const rejectRootChange = () =>
+      Promise.reject({ err_title: '导入失败', err_message: '书库位置已变化，请重新选择文件' })
     if (expectedRoot !== root) return rejectRootChange()
     await pausedImport
     if (config.downloadDir !== root || importRootGeneration !== generation) return rejectRootChange()
@@ -713,7 +744,9 @@ window.__uiFixtureInvoke = async (command, args) => {
       id: -100,
       name: '导入的旅行漫画',
       comicDownloadDir: archivePath,
-      chapterInfos: [{ chapterId: -101, chapterTitle: '第一章', order: 1, isDownloaded: true, chapterDownloadDir: archivePath }],
+      chapterInfos: [
+        { chapterId: -101, chapterTitle: '第一章', order: 1, isDownloaded: true, chapterDownloadDir: archivePath },
+      ],
     }
     if (!existing) {
       importsByRoot.set(root, book)
@@ -738,8 +771,7 @@ window.__uiFixtureInvoke = async (command, args) => {
     }
     return null
   }
-  if (command === 'download_comic' || command === 'download_all_favorites')
-    return null
+  if (command === 'download_comic' || command === 'download_all_favorites') return null
   if (command === 'create_download_task') {
     let task = tasks.find((item) => item.chapterInfo.chapterId === args.chapterId)
     if (task) {
@@ -751,7 +783,8 @@ window.__uiFixtureInvoke = async (command, args) => {
       task.imageFailures = []
       task.revision = ++revision
     } else {
-      const sourceComic = args.comic ?? comics.find((item) => item.chapterInfos.some((c) => c.chapterId === args.chapterId)) ?? comics[0]
+      const sourceComic =
+        args.comic ?? comics.find((item) => item.chapterInfos.some((c) => c.chapterId === args.chapterId)) ?? comics[0]
       const chapterInfo = sourceComic.chapterInfos?.find((c) => c.chapterId === args.chapterId) ?? {
         chapterId: args.chapterId,
         chapterTitle: '第一章',

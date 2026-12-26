@@ -231,8 +231,10 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
   })
 
   function scrollContainerAtEnd(container: HTMLElement): boolean {
-    return container.scrollHeight > container.clientHeight
-      && container.scrollTop >= container.scrollHeight - container.clientHeight - 2
+    return (
+      container.scrollHeight > container.clientHeight &&
+      container.scrollTop >= container.scrollHeight - container.clientHeight - 2
+    )
   }
 
   function applyScrollCurrentPage(container: HTMLElement, visible: Array<{ page: number; top: number }>) {
@@ -313,7 +315,10 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
   function onScrollTouchStart(e: TouchEvent) {
     cancelScrollSettle()
     lastScrollTouchTime = Date.now()
-    if (e.touches.length !== 1 || (e.target instanceof Element && e.target.closest('button, a, input, select, textarea, [role="button"]'))) {
+    if (
+      e.touches.length !== 1 ||
+      (e.target instanceof Element && e.target.closest('button, a, input, select, textarea, [role="button"]'))
+    ) {
       scrollTouchStart = null
       return
     }

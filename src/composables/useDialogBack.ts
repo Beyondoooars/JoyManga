@@ -93,9 +93,7 @@ function openManagedDialog(
       }
     },
     onNegativeClick: (event: MouseEvent) => cancel(event, options.onNegativeClick),
-    onMaskClick: maskClosable
-      ? (event: MouseEvent) => cancel(event, options.onMaskClick)
-      : options.onMaskClick,
+    onMaskClick: maskClosable ? (event: MouseEvent) => cancel(event, options.onMaskClick) : options.onMaskClick,
     onClose: () => cancelWithoutEvent(options.onClose),
     // Escape 统一经 useAndroidBack 的捕获阶段处理，避免弹窗与全局同时关闭。
     onAfterLeave: () => {
@@ -166,10 +164,7 @@ export function useDialogBack() {
   }
 
   return {
-    openDialogWithBack(
-      api: Pick<DialogApi, 'warning'>,
-      options: BackHandledDialogOptions,
-    ): Promise<boolean> {
+    openDialogWithBack(api: Pick<DialogApi, 'warning'>, options: BackHandledDialogOptions): Promise<boolean> {
       if (disposed || !active) return Promise.resolve(false)
       return openManagedDialog(api, options, (detach) => {
         activeDetachers.add(detach)

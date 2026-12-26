@@ -14,7 +14,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 const store = useStore()
 const message = useMessage()
 // 整合失败只在本次会话内保留：成功或重新开始后由 store 清除
-const archiveFailure = computed(() => store.pickedComic ? store.archiveFailure(store.pickedComic.id) : undefined)
+const archiveFailure = computed(() => (store.pickedComic ? store.archiveFailure(store.pickedComic.id) : undefined))
 
 function handleBack() {
   store.closeComicDetail()
@@ -110,7 +110,9 @@ const selectableChapterIdSet = computed(() => new Set(selectableChapterIds.value
 /** 一键全选未下载：排除正在下载与失败的章节，避免批量误选刚失败的章节 */
 const undownloadedIds = computed(() =>
   chapterInfos.value
-    .filter((c) => !localDownloadUnknown.value && c.isDownloaded !== true && !isDownloading(c.state) && c.state !== 'Failed')
+    .filter(
+      (c) => !localDownloadUnknown.value && c.isDownloaded !== true && !isDownloading(c.state) && c.state !== 'Failed',
+    )
     .map((c) => c.chapterId),
 )
 
@@ -249,12 +251,7 @@ function isDownloading(state: State) {
 
     <template v-else>
       <!-- 悬浮轻量返回按键：替代实体顶栏，轻量通透 -->
-      <button
-        type="button"
-        class="hero-floating-back"
-        title="返回列表"
-        aria-label="返回列表"
-        @click="handleBack">
+      <button type="button" class="hero-floating-back" title="返回列表" aria-label="返回列表" @click="handleBack">
         <JmIcon name="arrow-left" :size="20" />
       </button>
 
@@ -262,7 +259,10 @@ function isDownloading(state: State) {
       <section class="comic-meta-card">
         <img
           class="comic-meta-cover"
-          :src="store.pickedComic.localCoverData || `https://${store.imageDomain}/media/albums/${store.pickedComic.id}_3x4.jpg`"
+          :src="
+            store.pickedComic.localCoverData ||
+            `https://${store.imageDomain}/media/albums/${store.pickedComic.id}_3x4.jpg`
+          "
           alt=""
           referrerpolicy="no-referrer" />
         <div class="comic-meta-info">
@@ -273,7 +273,9 @@ function isDownloading(state: State) {
 
           <div class="meta-tags">
             <button
-              v-for="a in (Array.isArray(store.pickedComic.author) ? store.pickedComic.author : [store.pickedComic.author])"
+              v-for="a in Array.isArray(store.pickedComic.author)
+                ? store.pickedComic.author
+                : [store.pickedComic.author]"
               :key="a"
               type="button"
               class="tag-chip is-author"
@@ -281,7 +283,11 @@ function isDownloading(state: State) {
               {{ a }}
             </button>
             <button
-              v-for="t in (store.pickedComic.tags && store.pickedComic.tags.length > 0 ? (Array.isArray(store.pickedComic.tags) ? store.pickedComic.tags : [store.pickedComic.tags]) : [])"
+              v-for="t in store.pickedComic.tags && store.pickedComic.tags.length > 0
+                ? Array.isArray(store.pickedComic.tags)
+                  ? store.pickedComic.tags
+                  : [store.pickedComic.tags]
+                : []"
               :key="t"
               type="button"
               class="tag-chip"
@@ -291,13 +297,28 @@ function isDownloading(state: State) {
           </div>
 
           <div class="meta-stats-row">
-            <span class="stats-item">共 <strong>{{ chapterInfos.length }}</strong> 话</span>
+            <span class="stats-item">
+              共
+              <strong>{{ chapterInfos.length }}</strong>
+              话
+            </span>
             <span class="dot-divider" aria-hidden="true">·</span>
             <span v-if="localDownloadUnknown" class="stats-item">本地下载状态未知</span>
-            <span v-else class="stats-item">已下载 <strong>{{ chapterInfos.filter(c => c.isDownloaded).length }}</strong></span>
+            <span v-else class="stats-item">
+              已下载
+              <strong>{{ chapterInfos.filter((c) => c.isDownloaded).length }}</strong>
+            </span>
             <span class="dot-divider" aria-hidden="true">·</span>
-            <span class="stats-item is-brand">已选 <strong>{{ checkedIds.length }}</strong></span>
-            <n-tag v-if="store.isArchiving(store.pickedComic.id)" type="warning" size="small" round class="archiving-tag">
+            <span class="stats-item is-brand">
+              已选
+              <strong>{{ checkedIds.length }}</strong>
+            </span>
+            <n-tag
+              v-if="store.isArchiving(store.pickedComic.id)"
+              type="warning"
+              size="small"
+              round
+              class="archiving-tag">
               正在整合 CBZ…
             </n-tag>
             <n-tag
@@ -321,7 +342,11 @@ function isDownloading(state: State) {
             <span>{{ chapterInfos.length }} 话</span>
           </div>
           <div class="chapters-tools">
-            <button v-if="!localDownloadUnknown" type="button" class="select-all-chip" @click="toggleSelectAllUndownloaded">
+            <button
+              v-if="!localDownloadUnknown"
+              type="button"
+              class="select-all-chip"
+              @click="toggleSelectAllUndownloaded">
               {{ allUndownloadedSelected ? '取消全选' : '全选未下载' }}
             </button>
           </div>
@@ -354,7 +379,9 @@ function isDownloading(state: State) {
                     downloading: isDownloading(item.state),
                   }">
                   <span class="chapter-name">{{ item.chapterTitle }}</span>
-                  <span v-if="isDownloading(item.state)" class="chapter-state is-active">{{ item.state === 'Downloading' ? '下载中' : item.state === 'Paused' ? '已暂停' : '排队中' }}</span>
+                  <span v-if="isDownloading(item.state)" class="chapter-state is-active">
+                    {{ item.state === 'Downloading' ? '下载中' : item.state === 'Paused' ? '已暂停' : '排队中' }}
+                  </span>
                   <span v-else-if="item.state === 'Failed'" class="chapter-state is-failed">失败</span>
                 </n-checkbox>
               </template>
@@ -371,7 +398,13 @@ function isDownloading(state: State) {
             :comic-id="store.pickedComic.id"
             :initial-state="store.pickedComic.is_favorite"
             :initial-epoch="store.pickedComicFavoriteEpoch" />
-          <button type="button" class="jm-icon-btn" title="刷新章节" aria-label="刷新章节" :disabled="refreshing" @click="refreshChapters">
+          <button
+            type="button"
+            class="jm-icon-btn"
+            title="刷新章节"
+            aria-label="刷新章节"
+            :disabled="refreshing"
+            @click="refreshChapters">
             <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': refreshing }" />
           </button>
           <button
@@ -530,7 +563,7 @@ function isDownloading(state: State) {
 }
 
 .dock-cta-btn.is-download {
-  background: linear-gradient(135deg, var(--jm-accent) 0%, #0088CC 100%);
+  background: linear-gradient(135deg, var(--jm-accent) 0%, #0088cc 100%);
   color: #fff;
   box-shadow: 0 4px 14px rgba(0, 194, 255, 0.4);
 }

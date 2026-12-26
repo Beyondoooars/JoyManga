@@ -11,12 +11,10 @@ function parseSemver(version: string): ParsedVersion {
   const corePart = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild
   const prePart = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : ''
 
-  const core = corePart
-    .split('.')
-    .map((segment) => {
-      const parsed = Number.parseInt(segment, 10)
-      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
-    })
+  const core = corePart.split('.').map((segment) => {
+    const parsed = Number.parseInt(segment, 10)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  })
 
   const pre = prePart ? prePart.split('.') : []
   return { core, pre }
