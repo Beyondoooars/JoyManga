@@ -309,3 +309,29 @@ test('useDialogBack cleans up event-opened dialogs across KeepAlive deactivation
     unregLower()
   }
 })
+
+test('openDialogWithBack dispatches semantic tones (error, info, warning) with matching positiveButtonProps', async () => {
+  const calls = []
+  const makeMethod = (tone) => (opts) => {
+    const instance = { loading: false, destroy() {} }
+    calls.push({ tone, opts, instance })
+    return instance
+  }
+  const fullApi = {
+    warning: makeMethod('warning'),
+    error: makeMethod('error'),
+    info: makeMethod('info'),
+  }
+
+  const pError = openDialogWithBack(fullApi, { tone: 'error', title: 'Delete' })
+  assert.equal(calls[0].tone, 'error')
+  assert.deepEqual(calls[0].opts.positiveButtonProps, { type: 'error' })
+  calls[0].opts.onClose()
+  assert.equal(await pError, false)
+
+  const pInfo = openDialogWithBack(fullApi, { tone: 'info', title: 'Restore' })
+  assert.equal(calls[1].tone, 'info')
+  assert.deepEqual(calls[1].opts.positiveButtonProps, { type: 'primary' })
+  calls[1].opts.onClose()
+  assert.equal(await pInfo, false)
+})

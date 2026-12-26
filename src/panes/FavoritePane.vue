@@ -285,6 +285,7 @@ function pickFolder(folderId: number) {
           <div v-for="n in 6" :key="n" class="skeleton-card">
             <div class="jm-skeleton skeleton-cover"></div>
             <div class="jm-skeleton skeleton-line"></div>
+            <div class="jm-skeleton skeleton-line short"></div>
           </div>
         </div>
 
@@ -337,23 +338,23 @@ function pickFolder(folderId: number) {
               :downloaded-epoch="favoriteResultLibraryEpoch" />
           </div>
 
-          <nav v-if="favoritePageCount > 1 || pageSelected > 1" class="pager" aria-label="收藏分页">
+          <nav v-if="favoritePageCount > 1 || pageSelected > 1" class="jm-pager" aria-label="收藏分页">
             <button
               type="button"
-              class="pager-btn"
+              class="jm-pager-btn"
               :disabled="pageSelected <= 1 || loading"
               aria-label="上一页"
               @click="getFavourite(folderIdSelected, pageSelected - 1, sortSelected)">
-              ‹
+              <JmIcon name="arrow-left" :size="17" />
             </button>
-            <span class="pager-info">{{ pageSelected }} / {{ favoritePageCount }}</span>
+            <span class="jm-pager-info">{{ pageSelected }} / {{ favoritePageCount }}</span>
             <button
               type="button"
-              class="pager-btn"
+              class="jm-pager-btn"
               :disabled="pageSelected >= favoritePageCount || loading"
               aria-label="下一页"
               @click="getFavourite(folderIdSelected, pageSelected + 1, sortSelected)">
-              ›
+              <JmIcon name="arrow-right" :size="17" />
             </button>
           </nav>
         </template>
@@ -411,14 +412,23 @@ function pickFolder(folderId: number) {
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-md);
   background: var(--jm-surface);
-  font-size: 14px;
-  font-weight: 650;
+  font-size: var(--jm-fs-body);
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
+  transition:
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .folder-trigger:hover {
   border-color: var(--jm-line-strong);
+}
+
+.folder-trigger:active {
+  transform: scale(0.99);
+  background: var(--jm-sunken);
 }
 
 .folder-trigger svg {
@@ -432,7 +442,7 @@ function pickFolder(folderId: number) {
   color: var(--jm-text-3);
   border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -444,6 +454,14 @@ function pickFolder(folderId: number) {
   padding: 0 var(--jm-gutter) 10px;
   overflow-x: auto;
   scrollbar-width: none;
+  animation: folder-slide-in 180ms var(--jm-ease-out);
+}
+
+@keyframes folder-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .folder-sheet::-webkit-scrollbar {
@@ -462,11 +480,20 @@ function pickFolder(folderId: number) {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.folder-option:active {
+  transform: scale(0.96);
 }
 
 .folder-option.is-active {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.28);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -486,8 +513,8 @@ function pickFolder(folderId: number) {
 }
 
 .sort-chip {
-  height: 30px;
-  padding: 0 12px;
+  height: 34px;
+  padding: 0 13px;
   color: var(--jm-text-2);
   border: 1px solid transparent;
   border-radius: var(--jm-r-pill);
@@ -495,11 +522,20 @@ function pickFolder(folderId: number) {
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.sort-chip:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .sort-chip.is-active {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.28);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -524,7 +560,7 @@ function pickFolder(folderId: number) {
   max-width: 70%;
   color: var(--jm-text);
   font-size: var(--jm-fs-title);
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.015em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -539,58 +575,5 @@ function pickFolder(folderId: number) {
 
 .cover-grid {
   padding: 12px var(--jm-gutter) 8px;
-}
-
-.skeleton-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.skeleton-cover {
-  aspect-ratio: 3 / 4;
-  border-radius: var(--jm-r-md);
-}
-
-.skeleton-line {
-  height: 12px;
-  border-radius: 4px;
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  padding: 10px var(--jm-gutter) 24px;
-}
-
-.pager-btn {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  padding: 0;
-  color: var(--jm-text-2);
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-surface);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.pager-btn:disabled {
-  color: var(--jm-text-4);
-  cursor: default;
-}
-
-.pager-info {
-  min-width: 58px;
-  color: var(--jm-text-2);
-  font-size: var(--jm-fs-sm);
-  font-weight: 600;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 </style>

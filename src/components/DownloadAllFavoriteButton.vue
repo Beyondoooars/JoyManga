@@ -136,19 +136,26 @@ async function run() {
   align-items: center;
   gap: 5px;
   padding: 0 13px;
-  color: var(--jm-accent);
-  border: 1px solid rgba(0, 174, 236, 0.24);
+  color: var(--jm-accent-deep);
+  border: 1px solid var(--jm-accent-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent-soft);
   font-size: var(--jm-fs-sm);
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 160ms ease;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .download-all:hover:not(:disabled) {
   background: rgba(0, 174, 236, 0.16);
+}
+
+.download-all:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .download-all:disabled {

@@ -53,15 +53,15 @@ const emit = defineEmits<{ (e: 'back'): void }>()
   background: var(--jm-sunken);
   cursor: pointer;
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 120ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .back-btn:hover {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.35);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -82,7 +82,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
   overflow: hidden;
   color: var(--jm-text);
   font-size: var(--jm-fs-title);
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.25;
   text-overflow: ellipsis;

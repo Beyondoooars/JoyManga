@@ -140,7 +140,7 @@ watch(coverSrc, () => {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .cover-wrap {
@@ -182,7 +182,7 @@ watch(coverSrc, () => {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 320ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  transition: transform var(--jm-dur-slow) var(--jm-ease-out);
 }
 
 .cover-wrap:active .comic-cover {
@@ -201,7 +201,7 @@ watch(coverSrc, () => {
   height: 100%;
   color: var(--jm-text-4);
   place-items: center;
-  background: linear-gradient(150deg, #f3f0f5, #eef1f5);
+  background: linear-gradient(145deg, #f4f5f8, #eaecf1);
 }
 
 /* 已入库：左下角小徽标，不用整块色带遮挡封面 */
@@ -216,15 +216,16 @@ watch(coverSrc, () => {
   place-items: center;
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 2px 6px rgba(15, 17, 21, 0.22);
   pointer-events: none;
 }
 
 .downloaded-mark.is-unknown {
   width: auto;
-  padding-inline: 6px;
-  font-size: 11px;
-  background: #41414a;
+  padding: 0 7px;
+  font-size: var(--jm-fs-2xs);
+  font-weight: 600;
+  background: rgba(23, 24, 28, 0.76);
 }
 
 .cover-favorite {
@@ -238,7 +239,7 @@ watch(coverSrc, () => {
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  padding-inline: 1px;
+  padding: 0 1px;
 }
 
 .comic-title {
@@ -248,14 +249,14 @@ watch(coverSrc, () => {
   color: var(--jm-text);
   border: 0;
   background: transparent;
-  font-size: 13.5px;
-  font-weight: 650;
-  line-height: 1.35;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.36;
   text-align: left;
   letter-spacing: -0.005em;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  min-height: 2.7em;
+  min-height: 2.72em;
   cursor: pointer;
 }
 
@@ -269,7 +270,7 @@ watch(coverSrc, () => {
   align-items: center;
   gap: 4px;
   color: var(--jm-text-3);
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
   line-height: 1.3;
 }
 
@@ -288,6 +289,10 @@ watch(coverSrc, () => {
   cursor: pointer;
 }
 
+.author:not(.is-muted):active {
+  color: var(--jm-brand);
+}
+
 .author.is-muted {
   cursor: default;
 }
@@ -304,8 +309,8 @@ watch(coverSrc, () => {
 
 .quick-download {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex: 0 0 auto;
   margin-left: auto;
   margin-right: -4px;
@@ -317,13 +322,18 @@ watch(coverSrc, () => {
   place-items: center;
   cursor: pointer;
   transition:
-    color 160ms ease,
-    background-color 160ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .quick-download:hover:not(:disabled) {
   color: var(--jm-brand);
   background: var(--jm-brand-soft);
+}
+
+.quick-download:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .quick-download:disabled {

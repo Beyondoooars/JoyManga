@@ -41,7 +41,7 @@ function showFailures() {
   <section class="transfer-group">
     <div class="group-heading">
       <button type="button" class="group-toggle" :aria-expanded="!!open" :disabled="onlyFailed" @click="toggle">
-        <JmIcon :name="open ? 'chevron-down' : 'chevron-right'" :size="15" />
+        <JmIcon name="chevron-right" :size="15" class="group-chevron" :class="{ 'is-open': !!open }" />
         <span class="group-copy">
           <strong>{{ group.title }}</strong>
           <small>队列中 {{ group.completed }}/{{ group.total }} 话完成</small>
@@ -72,7 +72,7 @@ function showFailures() {
 <style scoped>
 .transfer-group {
   min-width: 0;
-  border-radius: 12px;
+  border-radius: var(--jm-r-md);
   background: var(--jm-surface);
   border: 1px solid var(--jm-line);
 }
@@ -80,7 +80,7 @@ function showFailures() {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 12px;
 }
 .group-toggle,
 .group-failures {
@@ -102,6 +102,15 @@ function showFailures() {
 }
 .group-toggle:disabled {
   opacity: 1;
+  cursor: default;
+}
+.group-chevron {
+  flex: 0 0 auto;
+  color: var(--jm-text-3);
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+.group-chevron.is-open {
+  transform: rotate(90deg);
 }
 .group-copy {
   min-width: 0;
@@ -113,20 +122,37 @@ function showFailures() {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--jm-fs-sm);
+  font-weight: 600;
 }
 .group-copy small {
   color: var(--jm-text-3);
   font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 .group-failures {
-  color: var(--jm-danger, #b42336);
-  min-height: 44px;
+  padding: 4px 8px;
+  color: var(--jm-danger);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-danger-soft);
   font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+.group-failures:active {
+  transform: scale(0.95);
 }
 .group-chapters {
   display: grid;
   gap: 6px;
   padding: 0 8px 8px;
+  animation: group-expand-in 160ms var(--jm-ease-out);
+}
+@keyframes group-expand-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 .group-more {
   min-height: 36px;
@@ -136,6 +162,14 @@ function showFailures() {
   color: var(--jm-text-2);
   font-size: var(--jm-fs-xs);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+.group-more:active {
+  transform: scale(0.98);
+  background: var(--jm-sunken);
 }
 </style>

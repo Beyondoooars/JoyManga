@@ -17,7 +17,7 @@ import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
 import { onVolumeKeyPage, setImmersiveMode, setKeepScreenOn, setVolumeKeyPaging } from '../utils/androidStorage.ts'
 import { pageActionForTapZone, pageActionForKey, type PageAction } from '../utils/readerNav.ts'
-import { FIT_MODE_LABELS } from '../utils/readerZoom.ts'
+import { FIT_MODE_LABELS, type FitMode } from '../utils/readerZoom.ts'
 import { useReaderScroll } from '../composables/useReaderScroll.ts'
 import { useReaderTransform } from '../composables/useReaderTransform.ts'
 
@@ -67,6 +67,18 @@ const panel = ref<'bookmarks' | 'settings' | 'pages' | null>(null)
 
 function togglePanel(next: NonNullable<typeof panel.value>) {
   panel.value = panel.value === next ? null : next
+}
+
+const bookViewerOptions: Array<{ value: BookViewer | 'default'; label: string }> = [
+  { value: 'default', label: '跟随全局' },
+  { value: 'RightToLeft', label: '单页 · 右往左' },
+  { value: 'LeftToRight', label: '单页 · 左往右' },
+  { value: 'Scroll', label: '上下滚动' },
+]
+
+function selectFitMode(mode: FitMode) {
+  fitMode.value = mode
+  resetZoom()
 }
 let chapterGeneration = 0
 
@@ -600,8 +612,8 @@ onUnmounted(() => {
 <template>
   <div class="reader-backdrop" @click="store.closeReader">
     <div ref="readerWindow" class="reader-window maximized" tabindex="-1" @click.stop>
-      <!-- Window Header -->
-      <header v-show="hudVisible" class="reader-header">
+      <!-- Window Header (悬浮叠层：显隐不挤压漫画正文高度) -->
+      <header class="reader-header" :class="{ 'is-hidden': !hudVisible }">
         <div class="header-title">
           <span class="comic-name" :title="chapterData?.comicTitle || store.activeReaderTarget?.comicTitle">
             {{ chapterData?.comicTitle || store.activeReaderTarget?.comicTitle || '漫画阅读器' }}
@@ -648,7 +660,7 @@ onUnmounted(() => {
             :aria-label="fullscreen ? '退出全屏' : '全屏阅读'"
             :aria-pressed="fullscreen"
             @click="toggleFullscreen">
-            <JmIcon name="maximize" :size="18" />
+            <JmIcon :name="fullscreen ? 'minimize' : 'maximize'" :size="18" />
           </button>
 
           <button
@@ -676,27 +688,46 @@ onUnmounted(() => {
           <button type="button" @click="jumpToBookmark(bookmark)">
             {{ bookmark.chapterTitle }} · 第 {{ bookmark.page }} 页
           </button>
-          <button type="button" title="删除书签" @click="store.removeReadingBookmark(bookmark.id)">
+          <button
+            type="button"
+            title="删除书签"
+            aria-label="删除书签"
+            @click="store.removeReadingBookmark(bookmark.id)">
             <JmIcon name="close" :size="14" />
           </button>
         </div>
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
-        <label>
-          本书阅读方式
-          <select v-model="bookViewer">
-            <option value="default">跟随全局设置</option>
-            <option value="RightToLeft">单页 · 从右往左</option>
-            <option value="LeftToRight">单页 · 从左往右</option>
-            <option value="Scroll">上下滚动</option>
-          </select>
-        </label>
-        <label v-if="readingMode === 'Paginated'">
-          图片适配
-          <select v-model="fitMode" @change="resetZoom">
-            <option v-for="(label, mode) in FIT_MODE_LABELS" :key="mode" :value="mode">{{ label }}</option>
-          </select>
-        </label>
+        <div class="setting-block">
+          <span class="setting-label">本书阅读方式</span>
+          <div class="setting-grid" role="group" aria-label="本书阅读方式">
+            <button
+              v-for="opt in bookViewerOptions"
+              :key="opt.value"
+              type="button"
+              class="setting-chip"
+              :class="{ 'is-active': bookViewer === opt.value }"
+              :aria-pressed="bookViewer === opt.value"
+              @click="bookViewer = opt.value">
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+        <div v-if="readingMode === 'Paginated'" class="setting-block">
+          <span class="setting-label">图片适配</span>
+          <div class="setting-grid" role="group" aria-label="图片适配">
+            <button
+              v-for="(label, mode) in FIT_MODE_LABELS"
+              :key="mode"
+              type="button"
+              class="setting-chip"
+              :class="{ 'is-active': fitMode === mode }"
+              :aria-pressed="fitMode === mode"
+              @click="selectFitMode(mode)">
+              {{ label }}
+            </button>
+          </div>
+        </div>
       </aside>
       <main class="reader-body">
         <div v-if="loading" class="reader-loading">
@@ -815,8 +846,8 @@ onUnmounted(() => {
         @close="panel = null"
         @select="selectPreview" />
 
-      <!-- Window Footer -->
-      <footer v-show="hudVisible" class="reader-footer">
+      <!-- Window Footer (悬浮叠层：显隐不挤压漫画正文高度) -->
+      <footer class="reader-footer" :class="{ 'is-hidden': !hudVisible }">
         <div class="footer-controls">
           <div class="page-slider-area" v-if="chapterData && chapterData.totalImages > 0">
             <n-slider
@@ -835,6 +866,7 @@ onUnmounted(() => {
               aria-label="打开本章页面缩略图"
               :aria-expanded="panel === 'pages'"
               @click="togglePanel('pages')">
+              <JmIcon name="layout-grid" :size="13" aria-hidden="true" />
               <strong>{{ currentPage }}</strong>
               / {{ chapterData.totalImages }}
             </button>
@@ -846,79 +878,150 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.page-indicator {
-  background: transparent;
-  border: 0;
-  min-height: 40px;
-  padding: 0 6px;
-  cursor: pointer;
-}
 .reader-settings {
   display: grid;
   gap: 14px;
 }
-.reader-settings label {
+
+.setting-block {
   display: grid;
+  gap: 8px;
+}
+
+.setting-label {
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+}
+
+.setting-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
-  color: #e4e6ed;
-  font-size: 13px;
 }
-.reader-settings select {
-  background: #303645;
+
+.setting-chip {
+  min-height: 36px;
+  padding: 4px 10px;
+  color: var(--jm-reader-text);
+  border: 1px solid var(--jm-reader-line);
+  border-radius: var(--jm-r-sm);
+  background: var(--jm-reader-elevated);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.setting-chip:hover {
+  border-color: var(--jm-reader-line-strong);
+}
+
+.setting-chip:active {
+  transform: scale(0.96);
+}
+
+.setting-chip.is-active {
   color: #fff;
-  border: 1px solid #586073;
-  border-radius: 6px;
-  min-height: 40px;
-  font: inherit;
-  padding: 4px 8px;
+  border-color: var(--jm-brand);
+  background: rgba(251, 114, 153, 0.22);
 }
+
 .reader-bookmarks {
   position: absolute;
   top: calc(56px + env(safe-area-inset-top, 0px));
-  right: 18px;
-  width: min(320px, 85vw);
-  max-height: 50vh;
+  right: 12px;
+  width: min(320px, calc(100vw - 24px));
+  max-height: 54vh;
   overflow: auto;
-  padding: 18px;
-  background: #252934;
-  border: 1px solid #3c4250;
-  border-radius: 14px;
-  z-index: 20;
-  box-shadow: 0 16px 40px #0006;
+  padding: 14px 16px;
+  background: var(--jm-reader-surface);
+  border: 1px solid var(--jm-reader-line-strong);
+  border-radius: var(--jm-r-lg);
+  z-index: 24;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  animation: reader-pop-in 180ms var(--jm-ease-out);
 }
+
+@keyframes reader-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
 .bookmark-heading {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
+  color: var(--jm-reader-text);
+  font-size: var(--jm-fs-body);
   font-weight: 700;
 }
+
 .bookmark-heading span,
 .reader-bookmarks p {
-  color: #a9afbf;
-  font-size: 12px;
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
+
+.reader-bookmarks p {
+  margin: 10px 0 0;
+}
+
 .bookmark-row {
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
+  margin-top: 8px;
 }
+
 .bookmark-row button {
-  color: #e4e6ed;
-  border: 0;
-  background: #303645;
-  border-radius: 8px;
-  padding: 10px;
+  color: var(--jm-reader-text);
+  border: 1px solid var(--jm-reader-line);
+  background: var(--jm-reader-elevated);
+  border-radius: var(--jm-r-sm);
+  padding: 9px 11px;
+  font-size: var(--jm-fs-sm);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
+
+.bookmark-row button:hover {
+  border-color: var(--jm-reader-line-strong);
+}
+
+.bookmark-row button:active {
+  transform: scale(0.98);
+}
+
 .bookmark-row button:first-child {
   flex: 1;
   text-align: left;
 }
+
 .reading-notice {
-  color: #f4c391;
-  background: #493921;
-  padding: 8px 20px;
-  font-size: 12px;
+  position: absolute;
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  right: 12px;
+  left: 12px;
+  z-index: 19;
+  color: #f6c98e;
+  border: 1px solid rgba(217, 131, 0, 0.35);
+  border-radius: var(--jm-r-sm);
+  background: rgba(54, 41, 22, 0.94);
+  padding: 8px 14px;
+  font-size: var(--jm-fs-xs);
 }
+
 .reader-backdrop {
   position: fixed;
   top: 0;
@@ -926,8 +1029,14 @@ onUnmounted(() => {
   bottom: 0;
   left: 0;
   z-index: 1900;
-  background-color: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(2px);
+  background-color: var(--jm-backdrop);
+  animation: reader-fade-in 180ms var(--jm-ease-out);
+}
+
+@keyframes reader-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .reader-window {
@@ -935,14 +1044,15 @@ onUnmounted(() => {
   z-index: 1901;
   display: flex;
   flex-direction: column;
-  background-color: #18191c;
-  color: #ebebeb;
-  border-radius: 12px;
+  background-color: var(--jm-reader-bg);
+  color: var(--jm-reader-text);
+  border-radius: var(--jm-r-md);
   box-shadow:
     0 20px 60px rgba(0, 0, 0, 0.7),
-    0 0 0 1px rgba(255, 255, 255, 0.12);
+    0 0 0 1px var(--jm-reader-line);
   overflow: hidden;
   user-select: none;
+  animation: reader-fade-in 180ms var(--jm-ease-out);
 }
 
 .reader-window.maximized {
@@ -950,45 +1060,66 @@ onUnmounted(() => {
   left: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
+  height: 100dvh !important;
   border-radius: 0;
   box-shadow: none;
 }
 
-/* Header */
+/* Header：绝对定位悬浮叠层，显隐不触发正文重排 */
 .reader-header {
-  height: 48px;
-  flex: 0 0 48px;
-  background-color: #18191c;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 16;
+  height: calc(48px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 12px 0;
+  background-color: var(--jm-reader-bar);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--jm-reader-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out),
+    visibility 0s linear 0s;
+}
+
+.reader-header.is-hidden {
+  opacity: 0;
+  transform: translateY(-100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out),
+    visibility 0s linear 180ms;
 }
 
 .header-title {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 14px;
+  font-size: var(--jm-fs-body);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 60%;
+  max-width: 58%;
   min-width: 0;
 }
 
 .comic-name {
   font-weight: 600;
-  color: #fff;
+  color: var(--jm-reader-text);
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
 }
 
 .chapter-name {
-  color: #9499a0;
-  font-size: 13px;
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
@@ -997,47 +1128,59 @@ onUnmounted(() => {
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .action-btn {
   background: transparent;
   border: none;
-  color: #9499a0;
-  padding: 6px;
-  border-radius: 6px;
+  color: var(--jm-reader-text-2);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--jm-r-sm);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 120ms ease;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 @media (pointer: coarse) {
   .action-btn {
-    min-width: 36px;
-    min-height: 36px;
+    width: 40px;
+    height: 40px;
   }
 }
 
 .action-btn:hover {
-  color: #fff;
-  background-color: rgba(255, 255, 255, 0.1);
+  color: var(--jm-reader-text);
+  background-color: var(--jm-reader-hover);
+}
+
+.action-btn:active {
+  transform: scale(0.92);
 }
 
 .action-btn.active {
-  color: #fb7299;
+  color: var(--jm-brand);
+  background-color: rgba(251, 114, 153, 0.14);
 }
 
 .action-btn.close-btn:hover {
   color: #fff;
-  background-color: #e53935;
+  background-color: var(--jm-danger);
 }
 
 /* Body */
 .reader-body {
   flex: 1 1 0;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   position: relative;
   /* 翻页热区只在正文内叠放，不能拦截浮层控件的点击。 */
@@ -1046,7 +1189,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: #18191c;
+  background-color: var(--jm-reader-bg);
 }
 
 .reader-loading,
@@ -1056,16 +1199,20 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   height: 100%;
+  padding: 24px;
 }
 
 .reader-loading-text {
-  margin-top: 0.75rem;
-  color: #9ca3af;
+  margin-top: 12px;
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-sm);
 }
 
 .reader-error-text {
-  margin-bottom: 0.75rem;
-  color: #f87171;
+  margin-bottom: 12px;
+  color: var(--jm-danger);
+  font-size: var(--jm-fs-body);
+  text-align: center;
 }
 
 /* Image states */
@@ -1080,13 +1227,14 @@ onUnmounted(() => {
   width: 100%;
   max-width: 800px;
   height: 480px;
-  background-color: #222427;
-  border-radius: 6px;
+  background-color: var(--jm-reader-surface);
+  border-radius: var(--jm-r-sm);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #61666d;
-  font-size: 13px;
+  color: var(--jm-reader-text-3);
+  font-size: var(--jm-fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .image-error {
@@ -1094,12 +1242,14 @@ onUnmounted(() => {
   gap: 12px;
   padding: 24px;
   box-sizing: border-box;
-  color: #f0b5bb;
+  color: var(--jm-reader-text);
+  border: 1px solid var(--jm-danger-border);
   text-align: center;
 }
 
 .image-error small {
   max-width: 100%;
+  color: var(--jm-reader-text-2);
   overflow-wrap: anywhere;
 }
 
@@ -1109,8 +1259,7 @@ onUnmounted(() => {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  background-color: #18191c;
-  /* 惯性滚动与滚动链交给浏览器，避免整页跟着弹动 */
+  background-color: var(--jm-reader-bg);
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -1119,16 +1268,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 页与页之间不留缝：日漫跨页图需要连续排列 */
   margin: 0;
   padding: 0;
 }
 
-/*
- * 滚动模式的图片宽度：始终铺满容器宽度，高度按原始比例。
- * 漫画页通常窄于屏幕（尤其是条漫），若按 contain 处理会左右留黑边、
- * 字变小；按宽度铺满才是滚动阅读的正确排版。
- */
 .scroll-page .reader-img {
   display: block;
   width: 100%;
@@ -1143,12 +1286,6 @@ onUnmounted(() => {
   max-width: none;
 }
 
-/*
- * 预留了高度的页（`pageSizes` 有该页尺寸）：盒子高度已由 aspect-ratio 定死，
- * 图片和骨架都按盒子尺寸收进来。正常情况下图片比例与盒子一致、看不出差别；
- * 尺寸表与文件不符时（归档被外部替换）退化为等比缩放，不会撑破盒子把
- * 后续页面顶偏——布局稳定才是这套机制的意义。
- */
 .scroll-page.page-sized .reader-img,
 .scroll-page.page-sized .image-skeleton,
 .scroll-page.page-sized .scroll-page-placeholder {
@@ -1166,8 +1303,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #61666d;
-  font-size: 13px;
+  color: var(--jm-reader-text-3);
+  font-size: var(--jm-fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Paginated Viewer */
@@ -1191,11 +1329,13 @@ onUnmounted(() => {
   z-index: 20;
   cursor: pointer;
   opacity: 0;
-  transition: opacity 150ms ease;
+  transition: opacity var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.click-zone:hover {
-  opacity: 1;
+@media (hover: hover) {
+  .click-zone:hover {
+    opacity: 1;
+  }
 }
 
 .click-prev {
@@ -1221,14 +1361,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10px;
+  padding: 0;
   gap: 8px;
   touch-action: none;
   user-select: none;
 }
 
 .paginated-content.animating {
-  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform var(--jm-dur-base) var(--jm-ease-out);
 }
 
 .page-frame {
@@ -1237,10 +1377,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.page-frame {
-  transition: transform 140ms ease-out;
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
   will-change: transform;
 }
 
@@ -1279,16 +1416,37 @@ onUnmounted(() => {
   max-height: none;
 }
 
-/* Footer */
+/* Footer：绝对定位悬浮叠层，显隐不触发正文重排 */
 .reader-footer {
-  flex: 0 0 54px;
-  background-color: #18191c;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 16;
+  height: calc(54px + env(safe-area-inset-bottom, 0px));
+  padding: 0 14px env(safe-area-inset-bottom, 0px);
+  background-color: var(--jm-reader-bar);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--jm-reader-line);
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 0 16px;
   gap: 2px;
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out),
+    visibility 0s linear 0s;
+}
+
+.reader-footer.is-hidden {
+  opacity: 0;
+  transform: translateY(100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out),
+    visibility 0s linear 180ms;
 }
 
 .footer-controls {
@@ -1300,7 +1458,7 @@ onUnmounted(() => {
 
 .page-slider-area {
   flex: 1 1 0;
-  max-width: 480px;
+  max-width: 520px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1319,31 +1477,58 @@ onUnmounted(() => {
 }
 
 .page-slider :deep(.n-slider-rail__fill) {
-  background-color: #fb7299;
+  background-color: var(--jm-brand);
 }
 
 .page-slider :deep(.n-slider-handle) {
   width: 18px;
   height: 18px;
   border: 2px solid #fff;
-  background-color: #fb7299;
+  background-color: var(--jm-brand);
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
   transition:
-    transform 120ms ease,
-    box-shadow 120ms ease;
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    box-shadow var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .page-slider :deep(.n-slider-handle:hover),
 .page-slider :deep(.n-slider-handle:active) {
   transform: scale(1.2);
-  box-shadow: 0 0 10px rgba(251, 114, 153, 0.8);
+  box-shadow: 0 0 10px rgba(251, 114, 153, 0.75);
 }
 
 .page-indicator {
-  font-size: 13px;
-  color: #9499a0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 10px;
+  background: var(--jm-reader-elevated);
+  border: 1px solid var(--jm-reader-line);
+  border-radius: var(--jm-r-pill);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--jm-reader-text-2);
   white-space: nowrap;
-  font-family: monospace;
+  cursor: pointer;
+  transition:
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.page-indicator:hover {
+  border-color: var(--jm-reader-line-strong);
+  color: var(--jm-reader-text);
+}
+
+.page-indicator:active {
+  transform: scale(0.95);
+}
+
+.page-indicator svg {
+  color: var(--jm-brand);
 }
 
 .page-indicator strong {
@@ -1357,43 +1542,30 @@ onUnmounted(() => {
     left: 0 !important;
     width: 100vw !important;
     height: 100vh !important;
+    height: 100dvh !important;
     border-radius: 0 !important;
     box-shadow: none !important;
   }
 
-  .reader-header {
-    height: calc(48px + env(safe-area-inset-top, 0px)) !important;
-    padding-top: max(env(safe-area-inset-top, 0px), 8px) !important;
-    padding-left: 12px !important;
-    padding-right: 12px !important;
-  }
-
-  .reader-footer {
-    height: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
-    padding-bottom: max(env(safe-area-inset-bottom, 0px), 8px) !important;
-    padding-left: 12px !important;
-    padding-right: 12px !important;
-  }
-
   .comic-name {
-    max-width: 150px !important;
-    font-size: 13px !important;
+    max-width: 140px !important;
+    font-size: var(--jm-fs-sm) !important;
   }
 
   .chapter-name {
-    font-size: 12px !important;
-    max-width: 100px !important;
+    font-size: var(--jm-fs-xs) !important;
+    max-width: 96px !important;
   }
 
   .page-slider-area {
     max-width: 100% !important;
     width: 100%;
-    gap: 12px !important;
+    gap: 10px !important;
   }
 
   .page-slider :deep(.n-slider-handle) {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
   }
 
   .footer-controls {

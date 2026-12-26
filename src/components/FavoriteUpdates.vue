@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onDeactivated, ref } from 'vue'
 import { commands } from '../bindings.ts'
+import JmIcon from './JmIcon.vue'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
@@ -197,28 +198,58 @@ async function enqueue() {
 </script>
 
 <template>
-  <button type="button" class="jm-btn updates-entry" :disabled="disabled" @click="open">查看新话</button>
+  <button type="button" class="updates-entry" :disabled="disabled" @click="open">
+    <JmIcon name="sparkle" :size="15" variant="duotone" aria-hidden="true" />
+    <span>查看新话</span>
+  </button>
   <Teleport to="body">
     <div v-if="opened" class="updates-backdrop" @click.self="close" @keydown.esc.stop="close">
       <section class="updates-sheet" role="dialog" aria-modal="true" :aria-label="`${label}的新话`">
-        <header>
-          <h2>{{ label }} · 新话</h2>
-          <button type="button" class="jm-btn" @click="close">关闭</button>
+        <header class="updates-header">
+          <div class="updates-heading">
+            <JmIcon name="sparkle" :size="18" variant="duotone" class="updates-heading-icon" />
+            <h2>{{ label }} · 新话</h2>
+          </div>
+          <button type="button" class="updates-close" aria-label="关闭" @click="close">
+            <JmIcon name="close" :size="18" aria-hidden="true" />
+          </button>
         </header>
-        <p v-if="status" role="status">{{ status }}</p>
+
+        <p v-if="status" class="updates-status" role="status">
+          <JmIcon v-if="busy" name="refresh" :size="14" class="jm-spin" />
+          <span>{{ status }}</span>
+        </p>
         <p v-if="failure" class="updates-error" role="alert">{{ failure }}</p>
-        <div v-if="pendingBooks.length" class="updates-list">
-          <section v-for="[id, book] in pendingBooks" :key="id">
-            <strong>{{ book.title }}</strong>
-            <label v-for="chapter in book.pending" :key="chapter.id">
-              <input v-model="selected" type="checkbox" :value="favoriteChapterKey(id, chapter.id)" :disabled="busy" />
-              {{ chapter.title }}
+
+        <div v-if="pendingBooks.length" class="updates-list jm-scroll">
+          <section v-for="[id, book] in pendingBooks" :key="id" class="updates-book">
+            <strong class="updates-book-title">{{ book.title }}</strong>
+            <label
+              v-for="chapter in book.pending"
+              :key="chapter.id"
+              class="updates-chapter"
+              :class="{ 'is-checked': selected.includes(favoriteChapterKey(id, chapter.id)) }">
+              <input
+                v-model="selected"
+                type="checkbox"
+                class="updates-check-input"
+                :value="favoriteChapterKey(id, chapter.id)"
+                :disabled="busy" />
+              <span class="updates-check-box" aria-hidden="true">
+                <JmIcon v-if="selected.includes(favoriteChapterKey(id, chapter.id))" name="check" :size="13" />
+              </span>
+              <span class="updates-chapter-title">{{ chapter.title }}</span>
             </label>
           </section>
         </div>
-        <p v-else-if="!busy && snapshot && !failure">暂无待下载的新话</p>
-        <footer>
+        <div v-else-if="!busy && snapshot && !failure" class="updates-empty">
+          <JmIcon name="circle-check" :size="24" variant="duotone" />
+          <span>暂无待下载的新话</span>
+        </div>
+
+        <footer class="updates-footer">
           <button type="button" class="jm-btn" :disabled="busy" @click="check">
+            <JmIcon name="refresh" :size="16" :class="{ 'jm-spin': busy }" />
             {{ invalidRecord ? '重新建立基准' : '重新检查' }}
           </button>
           <button
@@ -227,6 +258,7 @@ async function enqueue() {
             class="jm-btn is-primary"
             :disabled="busy || !selected.length"
             @click="enqueue">
+            <JmIcon name="download" :size="16" />
             下载所选（{{ selected.length }}）
           </button>
         </footer>
@@ -237,8 +269,39 @@ async function enqueue() {
 
 <style scoped>
 .updates-entry {
+  display: inline-flex;
+  height: 34px;
   flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 0 13px;
+  color: var(--jm-brand-text-deep);
+  border: 1px solid var(--jm-brand-border);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-brand-soft);
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
+
+.updates-entry:hover:not(:disabled) {
+  background: var(--jm-brand-tint);
+}
+
+.updates-entry:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.updates-entry:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .updates-backdrop {
   position: fixed;
   top: 0;
@@ -246,55 +309,239 @@ async function enqueue() {
   bottom: 0;
   left: 0;
   z-index: 1700;
-  background: #0006;
+  background: var(--jm-backdrop);
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  animation: updates-fade-in var(--jm-dur-base) var(--jm-ease-out);
 }
+
 .updates-sheet {
   width: min(100%, 600px);
   max-height: 82vh;
+  max-height: 82dvh;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 16px calc(16px + var(--safe-bottom));
+  padding: 14px 16px calc(16px + var(--safe-bottom));
   background: var(--jm-surface);
-  border-radius: 18px 18px 0 0;
+  border: 1px solid var(--jm-line);
+  border-bottom: 0;
+  border-radius: var(--jm-r-xl) var(--jm-r-xl) 0 0;
+  box-shadow: var(--jm-shadow-modal);
   color: var(--jm-text);
+  animation: updates-sheet-in var(--jm-dur-slow) var(--jm-ease-out);
 }
-.updates-sheet header,
-.updates-sheet footer {
+
+@keyframes updates-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes updates-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+.updates-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--jm-line);
 }
-.updates-sheet h2 {
-  font-size: 16px;
-  margin: 0;
+
+.updates-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
 }
-.updates-sheet p {
+
+.updates-heading-icon {
+  flex: 0 0 auto;
+  color: var(--jm-brand);
+}
+
+.updates-header h2 {
   margin: 0;
+  overflow: hidden;
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.updates-close {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  color: var(--jm-text-2);
+  border: 0;
+  border-radius: var(--jm-r-sm);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.updates-close:hover {
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
+}
+
+.updates-close:active {
+  transform: scale(0.93);
+}
+
+.updates-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--jm-text-2);
+  border-radius: var(--jm-r-sm);
+  background: var(--jm-sunken);
   font-size: var(--jm-fs-sm);
+  font-variant-numeric: tabular-nums;
 }
+
 .updates-error {
-  color: var(--jm-danger, #b42336);
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--jm-danger);
+  border: 1px solid var(--jm-danger-border);
+  border-radius: var(--jm-r-sm);
+  background: var(--jm-danger-soft);
+  font-size: var(--jm-fs-sm);
   overflow-y: auto;
   max-height: 20vh;
 }
+
 .updates-list {
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0;
 }
-.updates-list section {
+
+.updates-book {
   display: grid;
-  padding: 8px 0;
+  padding: 10px 12px;
   gap: 4px;
-  border-bottom: 1px solid var(--jm-line);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-bg);
 }
-.updates-list label {
+
+.updates-book-title {
+  padding-bottom: 4px;
+  color: var(--jm-text);
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
+}
+
+.updates-chapter {
+  position: relative;
   display: flex;
   align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-radius: var(--jm-r-sm);
+  cursor: pointer;
+  transition: background-color var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.updates-chapter:hover {
+  background: var(--jm-surface);
+}
+
+.updates-chapter.is-checked {
+  background: var(--jm-brand-soft);
+}
+
+.updates-check-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.updates-check-box {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: #fff;
+  border: 1.5px solid var(--jm-line-strong);
+  border-radius: var(--jm-r-xs);
+  background: var(--jm-surface);
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.updates-chapter.is-checked .updates-check-box {
+  border-color: var(--jm-brand);
+  background: var(--jm-brand);
+}
+
+.updates-check-input:focus-visible + .updates-check-box {
+  box-shadow: 0 0 0 3px var(--jm-brand-tint);
+}
+
+.updates-chapter-title {
+  min-width: 0;
+  color: var(--jm-text);
+  font-size: var(--jm-fs-body);
+  font-weight: 500;
+}
+
+.updates-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  min-height: 38px;
+  padding: 28px 16px;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-body);
+}
+
+.updates-empty svg {
+  color: var(--jm-success);
+}
+
+.updates-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--jm-line);
+}
+
+.updates-footer .jm-btn {
+  flex: 1 1 0;
+}
+
+@media (pointer: coarse) {
+  .updates-close {
+    width: 42px;
+    height: 42px;
+  }
 }
 </style>

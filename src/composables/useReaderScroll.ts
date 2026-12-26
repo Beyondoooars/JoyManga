@@ -353,7 +353,11 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 2
     if (direction === 1 && atBottom && onBoundaryChapter?.(1)) return
     if (direction === -1 && atTop && onBoundaryChapter?.(-1)) return
-    container.scrollBy({ top: direction * container.clientHeight * 0.85, behavior: 'smooth' })
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    container.scrollBy({ top: direction * container.clientHeight * 0.85, behavior: reducedMotion ? 'auto' : 'smooth' })
   }
 
   function resetScrollState(clearMeasuredSizes = false) {

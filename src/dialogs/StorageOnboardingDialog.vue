@@ -99,17 +99,17 @@ onBeforeUnmount(clearAuthorizationWatcher)
     <section class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-header">
         <h2 id="onboarding-title">
-          <JmIcon name="folder-open" :size="20" aria-hidden="true" />
+          <JmIcon name="folder-open" :size="19" variant="duotone" aria-hidden="true" />
           选择漫画保存位置
         </h2>
         <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false">
-          <JmIcon name="close" :size="20" aria-hidden="true" />
+          <JmIcon name="close" :size="18" aria-hidden="true" />
         </button>
       </header>
       <div class="onboarding-body">
         <div v-if="publicStorageAvailable" class="onboarding-option">
           <h3>
-            <JmIcon name="shield-check" :size="18" aria-hidden="true" />
+            <JmIcon name="shield-check" :size="18" variant="duotone" aria-hidden="true" />
             公共下载（推荐）
           </h3>
           <p>
@@ -146,7 +146,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
 
 <style scoped>
 .onboarding-shell {
-  width: min(520px, calc(100vw - 40px));
+  width: min(500px, calc(100vw - 28px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -154,23 +154,23 @@ onBeforeUnmount(clearAuthorizationWatcher)
   background: var(--jm-surface);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-xl);
-  box-shadow: 0 16px 56px rgb(23 24 28 / 16%);
+  box-shadow: var(--jm-shadow-modal);
 }
 .onboarding-header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 24px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--jm-line);
 }
 .onboarding-header h2 {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin: 0;
-  font-size: 20px;
-  font-weight: 650;
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
 }
 .onboarding-header h2 svg {
   color: var(--jm-brand);
@@ -178,18 +178,25 @@ onBeforeUnmount(clearAuthorizationWatcher)
 .onboarding-close {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--jm-r-sm);
   background: transparent;
   color: var(--jm-text-2);
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 .onboarding-close:hover {
-  background: var(--jm-sunken);
-  color: var(--jm-text);
+  background: var(--jm-brand-soft);
+  color: var(--jm-brand);
+}
+.onboarding-close:active {
+  transform: scale(0.93);
 }
 .onboarding-close:focus-visible {
   outline: 2px solid var(--jm-brand);
@@ -198,12 +205,12 @@ onBeforeUnmount(clearAuthorizationWatcher)
 .onboarding-body {
   display: grid;
   gap: 12px;
-  padding: 20px 24px;
+  padding: 16px 18px;
 }
 .onboarding-option {
   padding: 12px 14px;
   border: 1px solid var(--jm-line);
-  border-radius: 10px;
+  border-radius: var(--jm-r-md);
   background: var(--jm-sunken);
 }
 .onboarding-option h3 {
@@ -211,8 +218,8 @@ onBeforeUnmount(clearAuthorizationWatcher)
   align-items: center;
   gap: 8px;
   margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
 }
 .onboarding-option h3 svg {
   color: var(--jm-brand);
@@ -220,36 +227,51 @@ onBeforeUnmount(clearAuthorizationWatcher)
 .onboarding-option p {
   margin: 0;
   color: var(--jm-text-2);
-  font-size: 14px;
+  font-size: var(--jm-fs-sm);
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .onboarding-option p strong {
   color: var(--jm-text);
+  font-family: var(--jm-font-mono);
 }
 .onboarding-footer {
   display: grid;
   gap: 10px;
-  padding: 16px 24px calc(16px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 18px calc(14px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--jm-line);
 }
 .onboarding-footer :deep(.n-button) {
   min-height: 44px;
 }
 .onboarding-skip {
-  min-height: 40px;
+  min-height: 38px;
   border: 0;
+  border-radius: var(--jm-r-sm);
   background: transparent;
-  color: var(--jm-text-2);
-  font-size: 14px;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-sm);
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 .onboarding-skip:not(:disabled):hover {
   color: var(--jm-text);
 }
+.onboarding-skip:not(:disabled):active {
+  transform: scale(0.97);
+}
 .onboarding-skip:focus-visible {
   outline: 2px solid var(--jm-brand);
   outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .onboarding-close {
+    width: 42px;
+    height: 42px;
+  }
 }
 @media (max-width: 600px) {
   .onboarding-shell {

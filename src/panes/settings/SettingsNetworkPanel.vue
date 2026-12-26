@@ -477,6 +477,7 @@ async function checkNetwork() {
 .speed-result strong {
   flex-shrink: 0;
   color: var(--jm-brand);
+  font-variant-numeric: tabular-nums;
 }
 
 .speed-error {
@@ -505,6 +506,7 @@ async function checkNetwork() {
   justify-content: space-between;
   gap: 8px;
   font-size: var(--jm-fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .probe p {

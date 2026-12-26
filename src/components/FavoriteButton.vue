@@ -94,10 +94,10 @@ async function act() {
   background: var(--jm-surface);
   cursor: pointer;
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 120ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .favorite-button.is-labeled {
@@ -114,28 +114,28 @@ async function act() {
   padding: 0;
   border-color: transparent;
   border-radius: var(--jm-r-pill);
-  background: rgba(255, 255, 255, 0.86);
-  box-shadow: 0 2px 8px rgba(23, 24, 28, 0.16);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 2px 8px rgba(15, 17, 21, 0.16);
   backdrop-filter: blur(6px);
 }
 
 .favorite-button.is-selected {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.42);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
 .favorite-button.is-icon.is-selected {
   background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 2px 10px rgba(251, 114, 153, 0.35);
+  box-shadow: 0 2px 10px rgba(251, 114, 153, 0.32);
 }
 
-.favorite-button:hover {
+.favorite-button:hover:not(:disabled) {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.42);
+  border-color: var(--jm-brand-border);
 }
 
-.favorite-button:active {
+.favorite-button:active:not(:disabled) {
   transform: scale(0.94);
 }
 

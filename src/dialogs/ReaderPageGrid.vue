@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import JmIcon from '../components/JmIcon.vue'
 import { thumbnailUrlFor } from '../utils/imageCache.ts'
 
 const props = defineProps<{ paths: string[]; page: number }>()
@@ -72,9 +73,15 @@ onBeforeUnmount(() => {
 
 <template>
   <aside class="page-explorer" aria-label="本章页面">
-    <header>
-      <strong>本章页面</strong>
-      <button type="button" @click="emit('close')">关闭</button>
+    <header class="explorer-header">
+      <div class="explorer-title">
+        <JmIcon name="layout-grid" :size="15" variant="duotone" />
+        <strong>本章页面</strong>
+        <span>共 {{ paths.length }} 页</span>
+      </div>
+      <button type="button" class="explorer-close" aria-label="关闭页面预览" @click="emit('close')">
+        <JmIcon name="close" :size="17" aria-hidden="true" />
+      </button>
     </header>
     <div ref="viewport" class="page-viewport" @scroll.passive="onScroll">
       <div class="page-spacer" :style="{ height: rows * rowHeight + 'px' }">
@@ -106,40 +113,90 @@ onBeforeUnmount(() => {
 <style scoped>
 .page-explorer {
   position: absolute;
-  z-index: 22;
-  bottom: calc(52px + env(safe-area-inset-bottom, 0px));
-  right: 8px;
-  left: 8px;
+  z-index: 24;
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  right: 10px;
+  left: 10px;
   max-width: 620px;
   margin: auto;
-  padding: 8px;
-  background: #252934;
-  color: #fff;
-  border: 1px solid #444957;
-  border-radius: 12px;
+  padding: 10px;
+  background: var(--jm-reader-surface);
+  color: var(--jm-reader-text);
+  border: 1px solid var(--jm-reader-line-strong);
+  border-radius: var(--jm-r-lg);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+  animation: explorer-pop-in 180ms var(--jm-ease-out);
 }
-.page-explorer header {
+
+@keyframes explorer-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+.explorer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 4px;
-  font-size: 14px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid var(--jm-reader-line);
 }
-.page-explorer header button {
-  padding: 8px;
-  background: none;
-  color: #fff;
+
+.explorer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--jm-fs-body);
+}
+
+.explorer-title svg {
+  color: var(--jm-brand);
+}
+
+.explorer-title span {
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-close {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  place-items: center;
+  background: transparent;
+  color: var(--jm-reader-text-2);
   border: 0;
-  font: inherit;
+  border-radius: var(--jm-r-sm);
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
+
+.explorer-close:hover {
+  color: #fff;
+  background: var(--jm-reader-hover);
+}
+
+.explorer-close:active {
+  transform: scale(0.92);
+}
+
 .page-viewport {
   height: min(48vh, 460px);
+  margin-top: 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
 .page-spacer {
   position: relative;
 }
+
 .page-grid {
   position: absolute;
   left: 0;
@@ -147,35 +204,54 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+
 .page-tile {
   min-height: 0;
   min-width: 0;
-  margin: 3px;
+  margin: 4px;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   justify-items: center;
-  gap: 2px;
-  border: 2px solid transparent;
-  background: #181b21;
-  color: #fff;
-  border-radius: 6px;
-  padding: 4px;
+  gap: 3px;
+  border: 1.5px solid var(--jm-reader-line);
+  background: var(--jm-reader-bg);
+  color: var(--jm-reader-text);
+  border-radius: var(--jm-r-sm);
+  padding: 5px;
   cursor: pointer;
+  transition:
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
+
+.page-tile:active {
+  transform: scale(0.97);
+}
+
 .page-tile[aria-current='page'] {
   border-color: var(--jm-brand);
+  box-shadow: 0 0 0 1px var(--jm-brand-ring);
 }
+
 .page-tile img {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
+
 .page-number,
 .no-preview {
-  font-size: 12px;
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
+
+.page-tile[aria-current='page'] .page-number {
+  color: var(--jm-brand);
+  font-weight: 700;
+}
+
 .no-preview {
   align-self: center;
-  color: #c1c6ce;
+  color: var(--jm-reader-text-3);
 }
 </style>

@@ -151,7 +151,7 @@ async function createFolder() {
       <header class="storage-header">
         <h2 id="storage-title">选择漫画保存位置</h2>
         <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false">
-          <JmIcon name="close" :size="20" aria-hidden="true" />
+          <JmIcon name="close" :size="18" aria-hidden="true" />
         </button>
       </header>
       <div class="storage-scroll" role="region" aria-label="目录浏览" tabindex="0">
@@ -231,9 +231,9 @@ async function createFolder() {
 
 <style scoped>
 .storage-shell {
-  width: min(560px, calc(100vw - 40px));
-  height: min(640px, calc(100vh - 48px));
-  height: min(640px, calc(100dvh - 48px));
+  width: min(560px, calc(100vw - 28px));
+  height: min(640px, calc(100vh - 40px));
+  height: min(640px, calc(100dvh - 40px));
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -242,36 +242,43 @@ async function createFolder() {
   background: var(--jm-surface);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-xl);
-  box-shadow: 0 16px 56px rgb(23 24 28 / 16%);
+  box-shadow: var(--jm-shadow-modal);
 }
 .storage-header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 24px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--jm-line);
 }
 .storage-header h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 650;
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
 }
 .storage-close {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--jm-r-sm);
   background: transparent;
   color: var(--jm-text-2);
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 .storage-close:hover {
-  background: var(--jm-sunken);
-  color: var(--jm-text);
+  background: var(--jm-brand-soft);
+  color: var(--jm-brand);
+}
+.storage-close:active {
+  transform: scale(0.93);
 }
 .storage-close:focus-visible {
   outline: 2px solid var(--jm-brand);
@@ -283,8 +290,7 @@ async function createFolder() {
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  scrollbar-gutter: stable;
-  padding: 16px 24px;
+  padding: 16px 18px;
 }
 .storage-toolbar {
   display: flex;
@@ -300,12 +306,16 @@ async function createFolder() {
   min-height: 40px;
   padding: 0 14px;
   border: 1px solid var(--jm-line);
-  border-radius: 10px;
+  border-radius: var(--jm-r-sm);
   background: transparent;
   color: var(--jm-text);
   cursor: pointer;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--jm-fs-body);
+  font-weight: 600;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 .storage-back:disabled {
   color: var(--jm-text-3);
@@ -314,6 +324,10 @@ async function createFolder() {
 }
 .storage-back:not(:disabled):hover {
   background: var(--jm-sunken);
+  border-color: var(--jm-line-strong);
+}
+.storage-back:not(:disabled):active {
+  transform: scale(0.97);
 }
 .storage-back:focus-visible {
   outline: 2px solid var(--jm-brand);
@@ -324,7 +338,8 @@ async function createFolder() {
   min-width: 0;
   margin: 0;
   color: var(--jm-text-2);
-  font-size: 13px;
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -352,12 +367,15 @@ async function createFolder() {
   min-height: 48px;
   padding: 0 12px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--jm-r-sm);
   background: transparent;
   color: var(--jm-text);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--jm-fs-body);
   text-align: left;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 .storage-entry span {
   min-width: 0;
@@ -372,6 +390,10 @@ async function createFolder() {
 .storage-entry:not(:disabled):hover {
   background: var(--jm-sunken);
 }
+.storage-entry:not(:disabled):active {
+  background: var(--jm-brand-soft);
+  transform: scale(0.99);
+}
 .storage-entry:disabled {
   cursor: default;
 }
@@ -381,14 +403,14 @@ async function createFolder() {
 }
 .storage-empty {
   margin: 8px 0;
-  color: var(--jm-text-2);
-  font-size: 14px;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-body);
 }
 .storage-footer {
   flex: 0 0 auto;
   display: grid;
   gap: 12px;
-  padding: 16px 24px;
+  padding: 14px 18px;
   border-top: 1px solid var(--jm-line);
   background: var(--jm-surface);
 }
@@ -407,20 +429,22 @@ async function createFolder() {
   gap: 12px;
 }
 .storage-actions :deep(.n-button) {
-  min-height: 40px;
+  min-height: 42px;
+}
+@media (pointer: coarse) {
+  .storage-close {
+    width: 42px;
+    height: 42px;
+  }
 }
 @media (max-width: 600px) {
   .storage-shell {
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    max-height: 100vh;
-    max-height: 100dvh;
-    border: 0;
-    border-radius: 0;
+    width: calc(100vw - 20px);
+    height: min(640px, calc(100vh - 32px));
+    height: min(640px, calc(100dvh - 32px));
   }
   .storage-header {
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+    padding: 12px 16px;
   }
   .storage-scroll {
     padding: 12px 16px;
@@ -430,15 +454,15 @@ async function createFolder() {
   }
   .storage-actions {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: 1fr 1fr;
   }
   .storage-actions :deep(.n-button),
   .storage-back {
-    min-height: 48px;
+    min-height: 44px;
   }
   .storage-create :deep(.n-input),
   .storage-jump :deep(.n-input) {
-    min-height: 48px;
+    min-height: 44px;
   }
 }
 </style>

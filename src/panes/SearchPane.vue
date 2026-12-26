@@ -420,10 +420,14 @@ function changeFilters(language: LanguageFilter, tag: SearchContentTag | null) {
   void loadPage(1)
 }
 
-function changeContentTag(event: Event) {
-  const id = (event.target as HTMLSelectElement).value
+function selectContentTag(id: string) {
   changeFilters(languageFilter.value, contentTagOptions.value.find((tag) => tag.id === id) ?? null)
 }
+
+const contentTagSelectOptions = computed(() => [
+  { label: '所有标签', value: '' },
+  ...contentTagOptions.value.map((tag) => ({ label: tag.label, value: tag.id })),
+])
 
 function clearFilter() {
   changeFilters('all', null)
@@ -441,6 +445,7 @@ function goToPage(page: number) {
     <!-- 搜索区：常驻顶部，输入时浮出历史 -->
     <div class="search-zone">
       <div class="search-field">
+        <JmIcon name="search" :size="17" class="search-lead-icon" aria-hidden="true" />
         <input
           v-model="searchInput"
           class="search-input"
@@ -458,7 +463,7 @@ function goToPage(page: number) {
           class="search-clear"
           aria-label="清空搜索"
           @click="clearSearch">
-          <JmIcon name="close" :size="16" />
+          <JmIcon name="close" :size="15" />
         </button>
       </div>
 
@@ -481,7 +486,7 @@ function goToPage(page: number) {
               :aria-label="`删除搜索记录 ${hist}`"
               @mousedown.stop.prevent
               @click.stop="removeHistoryItem(hist)">
-              ×
+              <JmIcon name="close" :size="13" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -531,13 +536,24 @@ function goToPage(page: number) {
               <span class="filter-hint">本地判断</span>
             </div>
             <div v-if="contentTagOptions.length > 0 || isFiltering" class="filter-row">
-              <label v-if="contentTagOptions.length > 0" class="tag-filter">
-                内容标签
-                <select :value="contentTag?.id ?? ''" title="来自已加载结果的分类与标题标记" @change="changeContentTag">
-                  <option value="">所有标签</option>
-                  <option v-for="tag in contentTagOptions" :key="tag.id" :value="tag.id">{{ tag.label }}</option>
-                </select>
-              </label>
+              <n-popselect
+                v-if="contentTagOptions.length > 0"
+                :value="contentTag?.id ?? ''"
+                :options="contentTagSelectOptions"
+                trigger="click"
+                size="small"
+                scrollable
+                @update:value="selectContentTag">
+                <button
+                  type="button"
+                  class="tag-select-pill"
+                  :class="{ 'is-active': !!contentTag }"
+                  title="来自已加载结果的分类与标题标记"
+                  aria-label="选择内容标签">
+                  <span class="jm-truncate">{{ contentTag ? `标签 · ${contentTag.label}` : '内容标签 · 全部' }}</span>
+                  <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
+                </button>
+              </n-popselect>
               <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">清除筛选</button>
             </div>
             <p v-if="currentSession.streamCount > 1" class="result-warning">
@@ -550,8 +566,8 @@ function goToPage(page: number) {
             <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
             <strong>搜索失败</strong>
             <p>{{ fatalError }}</p>
-            <div class="empty-actions">
-              <button type="button" class="jm-link" @click="startSearch(committedKeyword, committedSort, searchPage)">
+            <div class="jm-empty-actions">
+              <button type="button" class="jm-btn" @click="startSearch(committedKeyword, committedSort, searchPage)">
                 重试
               </button>
             </div>
@@ -562,7 +578,7 @@ function goToPage(page: number) {
               <div v-for="n in 6" :key="n" class="skeleton-card">
                 <div class="jm-skeleton skeleton-cover"></div>
                 <div class="jm-skeleton skeleton-line"></div>
-                <div class="jm-skeleton skeleton-line is-short"></div>
+                <div class="jm-skeleton skeleton-line short"></div>
               </div>
             </div>
 
@@ -582,39 +598,44 @@ function goToPage(page: number) {
             </div>
 
             <div v-else-if="isFiltering" class="jm-empty">
+              <div class="jm-empty-icon is-muted"><JmIcon name="filter" :size="28" variant="duotone" /></div>
               <strong v-if="isExhausted">没有符合「{{ filterLabel }}」的作品</strong>
               <strong v-else>本页暂无符合「{{ filterLabel }}」的作品</strong>
               <p v-if="isExhausted">「{{ committedKeyword }}」的搜索结果已到末尾，可以清除筛选查看全部。</p>
               <p v-else>筛选只作用于已加载的结果，可以继续加载下一页。</p>
               <p v-if="hiddenUnknownCount > 0">另有 {{ hiddenUnknownCount }} 部语言未识别，已隐藏。</p>
-              <div v-if="!isExhausted" class="empty-actions">
-                <button type="button" class="jm-link" @click="goToPage(searchPage + 1)">继续加载</button>
+              <div class="jm-empty-actions">
+                <button v-if="!isExhausted" type="button" class="jm-btn is-primary" @click="goToPage(searchPage + 1)">
+                  继续加载
+                </button>
+                <button type="button" class="jm-btn" @click="clearFilter">清除筛选</button>
               </div>
             </div>
 
             <div v-else class="jm-empty">
+              <div class="jm-empty-icon is-muted"><JmIcon name="search" :size="28" variant="duotone" /></div>
               <strong>没有匹配的结果</strong>
               <p>「{{ committedKeyword }}」没有找到漫画，试试更短的关键词或换个说法。</p>
             </div>
 
             <p v-if="pageIsPartial && isFiltering" class="page-hint">可继续加载更多匹配的作品</p>
 
-            <nav v-if="hasNextPage || searchPage > 1" class="pager" aria-label="搜索结果分页">
+            <nav v-if="hasNextPage || searchPage > 1" class="jm-pager" aria-label="搜索结果分页">
               <button
                 type="button"
-                class="pager-btn"
+                class="jm-pager-btn"
                 :disabled="searchPage <= 1 || searching"
                 aria-label="上一页"
                 @click="goToPage(searchPage - 1)">
                 <JmIcon name="arrow-left" :size="17" />
               </button>
-              <span class="pager-info">
+              <span class="jm-pager-info">
                 <template v-if="isExhausted">{{ searchPage }} / {{ pageCount }}</template>
                 <template v-else>第 {{ searchPage }} 页</template>
               </span>
               <button
                 type="button"
-                class="pager-btn"
+                class="jm-pager-btn"
                 :disabled="!hasNextPage || searching"
                 aria-label="下一页"
                 @click="goToPage(searchPage + 1)">
@@ -650,20 +671,30 @@ function goToPage(page: number) {
   height: 44px;
   align-items: center;
   gap: 8px;
-  padding: 0 14px;
+  padding: 0 12px 0 13px;
   border: 1px solid transparent;
   border-radius: var(--jm-r-md);
   background: var(--jm-sunken);
   transition:
-    background-color 180ms ease,
-    border-color 180ms ease,
-    box-shadow 180ms ease;
+    background-color var(--jm-dur-base) var(--jm-ease-out),
+    border-color var(--jm-dur-base) var(--jm-ease-out),
+    box-shadow var(--jm-dur-base) var(--jm-ease-out);
+}
+
+.search-lead-icon {
+  flex: 0 0 auto;
+  color: var(--jm-text-3);
+  transition: color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .search-field:focus-within {
   border-color: var(--jm-brand);
   background: var(--jm-surface);
-  box-shadow: 0 0 0 3px rgba(251, 114, 153, 0.14);
+  box-shadow: 0 0 0 3px var(--jm-brand-tint);
+}
+
+.search-field:focus-within .search-lead-icon {
+  color: var(--jm-brand);
 }
 
 .search-input {
@@ -675,7 +706,7 @@ function goToPage(page: number) {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 14.5px;
+  font-size: var(--jm-fs-body);
 }
 
 .search-input::placeholder {
@@ -688,16 +719,29 @@ function goToPage(page: number) {
 
 .search-clear {
   display: grid;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   flex: 0 0 auto;
   padding: 0;
-  color: var(--jm-text-3);
+  color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-pill);
   background: rgba(23, 24, 28, 0.06);
   place-items: center;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.search-clear:hover {
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
+}
+
+.search-clear:active {
+  transform: scale(0.9);
 }
 
 .history-panel {
@@ -710,6 +754,14 @@ function goToPage(page: number) {
   border-radius: var(--jm-r-lg);
   background: var(--jm-surface);
   box-shadow: var(--jm-shadow-2);
+  animation: history-pop-in 180ms var(--jm-ease-out);
+}
+
+@keyframes history-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .history-head {
@@ -767,7 +819,7 @@ function goToPage(page: number) {
 
 .history-remove {
   display: grid;
-  width: 28px;
+  width: 30px;
   height: 32px;
   padding: 0;
   color: var(--jm-text-3);
@@ -775,14 +827,16 @@ function goToPage(page: number) {
   border-radius: 0 var(--jm-r-pill) var(--jm-r-pill) 0;
   background: transparent;
   place-items: center;
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.history-remove:hover {
+.history-remove:hover,
+.history-remove:active {
   color: var(--jm-brand);
-  background: rgba(251, 114, 153, 0.14);
+  background: var(--jm-brand-tint);
 }
 
 .discover-scroll {
@@ -795,6 +849,7 @@ function goToPage(page: number) {
   flex-direction: column;
   gap: 10px;
   padding: 14px var(--jm-gutter) 12px;
+  border-bottom: 1px solid var(--jm-line);
   background: var(--jm-surface);
 }
 
@@ -809,7 +864,7 @@ function goToPage(page: number) {
   max-width: 70%;
   color: var(--jm-text);
   font-size: var(--jm-fs-title);
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.015em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -834,9 +889,9 @@ function goToPage(page: number) {
 }
 
 .sort-chip {
-  height: 30px;
+  height: 32px;
   flex: 0 0 auto;
-  padding: 0 12px;
+  padding: 0 13px;
   color: var(--jm-text-2);
   border: 1px solid transparent;
   border-radius: var(--jm-r-pill);
@@ -844,11 +899,20 @@ function goToPage(page: number) {
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.sort-chip:active {
+  transform: scale(0.96);
 }
 
 .sort-chip.is-active {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.28);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -862,32 +926,47 @@ function goToPage(page: number) {
 .filter-hint {
   margin-left: 2px;
   color: var(--jm-text-4);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
 }
 
-.tag-filter {
+.tag-select-pill {
   display: inline-flex;
-  min-width: 0;
+  height: 32px;
+  max-width: min(64vw, 16rem);
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 0 11px 0 12px;
   color: var(--jm-text-2);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-surface);
   font-size: var(--jm-fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.tag-filter select {
-  min-width: 0;
-  max-width: min(52vw, 15rem);
-  min-height: 30px;
-  padding: 0 8px;
-  color: inherit;
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-md);
-  background: var(--jm-surface);
-  font: inherit;
+.tag-select-pill:hover {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+}
+
+.tag-select-pill:active {
+  transform: scale(0.96);
+}
+
+.tag-select-pill.is-active {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
 }
 
 .sort-chip:focus-visible,
-.tag-filter select:focus-visible {
+.tag-select-pill:focus-visible {
   outline: 2px solid var(--jm-brand);
   outline-offset: 2px;
 }
@@ -906,78 +985,7 @@ function goToPage(page: number) {
   text-align: center;
 }
 
-.empty-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  margin-top: 10px;
-}
-
 .cover-grid {
   padding: 14px var(--jm-gutter) 8px;
-}
-
-.skeleton-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.skeleton-cover {
-  aspect-ratio: 3 / 4;
-  border-radius: var(--jm-r-md);
-}
-
-.skeleton-line {
-  height: 12px;
-  border-radius: 4px;
-}
-
-.skeleton-line.is-short {
-  width: 55%;
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  padding: 10px var(--jm-gutter) 24px;
-}
-
-.pager-btn {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  padding: 0;
-  color: var(--jm-text-2);
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-surface);
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    border-color 160ms ease;
-}
-
-.pager-btn:hover:not(:disabled) {
-  color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.4);
-}
-
-.pager-btn:disabled {
-  color: var(--jm-text-4);
-  cursor: default;
-}
-
-.pager-info {
-  min-width: 58px;
-  color: var(--jm-text-2);
-  font-size: var(--jm-fs-sm);
-  font-weight: 600;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 </style>

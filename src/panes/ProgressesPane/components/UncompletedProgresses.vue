@@ -256,6 +256,7 @@ async function cancelAll() {
   if (ids.length === 0) return
   // “全部取消”不可恢复，先二次确认；返回/Escape 与其他关闭路径都结束等待。
   const confirmed = await openDialogWithBack(dialog, {
+    tone: 'error',
     title: '取消全部任务？',
     content: `将取消 ${ids.length} 个未完成任务，并清理当前书库中这些任务尚未打包的临时图片；需要稍后继续请使用暂停。`,
     positiveText: '全部取消',
@@ -473,14 +474,21 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   align-items: center;
   gap: 4px;
   padding: 0 12px;
-  color: var(--jm-brand);
-  border: 1px solid rgba(251, 114, 153, 0.26);
+  color: var(--jm-brand-text-deep);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-brand-soft);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.batch-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .batch-btn:disabled {
@@ -489,14 +497,14 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 }
 
 .batch-btn.is-accent {
-  color: var(--jm-accent);
-  border-color: rgba(0, 174, 236, 0.26);
+  color: var(--jm-accent-deep);
+  border-color: var(--jm-accent-border);
   background: var(--jm-accent-soft);
 }
 
 .batch-btn.is-danger {
   color: var(--jm-danger);
-  border-color: rgba(222, 59, 59, 0.22);
+  border-color: var(--jm-danger-border);
   background: var(--jm-danger-soft);
 }
 
@@ -512,7 +520,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   align-items: center;
   padding: 0 4px;
   color: var(--jm-brand);
-  font-size: 11.5px;
+  font-size: var(--jm-fs-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -532,8 +540,8 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   cursor: pointer;
   touch-action: pan-y;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease;
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .task-card.is-selected {
@@ -542,7 +550,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 }
 
 .task-card.is-failed {
-  border-color: rgba(222, 59, 59, 0.24);
+  border-color: var(--jm-danger-border);
 }
 
 .task-head {
@@ -591,8 +599,8 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 .task-titles strong {
   overflow: hidden;
   color: var(--jm-text);
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -600,7 +608,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 .task-titles span {
   overflow: hidden;
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -631,8 +639,8 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 
 .task-action-btn {
   display: inline-flex;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
@@ -643,10 +651,17 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   background: var(--jm-surface);
   cursor: pointer;
   transition:
-    color 160ms ease,
-    border-color 160ms ease,
-    background-color 160ms ease,
-    transform 120ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+@media (pointer: coarse) {
+  .task-action-btn {
+    width: 36px;
+    height: 36px;
+  }
 }
 
 .task-action-btn:hover {
@@ -659,22 +674,22 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 }
 
 .task-action-btn.is-paused {
-  color: var(--jm-accent);
-  border-color: rgba(0, 194, 255, 0.35);
+  color: var(--jm-accent-deep);
+  border-color: var(--jm-accent-border);
   background: var(--jm-accent-soft);
 }
 
 .task-action-btn.is-failed {
   color: var(--jm-danger);
-  border-color: rgba(222, 59, 59, 0.35);
+  border-color: var(--jm-danger-border);
   background: var(--jm-danger-soft);
 }
 
 .task-indicator {
   flex: 0 0 auto;
   color: var(--jm-text-3);
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 10px;
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -689,7 +704,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 .task-error {
   margin-top: 9px;
   padding-top: 9px;
-  border-top: 1px dashed rgba(222, 59, 59, 0.2);
+  border-top: 1px dashed var(--jm-danger-border);
   color: var(--jm-danger);
   font-size: var(--jm-fs-xs);
   user-select: text;
@@ -697,8 +712,8 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 
 .task-failure-meta {
   color: var(--jm-text-2);
-  font-size: 10.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-2xs);
+  font-weight: 600;
 }
 
 .task-failure-meta + div {
@@ -722,12 +737,19 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   height: 30px;
   padding: 0 12px;
   color: var(--jm-danger);
-  border: 1px solid rgba(222, 59, 59, 0.24);
+  border: 1px solid var(--jm-danger-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.tiny-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .tiny-btn.is-ghost {

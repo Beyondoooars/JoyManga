@@ -63,31 +63,36 @@ defineExpose({ NInputRef })
 
 <style scoped>
 .float-label {
-  padding-inline: 0.25rem;
+  padding: 0 4px;
   background: transparent;
   color: var(--jm-text-3);
+  transform-origin: left center;
   pointer-events: none;
-  transition: all 200ms ease-in-out;
+  transition:
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    font-size var(--jm-dur-fast) var(--jm-ease-out),
+    color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .float-label.is-floating {
-  font-size: 0.75rem;
+  font-size: var(--jm-fs-2xs);
+  font-weight: 600;
 }
 
 .float-label.is-floating.size-tiny {
-  transform: translateY(-90%);
+  transform: translateY(-80%);
 }
 
 .float-label.is-floating.size-small {
-  transform: translateY(-120%);
+  transform: translateY(-95%);
 }
 
 .float-label.is-floating.size-medium {
-  transform: translateY(-140%);
+  transform: translateY(-108%);
 }
 
 .float-label.is-floating.size-large {
-  transform: translateY(-160%);
+  transform: translateY(-120%);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -111,6 +116,7 @@ defineExpose({ NInputRef })
 :deep(.n-input__input-el) {
   position: relative;
   z-index: 3;
+  padding-top: 8px;
 }
 
 :deep(.n-input--focus) .float-label,

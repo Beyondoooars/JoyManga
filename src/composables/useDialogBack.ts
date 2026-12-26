@@ -5,10 +5,16 @@ import { registerBackHandler } from './useAndroidBack.ts'
 type DialogCallback = (event: MouseEvent, dialog: DialogReactive) => boolean | void | Promise<boolean | void>
 type CancelCallback = (event: MouseEvent) => boolean | void
 
+export type DialogTone = 'warning' | 'error' | 'info' | 'success'
+
+type ManagedDialogApi = Pick<DialogApi, 'warning'> & Partial<Pick<DialogApi, 'error' | 'info' | 'success'>>
+
 export type BackHandledDialogOptions = Omit<
   DialogOptions,
   'onPositiveClick' | 'onNegativeClick' | 'onClose' | 'onMaskClick' | 'onEsc' | 'onAfterLeave'
 > & {
+  /** 语义分级：error 用于删除/重置等不可逆高危操作，info 用于常规确认，默认 warning */
+  tone?: DialogTone
   onPositiveClick?: DialogCallback
   onNegativeClick?: CancelCallback
   onClose?: () => boolean | void
@@ -17,8 +23,15 @@ export type BackHandledDialogOptions = Omit<
   onAfterLeave?: () => void
 }
 
+function defaultPositiveButtonType(tone: DialogTone): 'error' | 'primary' | 'warning' | 'success' {
+  if (tone === 'error') return 'error'
+  if (tone === 'info') return 'primary'
+  if (tone === 'success') return 'success'
+  return 'warning'
+}
+
 function openManagedDialog(
-  api: Pick<DialogApi, 'warning'>,
+  api: ManagedDialogApi,
   options: BackHandledDialogOptions,
   track?: (detach: () => void) => () => void,
 ): Promise<boolean> {
@@ -73,9 +86,13 @@ function openManagedDialog(
     }, 100)
   }
 
-  const maskClosable = options.maskClosable !== false
-  const instance = api.warning({
-    ...options,
+  const { tone = 'warning', ...restOptions } = options
+  const maskClosable = restOptions.maskClosable !== false
+  const opener = typeof api[tone] === 'function' ? api[tone]!.bind(api) : api.warning.bind(api)
+  const positiveButtonProps = restOptions.positiveButtonProps ?? { type: defaultPositiveButtonType(tone) }
+  const instance = opener({
+    ...restOptions,
+    positiveButtonProps,
     // Naive UI 会忽略 onMaskClick 的返回值；关闭统一交给 settle。
     maskClosable: false,
     onPositiveClick: async (event: MouseEvent) => {
@@ -83,7 +100,7 @@ function openManagedDialog(
       confirming = true
       instance.loading = true
       try {
-        const accepted = await options.onPositiveClick?.(event, instance)
+        const accepted = await restOptions.onPositiveClick?.(event, instance)
         if (accepted === false) return false
         settle(true)
         return true
@@ -92,13 +109,13 @@ function openManagedDialog(
         if (!settled) instance.loading = false
       }
     },
-    onNegativeClick: (event: MouseEvent) => cancel(event, options.onNegativeClick),
-    onMaskClick: maskClosable ? (event: MouseEvent) => cancel(event, options.onMaskClick) : options.onMaskClick,
-    onClose: () => cancelWithoutEvent(options.onClose),
+    onNegativeClick: (event: MouseEvent) => cancel(event, restOptions.onNegativeClick),
+    onMaskClick: maskClosable ? (event: MouseEvent) => cancel(event, restOptions.onMaskClick) : restOptions.onMaskClick,
+    onClose: () => cancelWithoutEvent(restOptions.onClose),
     // Escape 统一经 useAndroidBack 的捕获阶段处理，避免弹窗与全局同时关闭。
     onAfterLeave: () => {
       settle(false)
-      options.onAfterLeave?.()
+      restOptions.onAfterLeave?.()
     },
   })
 
@@ -111,10 +128,7 @@ function openManagedDialog(
  * 让命令式弹窗的每条关闭路径都恰好结算一次。
  * 异步确认中返回只消费事件；返回 false 仍沿用 Naive UI 的保留弹窗语义。
  */
-export function openDialogWithBack(
-  api: Pick<DialogApi, 'warning'>,
-  options: BackHandledDialogOptions,
-): Promise<boolean> {
+export function openDialogWithBack(api: ManagedDialogApi, options: BackHandledDialogOptions): Promise<boolean> {
   return openManagedDialog(api, options, (detach) => {
     if (getCurrentInstance()) {
       onDeactivated(detach)
@@ -164,7 +178,7 @@ export function useDialogBack() {
   }
 
   return {
-    openDialogWithBack(api: Pick<DialogApi, 'warning'>, options: BackHandledDialogOptions): Promise<boolean> {
+    openDialogWithBack(api: ManagedDialogApi, options: BackHandledDialogOptions): Promise<boolean> {
       if (disposed || !active) return Promise.resolve(false)
       return openManagedDialog(api, options, (detach) => {
         activeDetachers.add(detach)

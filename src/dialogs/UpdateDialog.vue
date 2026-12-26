@@ -60,11 +60,11 @@ onUnmounted(() => {
     <section class="update-shell" role="dialog" aria-modal="true" aria-labelledby="update-title">
       <!-- 标题栏：新版本号直接给出，不再单独做版本对照卡片 -->
       <header class="update-header">
-        <h3 id="update-title">发现新版本</h3>
+        <h2 id="update-title">发现新版本</h2>
         <span class="update-version">v{{ latestVersion }}</span>
         <span v-if="currentVersion" class="update-current">当前 v{{ currentVersion }}</span>
         <button type="button" class="update-close" aria-label="关闭" @click="showUpdateDialog = false">
-          <JmIcon name="close" :size="16" aria-hidden="true" />
+          <JmIcon name="close" :size="18" aria-hidden="true" />
         </button>
       </header>
 
@@ -90,14 +90,14 @@ onUnmounted(() => {
   display: flex;
   max-height: min(560px, calc(100vh - 48px));
   max-height: min(560px, calc(100dvh - 48px));
-  width: min(440px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 28px));
   flex-direction: column;
   overflow: hidden;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-xl);
   background: var(--jm-surface);
-  box-shadow: 0 16px 56px rgb(23 24 28 / 16%);
+  box-shadow: var(--jm-shadow-modal);
 }
 
 .update-header {
@@ -109,50 +109,61 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--jm-line);
 }
 
-.update-header h3 {
+.update-header h2 {
   flex-shrink: 0;
   margin: 0;
   color: var(--jm-text);
-  font-size: var(--jm-fs-body);
-  font-weight: 800;
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
 }
 
 .update-version {
   flex-shrink: 0;
-  padding: 2px 7px;
-  color: var(--jm-brand-press);
-  border-radius: var(--jm-r-xs);
+  padding: 2px 8px;
+  color: var(--jm-brand-text-deep);
+  border: 1px solid var(--jm-brand-tint);
+  border-radius: var(--jm-r-pill);
   background: var(--jm-brand-soft);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .update-current {
   overflow: hidden;
   min-width: 0;
-  color: var(--jm-text-4);
-  font-size: 11px;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .update-close {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   flex: 0 0 auto;
   margin-left: auto;
   place-items: center;
-  color: var(--jm-text-3);
+  color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-sm);
   background: transparent;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .update-close:hover {
-  color: var(--jm-text);
-  background: var(--jm-sunken);
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
+}
+
+.update-close:active {
+  transform: scale(0.93);
 }
 
 .update-close:focus-visible {
@@ -166,7 +177,7 @@ onUnmounted(() => {
   max-height: 300px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px 16px;
+  padding: 14px 16px;
   color: var(--jm-text-2);
   font-size: var(--jm-fs-sm);
   line-height: 1.7;
@@ -188,15 +199,32 @@ onUnmounted(() => {
 
 .update-skip {
   align-self: center;
-  padding: 4px 8px;
+  min-height: 34px;
+  padding: 4px 12px;
   color: var(--jm-text-3);
   border: 0;
+  border-radius: var(--jm-r-sm);
   background: transparent;
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .update-skip:hover {
   color: var(--jm-text-2);
+}
+
+.update-skip:active {
+  transform: scale(0.96);
+}
+
+@media (pointer: coarse) {
+  .update-close {
+    width: 42px;
+    height: 42px;
+  }
 }
 </style>

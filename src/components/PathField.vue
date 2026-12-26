@@ -57,8 +57,8 @@ async function copyPath() {
   color: var(--jm-text-3);
   border-right: 1px solid var(--jm-line);
   background: var(--jm-sunken);
-  font-size: 10.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-2xs);
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -75,7 +75,8 @@ async function copyPath() {
   padding: 0 10px;
   overflow: hidden;
   text-align: left;
-  font-size: 11.5px;
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -87,14 +88,20 @@ async function copyPath() {
   border-left: 1px solid var(--jm-line);
   cursor: pointer;
   transition:
-    color 150ms ease,
-    background-color 150ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.path-field-action:hover,
-.path-field-action:active {
+.path-field-action:hover {
   color: var(--jm-brand);
   background: var(--jm-brand-soft);
+}
+
+.path-field-action:active {
+  color: var(--jm-brand);
+  background: var(--jm-brand-tint);
+  transform: scale(0.92);
 }
 
 /* 触屏：整行抬到 48dp，动作格至少 44dp */

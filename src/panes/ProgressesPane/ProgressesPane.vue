@@ -111,13 +111,19 @@ onMounted(() => {
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  padding: 0;
+  padding: 2px 4px;
   color: var(--jm-danger);
   border: 0;
+  border-radius: var(--jm-r-xs);
   background: none;
   font-size: var(--jm-fs-xs);
   font-weight: 700;
   cursor: pointer;
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.queue-retry:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .transfer-nav-row {
@@ -128,6 +134,7 @@ onMounted(() => {
   margin-top: 8px;
   padding: 0 var(--jm-gutter);
   border-bottom: 1px solid var(--jm-line);
+  background: var(--jm-surface);
 }
 
 .transfer-tabs {
@@ -140,11 +147,12 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   padding: 2px 9px;
-  color: var(--jm-brand);
-  border: 1px solid rgba(251, 114, 153, 0.25);
+  color: var(--jm-accent-deep);
+  border: 1px solid var(--jm-accent-border);
   border-radius: var(--jm-r-pill);
-  background: var(--jm-brand-soft);
-  font-size: 11px;
+  background: var(--jm-accent-soft);
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -162,7 +170,7 @@ onMounted(() => {
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   cursor: pointer;
-  transition: color 160ms ease;
+  transition: color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .transfer-tab::after {
@@ -176,8 +184,8 @@ onMounted(() => {
   opacity: 0;
   transform: scaleX(0.4);
   transition:
-    opacity 180ms ease,
-    transform 180ms ease;
+    opacity var(--jm-dur-base) var(--jm-ease-out),
+    transform var(--jm-dur-base) var(--jm-ease-out);
   content: '';
 }
 
@@ -196,7 +204,7 @@ onMounted(() => {
   color: var(--jm-text-3);
   border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
-  font-size: 9.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.6;

@@ -353,6 +353,7 @@ function confirmDeleteComics(selected: Comic[]) {
 
   const deleteFiles = ref(false)
   void openDialogWithBack(dialog, {
+    tone: 'error',
     title: `删除 ${comics.length} 本漫画`,
     content: () =>
       h('div', [
@@ -367,7 +368,9 @@ function confirmDeleteComics(selected: Comic[]) {
           },
           { default: () => '同时删除本地文件' },
         ),
-        deleteFiles.value ? h('p', { style: 'color: #DE3B3B' }, '本地文件删除后无法恢复') : null,
+        deleteFiles.value
+          ? h('p', { style: 'color: var(--jm-danger); font-weight: 600; margin: 8px 0 0' }, '本地文件删除后无法恢复')
+          : null,
       ]),
     positiveText: '删除',
     negativeText: '取消',
@@ -473,7 +476,10 @@ const pendingCount = computed(() => {
           个章节
           <em v-if="store.downloadSpeed">{{ store.downloadSpeed }}</em>
         </span>
-        <span class="live-more">查看 ›</span>
+        <span class="live-more">
+          <span>查看</span>
+          <JmIcon name="chevron-right" :size="14" aria-hidden="true" />
+        </span>
       </button>
 
       <div v-if="libraryProblem && currentPageComics.length > 0" class="inline-warning" role="status">
@@ -498,6 +504,7 @@ const pendingCount = computed(() => {
       <!-- 搜索 + 筛选 -->
       <div class="library-tools">
         <div class="search-box">
+          <JmIcon name="search" :size="16" class="search-lead-icon" aria-hidden="true" />
           <input
             v-model="searchQuery"
             class="search-input"
@@ -598,7 +605,7 @@ const pendingCount = computed(() => {
           <div v-for="n in 6" :key="n" class="skeleton-card">
             <div class="jm-skeleton skeleton-cover"></div>
             <div class="jm-skeleton skeleton-line"></div>
-            <div class="jm-skeleton skeleton-line is-short"></div>
+            <div class="jm-skeleton skeleton-line short"></div>
           </div>
         </div>
 
@@ -668,23 +675,23 @@ const pendingCount = computed(() => {
             @delete="confirmDeleteComics([$event])" />
         </div>
 
-        <nav v-if="pageCount > 1" class="pager" aria-label="书库分页">
+        <nav v-if="pageCount > 1" class="jm-pager" aria-label="书库分页">
           <button
             type="button"
-            class="pager-btn"
+            class="jm-pager-btn"
             :disabled="currentPage <= 1"
             aria-label="上一页"
             @click="currentPage--">
-            ‹
+            <JmIcon name="arrow-left" :size="17" />
           </button>
-          <span class="pager-info">{{ currentPage }} / {{ pageCount }}</span>
+          <span class="jm-pager-info">{{ currentPage }} / {{ pageCount }}</span>
           <button
             type="button"
-            class="pager-btn"
+            class="jm-pager-btn"
             :disabled="currentPage >= pageCount"
             aria-label="下一页"
             @click="currentPage++">
-            ›
+            <JmIcon name="arrow-right" :size="17" />
           </button>
         </nav>
       </div>
@@ -731,23 +738,28 @@ const pendingCount = computed(() => {
   border-radius: var(--jm-r-sm);
   background: transparent;
   font-size: 13.5px;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    box-shadow var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.segment-btn:active {
+  transform: scale(0.97);
 }
 
 .segment-btn.is-active {
   color: var(--jm-brand);
   background: var(--jm-surface);
-  box-shadow: 0 1px 4px rgba(23, 24, 28, 0.08);
+  box-shadow: var(--jm-shadow-1);
 }
 
 .segment-count {
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -766,8 +778,8 @@ const pendingCount = computed(() => {
   color: #fff;
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent);
-  font-size: 9.5px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
@@ -786,10 +798,15 @@ const pendingCount = computed(() => {
   margin: 0 var(--jm-gutter) 8px;
   padding: 10px 13px;
   text-align: left;
-  border: 0;
+  border: 1px solid var(--jm-accent-border);
   border-radius: var(--jm-r-md);
-  background: linear-gradient(100deg, rgba(0, 174, 236, 0.1), rgba(251, 114, 153, 0.08));
+  background: linear-gradient(100deg, var(--jm-accent-soft), var(--jm-brand-soft));
   cursor: pointer;
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.live-strip:active {
+  transform: scale(0.99);
 }
 
 .live-dot {
@@ -831,16 +848,20 @@ const pendingCount = computed(() => {
 .live-copy em {
   overflow: hidden;
   color: var(--jm-text-3);
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 10.5px;
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-2xs);
   font-style: normal;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .live-more {
+  display: inline-flex;
   flex: 0 0 auto;
-  color: var(--jm-accent);
+  align-items: center;
+  gap: 2px;
+  color: var(--jm-accent-deep);
   font-size: var(--jm-fs-sm);
   font-weight: 700;
 }
@@ -854,6 +875,7 @@ const pendingCount = computed(() => {
   margin: 0 var(--jm-gutter) 8px;
   padding: 10px 12px;
   color: var(--jm-warning);
+  border: 1px solid var(--jm-warning-border);
   border-radius: var(--jm-r-md);
   background: var(--jm-warning-soft);
   font-size: var(--jm-fs-sm);
@@ -866,7 +888,7 @@ const pendingCount = computed(() => {
 
 .inline-warning strong {
   color: var(--jm-text);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .inline-warning ul {
@@ -879,8 +901,8 @@ const pendingCount = computed(() => {
 
 .warning-close {
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   flex: 0 0 auto;
   padding: 0;
   color: var(--jm-text-3);
@@ -908,18 +930,30 @@ const pendingCount = computed(() => {
   flex: 1;
   align-items: center;
   gap: 7px;
-  padding: 0 12px;
+  padding: 0 10px 0 12px;
   border: 1px solid transparent;
   border-radius: var(--jm-r-md);
   background: var(--jm-sunken);
   transition:
-    border-color 180ms ease,
-    background-color 180ms ease;
+    border-color var(--jm-dur-base) var(--jm-ease-out),
+    background-color var(--jm-dur-base) var(--jm-ease-out),
+    box-shadow var(--jm-dur-base) var(--jm-ease-out);
+}
+
+.search-lead-icon {
+  flex: 0 0 auto;
+  color: var(--jm-text-3);
+  transition: color var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .search-box:focus-within {
   border-color: var(--jm-brand);
   background: var(--jm-surface);
+  box-shadow: 0 0 0 3px var(--jm-brand-tint);
+}
+
+.search-box:focus-within .search-lead-icon {
+  color: var(--jm-brand);
 }
 
 .search-input {
@@ -931,7 +965,7 @@ const pendingCount = computed(() => {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 13.5px;
+  font-size: var(--jm-fs-body);
 }
 
 .search-input::placeholder {
@@ -944,16 +978,24 @@ const pendingCount = computed(() => {
 
 .search-clear {
   display: grid;
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
   padding: 0;
-  color: var(--jm-text-3);
+  color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-pill);
-  background: rgba(23, 24, 28, 0.07);
+  background: rgba(23, 24, 28, 0.06);
   place-items: center;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.search-clear:active {
+  transform: scale(0.9);
 }
 
 .filter-trigger {
@@ -968,13 +1010,22 @@ const pendingCount = computed(() => {
   border-radius: var(--jm-r-md);
   background: var(--jm-surface);
   font-size: var(--jm-fs-sm);
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.filter-trigger:active {
+  transform: scale(0.96);
 }
 
 .filter-trigger.is-active {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.35);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -991,6 +1042,14 @@ const pendingCount = computed(() => {
   padding: 12px var(--jm-gutter);
   border-bottom: 1px solid var(--jm-line);
   background: var(--jm-surface);
+  animation: filter-drop-in 180ms var(--jm-ease-out);
+}
+
+@keyframes filter-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .filter-group {
@@ -1001,7 +1060,7 @@ const pendingCount = computed(() => {
 
 .filter-label {
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -1025,27 +1084,35 @@ const pendingCount = computed(() => {
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.filter-chip:active {
+  transform: scale(0.96);
 }
 
 .filter-chip.is-active {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.28);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
 .chip-count {
   color: var(--jm-text-4);
-  font-size: 10px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .filter-chip.is-active .chip-count {
-  color: rgba(251, 114, 153, 0.72);
+  color: var(--jm-brand-text-deep);
 }
 
 /* 选择模式 */
-/* 不横向滚动：按钮换行显示，保证删除这类操作在窄屏上也点得到 */
 .selection-bar {
   display: flex;
   flex: 0 0 auto;
@@ -1055,6 +1122,7 @@ const pendingCount = computed(() => {
   padding: 8px var(--jm-gutter);
   border-bottom: 1px solid var(--jm-line);
   background: var(--jm-surface);
+  animation: filter-drop-in 160ms var(--jm-ease-out);
 }
 
 .sel-btn,
@@ -1064,29 +1132,38 @@ const pendingCount = computed(() => {
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  padding: 0 11px;
+  padding: 0 12px;
   color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.sel-btn:active,
+.sel-icon:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .sel-count {
   flex: 0 0 auto;
   padding: 0 4px;
   color: var(--jm-brand);
-  font-size: 12px;
+  font-size: var(--jm-fs-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .sel-icon.is-danger {
   color: var(--jm-danger);
-  border-color: rgba(222, 59, 59, 0.2);
+  border-color: var(--jm-danger-border);
   background: var(--jm-danger-soft);
 }
 
@@ -1110,29 +1187,9 @@ const pendingCount = computed(() => {
 
 @media (min-width: 720px) {
   .library-grid {
-    grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
     gap: 20px 14px;
   }
-}
-
-.skeleton-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.skeleton-cover {
-  aspect-ratio: 3 / 4;
-  border-radius: var(--jm-r-md);
-}
-
-.skeleton-line {
-  height: 12px;
-  border-radius: 4px;
-}
-
-.skeleton-line.is-short {
-  width: 55%;
 }
 
 .diagnosis-list {
@@ -1143,42 +1200,5 @@ const pendingCount = computed(() => {
   font-size: var(--jm-fs-xs);
   line-height: 1.55;
   word-break: break-all;
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  padding: 8px var(--jm-gutter) 20px;
-}
-
-.pager-btn {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  padding: 0;
-  color: var(--jm-text-2);
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-surface);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.pager-btn:disabled {
-  color: var(--jm-text-4);
-  cursor: default;
-}
-
-.pager-info {
-  min-width: 58px;
-  color: var(--jm-text-2);
-  font-size: var(--jm-fs-sm);
-  font-weight: 600;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 </style>

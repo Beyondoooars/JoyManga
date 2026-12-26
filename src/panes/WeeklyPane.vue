@@ -182,13 +182,14 @@ async function getWeekly() {
         <div v-for="n in 6" :key="n" class="skeleton-card">
           <div class="jm-skeleton skeleton-cover"></div>
           <div class="jm-skeleton skeleton-line"></div>
+          <div class="jm-skeleton skeleton-line short"></div>
         </div>
       </div>
     </div>
 
     <!-- 不可用 -->
     <div v-else-if="infoUnavailable" class="jm-empty">
-      <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
+      <div class="jm-empty-icon is-muted"><JmIcon name="compass" :size="28" variant="duotone" /></div>
       <strong>本周榜单还没准备好</strong>
       <p>新的精选内容稍后上线，先去搜索想看的漫画吧。</p>
       <div class="jm-empty-actions">
@@ -228,6 +229,7 @@ async function getWeekly() {
         <div v-for="n in 6" :key="n" class="skeleton-card">
           <div class="jm-skeleton skeleton-cover"></div>
           <div class="jm-skeleton skeleton-line"></div>
+          <div class="jm-skeleton skeleton-line short"></div>
         </div>
       </div>
 
@@ -242,7 +244,7 @@ async function getWeekly() {
 
       <div v-else-if="store.getWeeklyResult" class="weekly-body" :aria-busy="loading">
         <div v-if="store.getWeeklyResult.list.length === 0" class="jm-empty">
-          <div class="jm-empty-icon is-muted"><JmIcon name="alert-circle" :size="28" variant="duotone" /></div>
+          <div class="jm-empty-icon is-muted"><JmIcon name="inbox" :size="28" variant="duotone" /></div>
           <strong>该期该分类暂无内容</strong>
           <p>可选择其他期数或分类。</p>
         </div>
@@ -296,7 +298,7 @@ async function getWeekly() {
   margin: 0;
   color: var(--jm-text);
   font-size: var(--jm-fs-title);
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.25;
 }
@@ -304,27 +306,34 @@ async function getWeekly() {
 /* 期数选择：小框点开后弹层可上下滑动 */
 .issue-select {
   display: inline-flex;
+  height: 30px;
   max-width: 100%;
   align-items: center;
   align-self: center;
   gap: 4px;
-  padding: 2px 8px 2px 9px;
-  color: var(--jm-text-3);
+  padding: 0 10px 0 11px;
+  color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
   font-size: var(--jm-fs-xs);
   font-weight: 600;
-  line-height: 1.6;
   cursor: pointer;
   transition:
-    color 160ms ease,
-    border-color 160ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.issue-select:hover {
+.issue-select:hover:not(:disabled) {
   color: var(--jm-brand);
-  border-color: var(--jm-brand-ring);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
+}
+
+.issue-select:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .issue-select:disabled {
@@ -345,21 +354,5 @@ async function getWeekly() {
 
 .cover-grid {
   padding: 4px var(--jm-gutter) 12px;
-}
-
-.skeleton-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.skeleton-cover {
-  aspect-ratio: 3 / 4;
-  border-radius: var(--jm-r-md);
-}
-
-.skeleton-line {
-  height: 12px;
-  border-radius: 4px;
 }
 </style>

@@ -13,6 +13,13 @@ const store = useStore()
 const message = useMessage()
 // 模板里通过这个计算属性读取资料，避免 vue-tsc 3 在嵌套分支中丢失非空收窄
 const userProfile = computed(() => store.userProfile)
+const avatarFailed = ref(false)
+watch(
+  () => userProfile.value?.photo,
+  () => {
+    avatarFailed.value = false
+  },
+)
 
 /** 金币与等级经验都挂在用户资料上，签到成功后后端会重新拉取资料并经会话事件推回来 */
 const exp = computed(() => expProgress(store.userProfile))
@@ -210,12 +217,16 @@ async function clearUsernameAndPasswordInConfig() {
     <template v-if="userProfile !== undefined && !showLoginForm">
       <section class="profile-hero">
         <div class="hero-top">
-          <n-avatar
-            round
-            :size="58"
-            :src="userProfile?.photo"
-            fallback-src="https://cdn-msp.18comic.vip/templates/frontend/airav/img/title-png/more-ms-jm.webp?v=2"
-            class="hero-avatar" />
+          <div class="hero-avatar" aria-hidden="true">
+            <img
+              v-if="userProfile?.photo && !avatarFailed"
+              :src="userProfile.photo"
+              alt=""
+              class="hero-avatar-img"
+              referrerpolicy="no-referrer"
+              @error="avatarFailed = true" />
+            <JmIcon v-else name="user" :size="26" variant="duotone" class="hero-avatar-fallback" />
+          </div>
           <div class="hero-identity">
             <div class="name-row">
               <strong class="hero-name">{{ userProfile?.username }}</strong>
@@ -337,10 +348,10 @@ async function clearUsernameAndPasswordInConfig() {
   gap: 14px;
   margin: 12px var(--jm-gutter) 0;
   padding: 16px;
-  border: 1px solid rgba(251, 114, 153, 0.2);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-xl);
   background:
-    radial-gradient(120% 90% at 100% 0%, rgba(0, 174, 236, 0.1) 0%, transparent 58%),
+    radial-gradient(120% 90% at 100% 0%, var(--jm-accent-soft) 0%, transparent 58%),
     linear-gradient(135deg, var(--jm-brand-soft) 0%, var(--jm-surface) 62%);
   box-shadow: var(--jm-shadow-1);
 }
@@ -352,11 +363,28 @@ async function clearUsernameAndPasswordInConfig() {
 }
 
 .hero-avatar {
+  display: grid;
+  width: 58px;
+  height: 58px;
   flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
   border: 2px solid var(--jm-surface);
+  border-radius: 50%;
+  background: var(--jm-brand-soft);
   box-shadow:
     0 0 0 2px var(--jm-brand-ring),
     var(--jm-shadow-1);
+}
+
+.hero-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hero-avatar-fallback {
+  color: var(--jm-brand);
 }
 
 .hero-identity {
@@ -379,7 +407,7 @@ async function clearUsernameAndPasswordInConfig() {
   max-width: 64%;
   color: var(--jm-text);
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -432,7 +460,7 @@ async function clearUsernameAndPasswordInConfig() {
   gap: 4px;
   color: var(--jm-text);
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
@@ -477,14 +505,14 @@ async function clearUsernameAndPasswordInConfig() {
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--jm-accent) 0%, var(--jm-brand) 100%);
-  transition: width 320ms ease;
+  transition: width var(--jm-dur-slow) var(--jm-ease-out);
 }
 
 /* 设置入口：资料卡右上角 */
 .hero-settings {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   flex: 0 0 auto;
   margin-left: auto;
   align-self: flex-start;
@@ -497,13 +525,18 @@ async function clearUsernameAndPasswordInConfig() {
   cursor: pointer;
   place-items: center;
   transition:
-    color 160ms ease,
-    background 160ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .hero-settings:hover {
   color: var(--jm-brand);
   background: var(--jm-brand-soft);
+}
+
+.hero-settings:active {
+  transform: scale(0.92);
 }
 
 /* 行式入口 */
@@ -523,6 +556,21 @@ async function clearUsernameAndPasswordInConfig() {
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.logout-row:hover:not(:disabled),
+.settings-row:hover {
+  border-color: var(--jm-line-strong);
+  background: var(--jm-sunken);
+}
+
+.logout-row:active:not(:disabled),
+.settings-row:active {
+  transform: scale(0.99);
 }
 
 .logout-row {
@@ -537,7 +585,7 @@ async function clearUsernameAndPasswordInConfig() {
 .logout-note {
   margin-left: auto;
   color: var(--jm-text-4);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 500;
 }
 
@@ -562,7 +610,7 @@ async function clearUsernameAndPasswordInConfig() {
   height: 58px;
   color: var(--jm-brand);
   place-items: center;
-  border-radius: 20px;
+  border-radius: var(--jm-r-xl);
   background: linear-gradient(140deg, var(--jm-brand-soft), var(--jm-brand-tint));
   box-shadow: 0 0 0 6px rgba(251, 114, 153, 0.08);
 }
@@ -571,7 +619,7 @@ async function clearUsernameAndPasswordInConfig() {
   margin-top: 4px;
   color: var(--jm-text);
   font-size: 19px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 

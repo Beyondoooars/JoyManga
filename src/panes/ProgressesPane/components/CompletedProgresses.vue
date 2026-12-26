@@ -102,21 +102,37 @@ async function showComicDir(comic: Comic) {
   padding-bottom: 10px;
   color: var(--jm-text-3);
   font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .clear-btn {
   display: inline-flex;
-  height: 30px;
+  height: 32px;
   align-items: center;
   gap: 4px;
-  padding: 0 11px;
+  padding: 0 12px;
   color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.clear-btn:hover {
+  color: var(--jm-danger);
+  border-color: var(--jm-danger-border);
+  background: var(--jm-danger-soft);
+}
+
+.clear-btn:active {
+  transform: scale(0.95);
 }
 
 .completed-list {
@@ -146,8 +162,8 @@ async function showComicDir(comic: Comic) {
 .completed-copy strong {
   overflow: hidden;
   color: var(--jm-text);
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -155,7 +171,7 @@ async function showComicDir(comic: Comic) {
 .completed-copy span {
   overflow: hidden;
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -163,7 +179,7 @@ async function showComicDir(comic: Comic) {
 .completed-actions {
   display: flex;
   flex: 0 0 auto;
-  gap: 3px;
+  gap: 4px;
 }
 
 .row-action {
@@ -177,6 +193,13 @@ async function showComicDir(comic: Comic) {
   border-radius: var(--jm-r-sm);
   background: var(--jm-sunken);
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.row-action:active {
+  transform: scale(0.92);
 }
 
 .row-action.is-brand {

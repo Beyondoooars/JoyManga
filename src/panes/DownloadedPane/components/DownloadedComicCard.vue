@@ -304,7 +304,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 5px;
+  gap: 7px;
 }
 
 .tile-cover {
@@ -317,11 +317,12 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   border: 1.5px solid transparent;
   border-radius: var(--jm-r-md);
   background: var(--jm-sunken);
+  box-shadow: var(--jm-shadow-1);
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    transform 160ms ease,
-    box-shadow 160ms ease;
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    box-shadow var(--jm-dur-fast) var(--jm-ease-out);
   -webkit-tap-highlight-color: transparent;
   touch-action: pan-y;
 }
@@ -332,7 +333,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
 
 .library-tile.is-selected .tile-cover {
   border-color: var(--jm-brand);
-  box-shadow: 0 0 0 2px rgba(251, 114, 153, 0.16);
+  box-shadow: 0 0 0 2px var(--jm-brand-tint);
 }
 
 .tile-img {
@@ -341,6 +342,13 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   height: 100%;
   object-fit: cover;
   user-select: none;
+  transition: transform var(--jm-dur-slow) var(--jm-ease-out);
+}
+
+@media (hover: hover) {
+  .library-tile:hover .tile-img {
+    transform: scale(1.04);
+  }
 }
 
 .tile-placeholder {
@@ -349,7 +357,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   height: 100%;
   color: var(--jm-text-4);
   place-items: center;
-  background: linear-gradient(145deg, #f7f8fa, #eef0f3);
+  background: linear-gradient(145deg, #f4f5f8, #eaecf1);
 }
 
 @supports not (aspect-ratio: 3 / 4) {
@@ -374,13 +382,13 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   top: 7px;
   left: 7px;
   display: grid;
-  width: 21px;
-  height: 21px;
+  width: 22px;
+  height: 22px;
   color: transparent;
   place-items: center;
-  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
   border-radius: var(--jm-r-pill);
-  background: rgba(23, 24, 28, 0.28);
+  background: rgba(23, 24, 28, 0.32);
   backdrop-filter: blur(4px);
 }
 
@@ -402,16 +410,17 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   position: absolute;
   top: 7px;
   right: 7px;
-  padding: 1px 6px;
+  padding: 2px 7px;
   color: #fff;
   border-radius: var(--jm-r-pill);
-  font-size: 9px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   backdrop-filter: blur(4px);
 }
 
 .tile-origin {
-  background: rgba(0, 174, 236, 0.82);
+  background: rgba(0, 174, 236, 0.86);
 }
 
 .tile-archiving {
@@ -437,6 +446,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   height: 100%;
   border-radius: 0 2px 2px 0;
   background: var(--jm-brand);
+  transition: width var(--jm-dur-slow) var(--jm-ease-out);
 }
 
 .tile-foot {
@@ -454,27 +464,32 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   gap: 3px;
 }
 
-/* 更多操作：24px 视觉、44px 触控热区，只在触屏上放大 */
+/* 更多操作：28px 视觉、触屏 38px 热区 */
 .tile-more {
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   flex: 0 0 auto;
-  margin: 1px -5px 0 0;
+  margin: -1px -5px 0 0;
   place-items: center;
-  color: var(--jm-text-4);
+  color: var(--jm-text-3);
   border: 0;
   border-radius: var(--jm-r-sm);
   background: transparent;
   cursor: pointer;
   transition:
-    color 150ms ease,
-    background-color 150ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .tile-more:hover {
-  color: var(--jm-text-2);
-  background: var(--jm-sunken);
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
+}
+
+.tile-more:active {
+  transform: scale(0.92);
 }
 
 .tile-more:focus-visible {
@@ -489,16 +504,18 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   color: var(--jm-text);
   border: 0;
   background: none;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.36;
+  letter-spacing: -0.005em;
   text-align: left;
   cursor: pointer;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  min-height: 2.7em;
+  min-height: 2.72em;
 }
 
+.tile-title:active,
 .library-tile.is-selected .tile-title {
   color: var(--jm-brand);
 }
@@ -510,7 +527,8 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   padding: 0 1px;
   overflow: hidden;
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -527,8 +545,8 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   }
 
   .tile-more {
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
     margin: -5px -7px -5px 0;
   }
 }

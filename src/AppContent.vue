@@ -3,8 +3,8 @@ import { computed, defineAsyncComponent } from 'vue'
 import type { Component } from 'vue'
 import { useMessage } from 'naive-ui'
 import JmIcon from './components/JmIcon.vue'
+import JmBrandLogo from './components/JmBrandLogo.vue'
 import { useStore } from './store.ts'
-import icon from './assets/icon.png'
 import type { CurrentTabName } from './types.ts'
 import { handleRootBackExit, useBackHandler } from './composables/useAndroidBack.ts'
 import { useAppBootstrap } from './composables/useAppBootstrap.ts'
@@ -84,18 +84,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
     <!-- 顶栏：品牌 + 下载状态 + 设置；二级页面自带导航，不再重复一条 -->
     <header v-if="chromeVisible" class="app-header">
       <button type="button" class="brand-button" title="回到发现" @click="navigateToTab('search')">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48" focusable="false">
-            <g stroke="#241C2B" stroke-width="3" stroke-linejoin="round">
-              <path
-                d="M3.5 5.5H15C20.5228 5.5 25 9.97715 25 15.5V40.5C25 36.0817 21.4183 32.5 17 32.5H3.5V5.5Z"
-                fill="#FB7299" />
-              <path
-                d="M44.5 5.5H33C27.4772 5.5 23 9.97715 23 15.5V40.5C23 36.0817 26.5817 32.5 31 32.5H44.5V5.5Z"
-                fill="#00AEEC" />
-            </g>
-          </svg>
-        </span>
+        <JmBrandLogo :size="30" class="brand-mark" />
         <span class="brand-title">
           Joy
           <span>Manga</span>
@@ -147,7 +136,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
         :aria-current="store.currentTabName === 'search' ? 'page' : undefined"
         @click="navigateToTab('search')">
         <span class="tab-icon">
-          <JmIcon name="compass" :size="23" :variant="store.currentTabName === 'search' ? 'duotone' : 'outline'" />
+          <JmIcon name="compass" :size="22" :variant="store.currentTabName === 'search' ? 'solid' : 'outline'" />
         </span>
         <span class="tab-label">发现</span>
       </button>
@@ -159,7 +148,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
         :aria-current="store.currentTabName === 'favorite' ? 'page' : undefined"
         @click="navigateToTab('favorite')">
         <span class="tab-icon">
-          <JmIcon name="heart" :size="23" :variant="store.currentTabName === 'favorite' ? 'duotone' : 'outline'" />
+          <JmIcon name="heart" :size="22" :variant="store.currentTabName === 'favorite' ? 'solid' : 'outline'" />
         </span>
         <span class="tab-label">收藏</span>
       </button>
@@ -171,7 +160,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
         :aria-current="store.currentTabName === 'downloaded' ? 'page' : undefined"
         @click="navigateToTab('downloaded')">
         <span class="tab-icon">
-          <JmIcon name="books" :size="23" :variant="store.currentTabName === 'downloaded' ? 'duotone' : 'outline'" />
+          <JmIcon name="books" :size="22" :variant="store.currentTabName === 'downloaded' ? 'solid' : 'outline'" />
           <span v-if="store.activeDownloadCount > 0" class="tab-badge">
             {{ store.activeDownloadCount > 99 ? '99+' : store.activeDownloadCount }}
           </span>
@@ -186,7 +175,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
         :aria-current="store.currentTabName === 'account' ? 'page' : undefined"
         @click="navigateToTab('account')">
         <span class="tab-icon">
-          <JmIcon name="user" :size="23" :variant="store.currentTabName === 'account' ? 'duotone' : 'outline'" />
+          <JmIcon name="user" :size="22" :variant="store.currentTabName === 'account' ? 'solid' : 'outline'" />
         </span>
         <span class="tab-label">我的</span>
       </button>
@@ -199,7 +188,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   </div>
 
   <div v-else-if="initializationError" class="app-loading" role="alert">
-    <img :src="icon" alt="JoyManga" class="loading-logo" />
+    <JmBrandLogo :size="72" class="loading-logo" />
     <div class="loading-copy">
       <strong>应用初始化失败</strong>
       <span>{{ initializationError }}</span>
@@ -208,7 +197,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   </div>
 
   <div v-else class="app-loading" aria-live="polite">
-    <img :src="icon" alt="JoyManga" class="loading-logo is-pulsing" />
+    <JmBrandLogo :size="72" class="loading-logo is-pulsing" />
     <div class="loading-copy">
       <strong>
         Joy
@@ -230,6 +219,13 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   overflow: hidden;
   background: var(--jm-bg);
   color: var(--jm-text);
+  animation: shell-fade-in var(--jm-dur-base) var(--jm-ease-out);
+}
+
+@keyframes shell-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 /* 顶栏：52px，随状态栏安全区内缩 */
@@ -242,8 +238,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   gap: 12px;
   padding: var(--safe-top) calc(var(--jm-gutter) - 4px) 0 calc(var(--jm-gutter) - 4px);
   border-bottom: 1px solid var(--jm-line);
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: saturate(180%) blur(12px);
+  background: var(--jm-surface);
 }
 
 .brand-button {
@@ -256,32 +251,25 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   border-radius: var(--jm-r-md);
   background: transparent;
   cursor: pointer;
-  transition: background-color 160ms ease;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .brand-button:active {
   background: var(--jm-sunken);
+  transform: scale(0.97);
 }
 
 .brand-mark {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--jm-brand-soft);
-}
-
-.brand-mark svg {
-  width: 22px;
-  height: 22px;
+  border-radius: 8px;
+  box-shadow: var(--jm-shadow-1);
 }
 
 .brand-title {
   color: var(--jm-text);
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
@@ -301,19 +289,22 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   height: 34px;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
-  color: var(--jm-accent);
-  border: 0;
+  padding: 0 11px;
+  color: var(--jm-accent-deep);
+  border: 1px solid var(--jm-accent-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent-soft);
   font-size: var(--jm-fs-sm);
   font-weight: 700;
   cursor: pointer;
-  transition: background-color 160ms ease;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .download-chip:active {
   background: rgba(0, 174, 236, 0.18);
+  transform: scale(0.96);
 }
 
 .download-chip-count {
@@ -324,9 +315,10 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   max-width: 92px;
   overflow: hidden;
   color: var(--jm-accent-deep);
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 10.5px;
+  font-family: var(--jm-font-mono);
+  font-size: var(--jm-fs-2xs);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -348,6 +340,14 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 
 .app-body > * {
   height: 100%;
+  animation: pane-enter var(--jm-dur-base) var(--jm-ease-out);
+}
+
+@keyframes pane-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
 }
 
 /* 底部导航：58px + 安全区，四等分 */
@@ -358,8 +358,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   align-items: stretch;
   padding: 0 4px var(--safe-bottom);
   border-top: 1px solid var(--jm-line);
-  background: rgba(255, 255, 255, 0.98);
-  backdrop-filter: saturate(180%) blur(12px);
+  background: var(--jm-surface);
 }
 
 .tab-item {
@@ -374,7 +373,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   border: 0;
   background: transparent;
   cursor: pointer;
-  transition: color 160ms ease;
+  transition: color var(--jm-dur-fast) var(--jm-ease-out);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -386,8 +385,8 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   place-items: center;
   border-radius: var(--jm-r-pill);
   transition:
-    background-color 180ms ease,
-    transform 180ms ease;
+    background-color var(--jm-dur-base) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .tab-item.is-active {
@@ -403,7 +402,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 }
 
 .tab-label {
-  font-size: 10.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -415,10 +414,10 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 .tab-badge {
   position: absolute;
   top: -3px;
-  right: 6px;
+  right: 5px;
   display: flex;
-  min-width: 16px;
-  height: 16px;
+  min-width: 17px;
+  height: 17px;
   align-items: center;
   justify-content: center;
   padding: 0 4px;
@@ -426,8 +425,8 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   border: 1.5px solid var(--jm-surface);
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent);
-  font-size: 9px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -447,15 +446,12 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 }
 
 .loading-logo {
-  width: 72px;
-  height: 72px;
-  border-radius: 20px;
+  border-radius: var(--jm-r-xl);
   box-shadow: var(--jm-shadow-2);
-  object-fit: contain;
 }
 
 .loading-logo.is-pulsing {
-  animation: loading-breathe 1.8s ease-in-out infinite;
+  animation: loading-breathe 1.8s var(--jm-ease-in-out) infinite;
 }
 
 .loading-copy {
@@ -467,7 +463,7 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 
 .loading-copy strong {
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 

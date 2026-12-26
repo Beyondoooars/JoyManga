@@ -77,6 +77,7 @@ async function backup() {
 
 function restore() {
   openDialogWithBack(dialog, {
+    tone: 'info',
     title: '恢复备份',
     content: '将用备份覆盖当前设置和任务队列。备份包含阅读记录或归档设置时，也会恢复这些内容。已下载的漫画文件将保留。',
     positiveText: '选择备份文件',
@@ -138,6 +139,7 @@ async function clearCache() {
 
 function resetSettings() {
   openDialogWithBack(dialog, {
+    tone: 'error',
     title: '重置设置',
     content: '恢复默认设置并清除账号、任务队列与归档设置；已下载的漫画与阅读记录保留。',
     positiveText: '重置设置',

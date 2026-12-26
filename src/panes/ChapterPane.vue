@@ -244,16 +244,24 @@ function isDownloading(state: State) {
 
 <template>
   <div class="chapter-pane-container">
-    <div v-if="store.pickedComic === undefined" class="empty-chapter">
-      <n-empty description="未选择漫画" />
-      <n-button class="empty-back-btn" type="primary" @click="handleBack">返回发现</n-button>
+    <div v-if="store.pickedComic === undefined" class="jm-empty empty-chapter">
+      <div class="jm-empty-icon is-muted"><JmIcon name="book-open" :size="28" variant="duotone" /></div>
+      <strong>未选择漫画</strong>
+      <p>从发现、收藏或书库选择一部漫画即可查看章节。</p>
+      <div class="jm-empty-actions">
+        <button type="button" class="jm-btn is-primary" @click="handleBack">返回发现</button>
+      </div>
     </div>
 
     <template v-else>
-      <!-- 悬浮轻量返回按键：替代实体顶栏，轻量通透 -->
-      <button type="button" class="hero-floating-back" title="返回列表" aria-label="返回列表" @click="handleBack">
-        <JmIcon name="arrow-left" :size="20" />
-      </button>
+      <!-- 独立紧凑顶栏：避免返回钮压在作品封面和标题之上 -->
+      <header class="chapter-topbar">
+        <button type="button" class="chapter-back-btn" title="返回列表" aria-label="返回列表" @click="handleBack">
+          <JmIcon name="arrow-left" :size="20" />
+        </button>
+        <span class="chapter-topbar-title jm-truncate">{{ store.pickedComic.name }}</span>
+        <span class="comic-id-pill">JM{{ store.pickedComic.id }}</span>
+      </header>
 
       <!-- 作品信息卡 -->
       <section class="comic-meta-card">
@@ -269,7 +277,6 @@ function isDownloading(state: State) {
           <div class="comic-name-row">
             <h2 class="comic-meta-name">{{ store.pickedComic.name }}</h2>
           </div>
-          <div class="comic-id-text">JM{{ store.pickedComic.id }}</div>
 
           <div class="meta-tags">
             <button
@@ -459,49 +466,76 @@ function isDownloading(state: State) {
 }
 
 .empty-chapter {
-  display: flex;
   height: 100%;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
   background: var(--jm-surface);
 }
 
-.empty-back-btn {
-  margin-top: 16px;
+/* 独立紧凑顶栏：不遮挡下方封面卡片 */
+.chapter-topbar {
+  display: flex;
+  min-height: 52px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  padding: calc(6px + var(--safe-top)) var(--jm-gutter) 6px;
+  border-bottom: 1px solid var(--jm-line);
+  background: var(--jm-surface);
 }
 
-/* 悬浮轻量返回按键：替代实体顶栏，轻量通透 */
-.hero-floating-back {
-  position: absolute;
-  top: max(var(--safe-top), 12px);
-  left: 14px;
-  z-index: 20;
+.chapter-back-btn {
   display: grid;
   width: 38px;
   height: 38px;
+  flex: 0 0 auto;
   place-items: center;
   padding: 0;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
-  background: var(--jm-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--jm-sunken);
   cursor: pointer;
-  box-shadow: var(--jm-shadow-1);
-  transition: all 160ms ease;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.hero-floating-back:hover {
+.chapter-back-btn:hover {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.35);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
-.hero-floating-back:active {
-  transform: scale(0.92);
+.chapter-back-btn:active {
+  transform: scale(0.93);
+}
+
+@media (pointer: coarse) {
+  .chapter-back-btn {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+.chapter-topbar-title {
+  min-width: 0;
+  flex: 1;
+  color: var(--jm-text);
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
+}
+
+.comic-id-pill {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--jm-brand-text-deep);
+  border: 1px solid var(--jm-brand-tint);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-brand-soft);
+  font-size: var(--jm-fs-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .comic-name-row {
@@ -509,14 +543,6 @@ function isDownloading(state: State) {
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-}
-
-.comic-id-text {
-  color: var(--jm-brand);
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
 }
 
 /* 底部常驻悬浮下载/阅读操作坞 */
@@ -528,10 +554,8 @@ function isDownloading(state: State) {
   gap: 12px;
   padding: 10px var(--jm-gutter) max(var(--safe-bottom), 10px);
   background: var(--jm-surface);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--jm-line);
-  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--jm-shadow-dock);
   z-index: 30;
 }
 
@@ -546,26 +570,34 @@ function isDownloading(state: State) {
   height: 42px;
   border-radius: var(--jm-r-pill);
   border: 0;
-  font-size: 14px;
-  font-weight: 750;
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: all 160ms ease;
+  transition:
+    opacity var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    box-shadow var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.dock-cta-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .dock-cta-btn.is-read {
   background: linear-gradient(135deg, var(--jm-brand) 0%, var(--jm-brand-hover) 100%);
   color: #fff;
-  box-shadow: 0 4px 14px rgba(251, 114, 153, 0.4);
+  box-shadow: var(--jm-shadow-brand);
 }
 
 .dock-cta-btn.is-download {
-  background: linear-gradient(135deg, var(--jm-accent) 0%, #0088cc 100%);
+  background: linear-gradient(135deg, var(--jm-accent) 0%, var(--jm-accent-press) 100%);
   color: #fff;
-  box-shadow: 0 4px 14px rgba(0, 194, 255, 0.4);
+  box-shadow: var(--jm-accent-shadow);
 }
 
 .dock-cta-btn:disabled {
@@ -579,7 +611,7 @@ function isDownloading(state: State) {
   display: flex;
   flex: 0 0 auto;
   gap: 14px;
-  margin: calc(var(--safe-top, 0px) + 12px) var(--jm-gutter) 0;
+  margin: 10px var(--jm-gutter) 0;
   padding: 14px;
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-lg);
@@ -615,8 +647,8 @@ function isDownloading(state: State) {
   margin: 0;
   overflow: hidden;
   color: var(--jm-text);
-  font-size: 15.5px;
-  font-weight: 750;
+  font-size: var(--jm-fs-md);
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.35;
   -webkit-box-orient: vertical;
@@ -638,14 +670,22 @@ function isDownloading(state: State) {
   border: 0;
   border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
-  font-size: 11px;
-  font-weight: 550;
+  font-size: var(--jm-fs-xs);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.tag-chip:active {
+  transform: scale(0.95);
 }
 
 .tag-chip.is-author {
-  color: var(--jm-brand);
+  color: var(--jm-brand-text-deep);
   background: var(--jm-brand-soft);
 }
 
@@ -655,7 +695,7 @@ function isDownloading(state: State) {
   align-items: center;
   gap: 5px;
   color: var(--jm-text-3);
-  font-size: 11.5px;
+  font-size: var(--jm-fs-xs);
 }
 
 .stats-item strong {
@@ -682,9 +722,10 @@ function isDownloading(state: State) {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  margin: 12px var(--jm-gutter) 0;
+  margin: 10px var(--jm-gutter) 0;
   padding: 12px 10px 4px;
   border: 1px solid var(--jm-line);
+  border-bottom: 0;
   border-radius: var(--jm-r-lg) var(--jm-r-lg) 0 0;
   background: var(--jm-surface);
 }
@@ -706,13 +747,13 @@ function isDownloading(state: State) {
 
 .chapters-title strong {
   color: var(--jm-text);
-  font-size: 14px;
-  font-weight: 750;
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
 }
 
 .chapters-title span {
   color: var(--jm-text-3);
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -723,16 +764,23 @@ function isDownloading(state: State) {
 }
 
 .select-all-chip {
-  height: 28px;
-  padding: 0 11px;
-  color: var(--jm-brand);
-  border: 1px solid rgba(251, 114, 153, 0.28);
+  height: 30px;
+  padding: 0 12px;
+  color: var(--jm-brand-text-deep);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-brand-soft);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.select-all-chip:active {
+  transform: scale(0.96);
 }
 
 .selection-container {
@@ -807,18 +855,18 @@ function isDownloading(state: State) {
   flex: 0 0 auto;
   padding: 1px 7px;
   border-radius: var(--jm-r-pill);
-  font-size: 9.5px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   white-space: nowrap;
 }
 
 .chapter-state.is-done {
-  color: var(--jm-accent);
+  color: var(--jm-accent-deep);
   background: var(--jm-accent-soft);
 }
 
 .chapter-state.is-active {
-  color: var(--jm-brand);
+  color: var(--jm-brand-text-deep);
   background: var(--jm-brand-soft);
 }
 

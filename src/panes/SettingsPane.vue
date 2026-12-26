@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
+import JmBrandLogo from '../components/JmBrandLogo.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
@@ -134,6 +135,7 @@ const imgConcurrency = computed({
 /** 目录选择器确认后的书库位置变更 */
 function chooseDownloadDir(path: string) {
   openDialogWithBack(dialog, {
+    tone: 'info',
     title: '更改漫画书库位置',
     content: `新下载将写入 ${path}；已下载内容保留在原处，不会被移动。`,
     positiveText: '确认更改',
@@ -204,7 +206,7 @@ const readingSummary = computed(() => {
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
           <button type="button" class="nav-row" @click="openPanel = 'network'">
-            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" /></span>
+            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>网络</strong>
               <span>{{ domainStatus ? domainStatus.message : '正在读取线路状态…' }}</span>
@@ -312,21 +314,7 @@ const readingSummary = computed(() => {
       <template v-else-if="openPanel === 'about'">
         <section class="group">
           <div class="brand-row">
-            <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-              <rect width="48" height="48" rx="12" fill="#241C2B" />
-              <g
-                transform="translate(24 24) scale(0.78) translate(-24 -24)"
-                stroke="#FFFFFF"
-                stroke-width="1.6"
-                stroke-linejoin="round">
-                <path
-                  d="M3.5 5.5H15C20.5228 5.5 25 9.97715 25 15.5V40.5C25 36.0817 21.4183 32.5 17 32.5H3.5V5.5Z"
-                  fill="#FB7299" />
-                <path
-                  d="M44.5 5.5H33C27.4772 5.5 23 9.97715 23 15.5V40.5C23 36.0817 26.5817 32.5 31 32.5H44.5V5.5Z"
-                  fill="#00AEEC" />
-              </g>
-            </svg>
+            <JmBrandLogo :size="44" class="brand-mark" />
             <div class="brand-copy">
               <strong>JoyManga</strong>
               <span>下载 · 归档 · 阅读</span>
@@ -334,7 +322,7 @@ const readingSummary = computed(() => {
           </div>
           <div class="row">
             <span>当前版本</span>
-            <span class="row-value">{{ appVersion ? 'v' + appVersion : '—' }}</span>
+            <span class="row-value jm-tabular">{{ appVersion ? 'v' + appVersion : '—' }}</span>
           </div>
           <div class="row">
             <span>版本更新</span>
@@ -439,8 +427,8 @@ const readingSummary = computed(() => {
 }
 
 .brand-copy strong {
-  font-size: 17px;
-  font-weight: 750;
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
   letter-spacing: -0.015em;
 }
 
@@ -455,12 +443,13 @@ const readingSummary = computed(() => {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
 }
 
 .update-new {
   color: var(--jm-brand);
   font-size: var(--jm-fs-xs);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .update-ok {

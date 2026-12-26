@@ -152,7 +152,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         aria-label="刷新签到状态"
         :disabled="loading || signing"
         @click="load">
-        <JmIcon name="refresh" :size="15" :class="{ spinning: loading }" />
+        <JmIcon name="refresh" :size="15" :class="{ 'jm-spin': loading }" />
       </button>
     </header>
 
@@ -267,13 +267,14 @@ function dayClass(day: DailyCheckInRecordDay) {
 .check-in-progress {
   flex-shrink: 0;
   color: var(--jm-text-3);
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .check-in-refresh {
   display: flex;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
@@ -283,8 +284,9 @@ function dayClass(day: DailyCheckInRecordDay) {
   background: none;
   cursor: pointer;
   transition:
-    color 150ms ease,
-    background-color 150ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .check-in-refresh:hover:not(:disabled) {
@@ -292,19 +294,13 @@ function dayClass(day: DailyCheckInRecordDay) {
   background: var(--jm-brand-soft);
 }
 
+.check-in-refresh:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
 .check-in-refresh:disabled {
   cursor: default;
   opacity: 0.6;
-}
-
-.spinning {
-  animation: check-in-spin 0.9s linear infinite;
-}
-
-@keyframes check-in-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .check-in-loading {
@@ -339,7 +335,7 @@ function dayClass(day: DailyCheckInRecordDay) {
 
 .check-in-weekday {
   color: var(--jm-text-4);
-  font-size: 10px;
+  font-size: var(--jm-fs-2xs);
   font-weight: 600;
   text-align: center;
   user-select: none;
@@ -370,7 +366,7 @@ function dayClass(day: DailyCheckInRecordDay) {
 
 .check-in-day.is-today {
   border-color: var(--jm-brand);
-  box-shadow: 0 0 0 2px rgba(251, 114, 153, 0.15);
+  box-shadow: 0 0 0 2px var(--jm-brand-tint);
 }
 
 .check-in-day.is-signed {
@@ -388,7 +384,7 @@ function dayClass(day: DailyCheckInRecordDay) {
 /* 奖励日：未签到时用礼盒图标和浅粉底提示，签完直接显示对勾 */
 .check-in-day.is-bonus:not(.is-signed):not(.is-missed) {
   color: var(--jm-brand);
-  border-color: rgba(251, 114, 153, 0.45);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
@@ -414,7 +410,7 @@ function dayClass(day: DailyCheckInRecordDay) {
   height: 100%;
   border-radius: var(--jm-r-pill);
   background: linear-gradient(90deg, var(--jm-brand) 0%, var(--jm-accent) 100%);
-  transition: width 0.3s;
+  transition: width var(--jm-dur-slow) var(--jm-ease-out);
 }
 
 .check-in-bonus-legend {
@@ -423,7 +419,8 @@ function dayClass(day: DailyCheckInRecordDay) {
   justify-content: space-between;
   gap: 6px 12px;
   color: var(--jm-text-3);
-  font-size: 11px;
+  font-size: var(--jm-fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .check-in-bonus-legend > span {
