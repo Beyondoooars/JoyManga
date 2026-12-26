@@ -30,6 +30,22 @@ const isDryRun = flags.has('--dry-run')
 const isTestBuild = flags.has('--test')
 const skipChecks = flags.has('--skip-checks')
 
+const allowedFlags = new Set(['--dry-run', '--test', '--skip-checks'])
+const unknownFlags = [...flags].filter((flag) => !allowedFlags.has(flag))
+if (unknownFlags.length > 0) {
+  throw new Error(`不支持的命令行参数：${unknownFlags.join(', ')}（仅允许 --dry-run、--test、--skip-checks）`)
+}
+if (
+  (command === 'release' && (positional.length > 2 || isTestBuild)) ||
+  (command !== 'release' && positional.length > 1) ||
+  (command !== 'pack' && isTestBuild) ||
+  (command !== 'release' && isDryRun)
+) {
+  throw new Error(
+    '命令行参数组合无效。用法：node scripts/local-release.mjs <pack [--test] | push | release [patch|minor|major|X.Y.Z|retry] [--dry-run] | check-publisher | refresh-contributors>',
+  )
+}
+
 function needsWindowsShell(program) {
   return process.platform === 'win32' && !/\.(exe|com)$/i.test(program)
 }
@@ -272,8 +288,8 @@ function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
   if (!badging.includes(`package: name='com.joymanga.app' versionCode='${expectedCode}' versionName='${version}'`)) {
     throw new Error(`APK 包元数据不匹配（期望 com.joymanga.app v${version} / code ${expectedCode}）`)
   }
-  if (!badging.includes("native-code: 'arm64-v8a'")) {
-    throw new Error('APK 未包含 arm64-v8a 原生库')
+  if (!/^native-code:\s*'arm64-v8a'\s*$/m.test(badging)) {
+    throw new Error('APK 原生库架构异常（必须且仅允许 arm64-v8a）')
   }
 
   const outDir = path.join(root, 'dist-apk')
@@ -363,10 +379,8 @@ async function publisherApi(repository) {
 function createVersionCommit(source, version, buildStamp) {
   const existingFiles = versionFiles.filter((file) => existsSync(path.join(root, file)))
   git(['add', '--', ...existingFiles])
-  const tauriProps = 'src-tauri/gen/android/app/tauri.properties'
   const tree = git(['write-tree'])
   const authorIdentity = `${publisher.id}+${publisher.login}@users.noreply.github.com`
-  void tauriProps
   return git(
     [
       '-c',
@@ -410,9 +424,9 @@ function verifyReleaseAsset(asset, target, buildStamp, digest, release) {
   }
 }
 
-async function publishToGithub({ api, remoteMain, target, version, buildStamp, apkPath, digest, notes, isRetry }) {
+async function publishToGithub({ api, remoteMain, target, version, buildStamp, apkPath, digest, notes, needsGitPush }) {
   const tag = `v${version}`
-  if (!isRetry) {
+  if (needsGitPush) {
     if (!localTagExists(version)) {
       git(['tag', tag, target])
     }
@@ -671,6 +685,8 @@ async function handleRelease() {
     } catch (error) {
       console.error('[local-release] 推送前打包或校验失败，正在自动回滚本地未推送的版本提交...')
       git(['reset', '--hard', source])
+      updateVersion(root, current.version, { updateReadme: false })
+      git(['reset', '--hard', source])
       throw error
     }
 
@@ -683,13 +699,13 @@ async function handleRelease() {
       apkPath: verified.artifact,
       digest: verified.digest,
       notes,
-      isRetry: false,
+      needsGitPush: true,
     })
     console.log(`[local-release] 🎉 已正式发布 Release：${url}`)
     return
   }
 
-  // 重试已创建并已推送至 origin/main 的版本提交（例如上传 APK 时网络中断）
+  // 重试本地已创建的版本提交（兼容 git push 网络中断补推与 Release 附件断点续传两种恢复场景）
   const target = git(['rev-parse', 'HEAD^{commit}'])
   if (shaPattern.test(input) && input !== target) {
     throw new Error('重试指定的提交 SHA 必须是当前 main 的 HEAD 提交')
@@ -705,8 +721,11 @@ async function handleRelease() {
 
   git(['fetch', '--no-tags', 'origin', 'refs/heads/main'])
   const remoteMain = git(['rev-parse', 'FETCH_HEAD'])
-  if (!isAncestor(target, remoteMain) || remoteTagTarget(version) !== target) {
-    throw new Error('retry 仅用于版本提交和标签已推送远端、但 Release 上传未完成的恢复场景')
+  const remoteTag = remoteTagTarget(version)
+  const alreadyPushed = isAncestor(target, remoteMain) && remoteTag === target
+  const pendingPush = !alreadyPushed && isAncestor(remoteMain, target) && (!remoteTag || remoteTag === target)
+  if (!alreadyPushed && !pendingPush) {
+    throw new Error('retry 仅用于本地版本提交尚未推送远端、或已推送远端但 Release 上传未完成的恢复场景')
   }
 
   verifyKeystoreBeforeBuild()
@@ -726,7 +745,7 @@ async function handleRelease() {
     apkPath: verified.artifact,
     digest: verified.digest,
     notes,
-    isRetry: true,
+    needsGitPush: pendingPush,
   })
   console.log(`[local-release] 🎉 重试发布完成：${url}`)
 }

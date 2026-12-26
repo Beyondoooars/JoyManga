@@ -200,3 +200,19 @@ test('refresh-contributors toggles default branch and cleans up temporary remote
   // Temporary branch must be cleaned up on remote
   assert.equal(f.git(f.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads'), 'refs/heads/main')
 })
+
+test('rejects unknown CLI flags or invalid command-flag combinations before doing any work', (t) => {
+  const f = gitFixture(t)
+  assert.throws(
+    () => execFileSync(execPath, [script, 'release', 'patch', '--dryrun'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    /不支持的命令行参数：--dryrun/,
+  )
+  assert.throws(
+    () => execFileSync(execPath, [script, 'pack', '--tests'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    /不支持的命令行参数：--tests/,
+  )
+  assert.throws(
+    () => execFileSync(execPath, [script, 'release', '--test'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    /命令行参数组合无效/,
+  )
+})

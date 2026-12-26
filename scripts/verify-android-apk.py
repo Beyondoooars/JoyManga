@@ -53,6 +53,16 @@ def check_apk(apk):
                      if entry.filename.startswith("lib/arm64-v8a/") and entry.filename.endswith(".so")]
         if not libraries:
             raise ValueError("no arm64 shared libraries in APK")
+        unexpected_abis = sorted({
+            entry.filename.split("/", 2)[1]
+            for entry in archive.infolist()
+            if entry.filename.startswith("lib/")
+            and entry.filename.endswith(".so")
+            and not entry.filename.startswith("lib/arm64-v8a/")
+            and len(entry.filename.split("/", 2)) >= 3
+        })
+        if unexpected_abis:
+            raise ValueError(f"unexpected non-arm64 ABI directories in APK: {', '.join(unexpected_abis)}")
         for entry in libraries:
             with archive.open(entry) as library:
                 try:

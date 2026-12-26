@@ -51,6 +51,11 @@ class VerifyAndroidApk(unittest.TestCase):
     def test_rejects_absent_arm64_libraries_or_load_segments(self):
         with self.assertRaisesRegex(ValueError, "no arm64 shared libraries"):
             verifier.check_apk(apk(**{"lib/x86_64/libapp.so": b""}))
+        with self.assertRaisesRegex(ValueError, "unexpected non-arm64 ABI"):
+            verifier.check_apk(apk(**{
+                "lib/arm64-v8a/libapp.so": elf((1, 0x4000, 0)),
+                "lib/x86_64/libapp.so": elf((1, 0x4000, 0)),
+            }))
         with self.assertRaisesRegex(ValueError, "no PT_LOAD segments"):
             verifier.check_apk(apk(**{"lib/arm64-v8a/libapp.so": elf((4, 4, 0))}))
 
