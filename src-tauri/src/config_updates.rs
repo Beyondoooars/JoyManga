@@ -72,6 +72,22 @@ pub fn commit(
     next.schema_version = crate::config::CONFIG_SCHEMA_VERSION;
     next.apply_storage_policy();
     next.validate()?;
+    {
+        use tauri::Manager;
+        if let Some(storage) = app.try_state::<crate::config::ConfigStorage>() {
+            let base = storage.base_dir();
+            ensure!(
+                next.download_dir != base
+                    && next
+                        .download_dir
+                        .canonicalize()
+                        .ok()
+                        .zip(base.canonicalize().ok())
+                        .is_none_or(|(dir, root)| dir != root),
+                "书库目录不能设为应用配置根目录"
+            );
+        }
+    }
     std::fs::create_dir_all(&next.download_dir).context("创建书库目录失败")?;
     next.save(app)?;
     let config = app.get_config();

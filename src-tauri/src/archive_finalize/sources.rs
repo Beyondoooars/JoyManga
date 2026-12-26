@@ -219,8 +219,8 @@ fn cleanup_page_names(archive: &ZipArchive<File>) -> anyhow::Result<Vec<String>>
 
 fn archive_pages_equal(old: impl std::io::Read, new: impl std::io::Read) -> std::io::Result<bool> {
     use std::io::{BufRead, BufReader};
-    let mut old = BufReader::new(old);
-    let mut new = BufReader::new(new);
+    let mut old = BufReader::with_capacity(128 * 1024, old);
+    let mut new = BufReader::with_capacity(128 * 1024, new);
     loop {
         let a = old.fill_buf()?;
         let b = new.fill_buf()?;

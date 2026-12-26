@@ -399,7 +399,7 @@ where
     rename_or_copy_fallback(temp_path, target_path)
 }
 
-/// 恢复旧版本在两次 rename 之间退出留下的文件备份。
+/// 恢复旧版本在两次 rename 之间或覆盖写入中断留下的文件备份。
 /// 有多个候选时保留全部文件并报错，避免猜测后覆盖用户配置。
 pub fn recover_file_backup(path: &Path) -> Result<()> {
     let _guard = replace_guard_for(path);
@@ -409,12 +409,26 @@ pub fn recover_file_backup(path: &Path) -> Result<()> {
     if let Some(backup) = find_legacy_file_backup(path)? {
         std::fs::rename(backup, path).context("恢复旧版文件备份失败")?;
         tracing::warn!(path = %path.display(), "已恢复旧版本遗留的文件备份");
+        return Ok(());
+    }
+    if let Some(recover) = find_overwrite_recover_backup(path)? {
+        std::fs::rename(recover, path).context("恢复覆盖写中断副本失败")?;
+        tracing::warn!(path = %path.display(), "已恢复覆盖写入中断遗留的文件副本");
     }
     Ok(())
 }
 
 /// 查找旧版中断写入留下的备份，供只读扫描和恢复流程使用。
 pub(crate) fn find_legacy_file_backup(path: &Path) -> Result<Option<PathBuf>> {
+    find_named_file_backup(path, "backup")
+}
+
+/// 查找覆盖写回退（`backup_for_overwrite`）在进程异常终止后遗留的单一 `.recover-<uuid>` 副本。
+pub(crate) fn find_overwrite_recover_backup(path: &Path) -> Result<Option<PathBuf>> {
+    find_named_file_backup(path, "recover")
+}
+
+fn find_named_file_backup(path: &Path, tag: &str) -> Result<Option<PathBuf>> {
     let parent = path.parent().context("恢复文件没有父目录")?;
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
@@ -425,7 +439,7 @@ pub(crate) fn find_legacy_file_backup(path: &Path) -> Result<Option<PathBuf>> {
         .file_name()
         .context("恢复文件没有文件名")?
         .to_string_lossy();
-    let prefix = format!(".{name}.backup-");
+    let prefix = format!(".{name}.{tag}-");
     let mut backups = Vec::new();
     for entry in entries {
         let entry = entry?;

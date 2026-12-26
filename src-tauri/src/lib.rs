@@ -139,12 +139,15 @@ pub fn export_bindings(path: &std::path::Path) -> anyhow::Result<()> {
 /// （Android 上 wry 会把它改写成 https://tauri.localhost）。只有这些地址才允许在窗口内导航。
 fn is_internal_webview_url(url: &tauri::Url) -> bool {
     match url.scheme() {
-        "tauri" | "about" | "data" | "blob" => true,
-        // 打包后是 tauri.localhost，开发服务器是 localhost；自定义协议（jmimg 等）
-        // 在 Android 上也会被改写成 *.localhost
-        "http" | "https" => url
-            .host_str()
-            .is_some_and(|host| host == "localhost" || host.ends_with(".localhost")),
+        "tauri" | "about" => true,
+        // 打包后是 tauri.localhost，开发服务器是 localhost:5005；自定义图片协议 jmimg
+        // 在 Android 上也会被改写成 jmimg.localhost。不放行 data:/blob: 或其他无关本机端口，
+        // 收窄主 WebView 中 window.JmAndroid 桥接对象的顶层导航暴露面。
+        "http" | "https" => match url.host_str() {
+            Some("tauri.localhost" | "jmimg.localhost" | "ipc.localhost") => true,
+            Some("localhost") => url.port().is_none_or(|port| port == 5005),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -192,6 +195,9 @@ pub fn run() {
             // 页面尺寸缓存同目录策略：导入/旧版书库的解析结果按归档指纹缓存，
             // 避免每次打开章节都重读一遍文件头
             page_size::sizes_cache::set_dir(Some(config_storage.base_dir().join(".page-sizes")));
+            commands::reader_commands::thumb_cache::set_dir(Some(
+                config_storage.base_dir().join(".thumbs"),
+            ));
             crate::state_transactions::recover(config_storage.config_path());
             // 提交替换 CBZ 前释放阅读器读句柄（持有替换锁后执行，见 atomic_fs）
             crate::commands::reader_commands::install_commit_hook();

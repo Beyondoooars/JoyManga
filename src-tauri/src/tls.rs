@@ -10,11 +10,18 @@
 pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     #[cfg(target_os = "android")]
     {
-        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {
-            reqwest::Certificate::from_der(der.as_ref())
-                .expect("内置的 Mozilla 根证书必须是合法的 DER 编码")
+        static MOZILLA_ROOT_CERTS: std::sync::OnceLock<Vec<reqwest::Certificate>> =
+            std::sync::OnceLock::new();
+        let roots = MOZILLA_ROOT_CERTS.get_or_init(|| {
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .map(|der| {
+                    reqwest::Certificate::from_der(der.as_ref())
+                        .expect("内置的 Mozilla 根证书必须是合法的 DER 编码")
+                })
+                .collect()
         });
-        reqwest::ClientBuilder::new().tls_certs_only(roots)
+        reqwest::ClientBuilder::new().tls_certs_only(roots.iter().cloned())
     }
     #[cfg(not(target_os = "android"))]
     {

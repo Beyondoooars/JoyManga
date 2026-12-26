@@ -361,7 +361,26 @@ fn scan_id_to_dir_map(
         if let Some(id) = recognized_archive_data(read_comic_id_from_cbz(&path))
             .with_context(|| format!("无法读取归档身份 `{}`", path.display()))?
         {
-            id_to_dir_map.entry(id).or_insert(path);
+            let is_chapter_file = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(crate::comic_scanner::has_jm_chapter_tag);
+            match id_to_dir_map.entry(id) {
+                std::collections::hash_map::Entry::Vacant(vacant) => {
+                    vacant.insert(path);
+                }
+                std::collections::hash_map::Entry::Occupied(mut occupied) if !is_chapter_file => {
+                    let existing_is_chapter = occupied
+                        .get()
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(crate::comic_scanner::has_jm_chapter_tag);
+                    if existing_is_chapter {
+                        occupied.insert(path);
+                    }
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {}
+            }
         }
     }
 

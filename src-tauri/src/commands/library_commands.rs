@@ -284,6 +284,90 @@ mod end_to_end_scan_tests {
     }
 
     #[test]
+    fn unmerged_multi_chapter_scan_uses_first_chapter_cover_even_when_later_chapter_is_newer() {
+        let root = std::env::temp_dir().join(format!("jm-scan-cover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ch1 = ChapterInfo {
+            chapter_id: 1001,
+            chapter_title: "第1话".into(),
+            order: 1,
+            is_downloaded: None,
+            chapter_download_dir: None,
+        };
+        let ch2 = ChapterInfo {
+            chapter_id: 1002,
+            chapter_title: "第2话".into(),
+            order: 2,
+            is_downloaded: None,
+            chapter_download_dir: None,
+        };
+        let comic = Comic {
+            id: 555,
+            name: "封面顺序测试".into(),
+            chapter_infos: vec![ch1.clone(), ch2.clone()],
+            ..Comic::default()
+        };
+
+        let make_png = |r: u8, g: u8, b: u8| {
+            let mut buf = Vec::new();
+            image::RgbImage::from_pixel(16, 16, image::Rgb([r, g, b]))
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+        let write_chapter_with_image = |path: &Path, chapter: &ChapterInfo, png_bytes: &[u8]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            let mut meta = comic.clone();
+            meta.sanitized_for_archive();
+            zip.start_file("元数据.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(serde_json::to_string(&meta).unwrap().as_bytes())
+                .unwrap();
+            zip.start_file("chapter.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                serde_json::to_string(&serde_json::json!({
+                    "comicId": comic.id,
+                    "chapterId": chapter.chapter_id,
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .unwrap();
+            zip.start_file("0001.png", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(png_bytes).unwrap();
+            zip.finish().unwrap();
+        };
+
+        let p1 = root.join(crate::comic_scanner::storage_cbz_filename(
+            &comic.name,
+            555,
+            1001,
+        ));
+        let p2 = root.join(crate::comic_scanner::storage_cbz_filename(
+            &comic.name,
+            555,
+            1002,
+        ));
+        write_chapter_with_image(&p1, &ch1, &make_png(240, 20, 20));
+        // 显式把第 2 话文件修改时间推后，模拟后下载完的新章节 mtime 更新
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_chapter_with_image(&p2, &ch2, &make_png(20, 20, 240));
+
+        let expected_ch1_cover = crate::comic_scanner::load_local_cover_data(&p1);
+        let ch2_cover = crate::comic_scanner::load_local_cover_data(&p2);
+        assert!(expected_ch1_cover.is_some() && expected_ch1_cover != ch2_cover);
+
+        let scanned = scan_downloaded_comics(&root).unwrap().comics;
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].local_cover_data, expected_ch1_cover);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn inaccessible_roots_are_errors_and_preserve_a_distinct_diagnosis() {
         let root = std::env::temp_dir().join(format!("jm-scan-root-{}", uuid::Uuid::new_v4()));
         let error = scan_downloaded_comics(&root).unwrap_err();

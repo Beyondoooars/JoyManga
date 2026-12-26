@@ -1,6 +1,4 @@
-use std::path::PathBuf;
-#[cfg(any(test, target_os = "android"))]
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, ensure, Context};
@@ -20,7 +18,6 @@ const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_READING_STATE_BYTES: usize = 2 * 1024 * 1024;
 
 /// 纯词法折叠 `..`/`.`（不解析符号链接），用于尚未创建的路径。
-#[cfg(any(test, target_os = "android"))]
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -172,20 +169,23 @@ fn save_config_blocking(
 
 fn apply_config_effects(app: &AppHandle, previous: &Config, next: &Config) {
     if previous.download_dir != next.download_dir {
-        // 日志与崩溃报告跟着书库走：位置变了要让日志目录重新解析并切到新书库。
+        // 日志与崩溃报告跟着书库走：无论旧日志等级是否为 Off，崩溃目录都必须切到新书库。
         crate::logger::reset_logs_dir();
-        let level = crate::logger::current_log_level();
-        if level != crate::types::LogLevel::Off {
-            if let Err(error) = crate::logger::reload_file_logger(level) {
+        if next.log_level != crate::types::LogLevel::Off {
+            if let Err(error) = crate::logger::reload_file_logger(next.log_level) {
                 tracing::warn!(error = %error, "书库变更后切换日志目录失败");
             }
-            if let Ok(dir) = crate::logger::logs_dir(app) {
-                crate::crash::set_dir(&dir);
-            }
+        } else if previous.log_level != crate::types::LogLevel::Off {
+            crate::logger::apply_log_level(crate::types::LogLevel::Off);
         }
-    }
-    if previous.log_level != next.log_level {
+        if let Ok(dir) = crate::logger::logs_dir(app) {
+            crate::crash::set_dir(&dir);
+        }
+    } else if previous.log_level != next.log_level {
         crate::logger::apply_log_level(next.log_level);
+        if let Ok(dir) = crate::logger::logs_dir(app) {
+            crate::crash::set_dir(&dir);
+        }
     }
     if previous.proxy_mode != next.proxy_mode
         || previous.proxy_host != next.proxy_host
@@ -290,7 +290,23 @@ pub fn get_api_domain_presets() -> Vec<crate::config::ApiDomainPreset> {
 pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
     tauri::async_runtime::spawn_blocking(move || {
         let storage = app.state::<ConfigStorage>();
-        let default_config = Config::default(storage.base_dir());
+        #[allow(unused_mut)]
+        let mut default_config = Config::default(storage.base_dir());
+        #[cfg(target_os = "android")]
+        {
+            let current = app.get_config().read().clone();
+            if current.android_storage_initialized
+                && validate_android_library_dir(
+                    &current.download_dir,
+                    storage.base_dir(),
+                    &app.config().identifier,
+                )
+                .is_ok()
+            {
+                default_config.download_dir = current.download_dir;
+                default_config.android_storage_initialized = true;
+            }
+        }
         replace_config_and_queue(
             &app,
             default_config,
@@ -699,13 +715,41 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     // 备份里的账号密码若已是 enc:v1 密文，必须和正常启动一样先解密；
     // 否则密文会被当成明文继续保存、并用于登录。
     let ParsedBackup {
-        config,
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+        mut config,
         entries,
         reading_state,
         intents,
         backup_version,
     } = parse_backup_document(&backup_value)
         .map_err(|err| CommandError::from("恢复备份失败", err))?;
+    let storage = app.state::<ConfigStorage>();
+    let base_dir = storage.base_dir();
+    if normalize_path(&config.download_dir) == normalize_path(base_dir) {
+        return Err(CommandError::from(
+            "恢复备份失败",
+            anyhow!("备份中的书库路径不能指向应用配置根目录"),
+        ));
+    }
+    #[cfg(target_os = "android")]
+    {
+        let valid_on_device =
+            validate_android_library_dir(&config.download_dir, base_dir, &app.config().identifier)
+                .ok()
+                .filter(|candidate| crate::utils::probe_directory_writable(candidate));
+        if let Some(candidate) = valid_on_device {
+            config.download_dir = candidate;
+        } else {
+            let current = app.get_config().read().clone();
+            tracing::warn!(
+                backup_dir = %config.download_dir.display(),
+                fallback_dir = %current.download_dir.display(),
+                "备份中的书库路径在当前 Android 设备上不可用，已保留本机现有书库位置"
+            );
+            config.download_dir = current.download_dir;
+            config.android_storage_initialized = current.android_storage_initialized;
+        }
+    }
     let archive_intents_restored = intents
         .as_ref()
         .map(|entries| u32::try_from(entries.len()).unwrap_or(u32::MAX));

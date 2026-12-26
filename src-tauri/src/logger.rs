@@ -40,7 +40,8 @@ impl RecentLogsBuffer {
             if trimmed.is_empty() {
                 continue;
             }
-            let entry = truncate_chars(trimmed, RECENT_LOG_LINE_MAX_CHARS);
+            let redacted = crate::diagnostics::redact_text(trimmed);
+            let entry = truncate_chars(&redacted, RECENT_LOG_LINE_MAX_CHARS);
             self.total_bytes += entry.len();
             self.lines.push_back(entry);
             while self.lines.len() > RECENT_LOG_MAX_LINES
@@ -332,6 +333,50 @@ where
     })
 }
 
+#[derive(Clone)]
+struct RedactingFileMakeWriter {
+    inner: tracing_appender::non_blocking::NonBlocking,
+}
+
+struct RedactingFileWriter {
+    inner: tracing_appender::non_blocking::NonBlocking,
+    buf: Vec<u8>,
+}
+
+impl Write for RedactingFileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let text = String::from_utf8_lossy(&self.buf);
+            let redacted = crate::diagnostics::redact_text(&text);
+            self.inner.write_all(redacted.as_bytes())?;
+            self.buf.clear();
+        }
+        self.inner.flush()
+    }
+}
+
+impl Drop for RedactingFileWriter {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+impl<'a> MakeWriter<'a> for RedactingFileMakeWriter {
+    type Writer = RedactingFileWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RedactingFileWriter {
+            inner: self.inner.clone(),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
 fn create_file_writer(
     app: &AppHandle,
     level: LogLevel,
@@ -350,7 +395,12 @@ fn create_file_writer(
         .build(&logs_dir)
         .context("创建RollingFileAppender失败")?;
     let (non_blocking_appender, guard) = tracing_appender::non_blocking(file_appender);
-    Ok((BoxMakeWriter::new(non_blocking_appender), Some(guard)))
+    Ok((
+        BoxMakeWriter::new(RedactingFileMakeWriter {
+            inner: non_blocking_appender,
+        }),
+        Some(guard),
+    ))
 }
 
 async fn file_log_watcher(app: AppHandle) {

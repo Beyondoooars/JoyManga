@@ -198,6 +198,19 @@ pub(crate) fn chapter_reader_data_from_comic(
             let page_sizes =
                 crate::page_size::resolve_archive_sizes(&mut archive, &img_names, chapter_target);
 
+            if let Ok(canonical_cbz_path) = std::fs::canonicalize(chapter_target) {
+                let (modified, len) = std::fs::metadata(&canonical_cbz_path)
+                    .ok()
+                    .map_or((None, 0), |m| (m.modified().ok(), m.len()));
+                let active_lock = ACTIVE_ARCHIVE.get_or_init(|| Mutex::new(None));
+                *active_lock.lock() = Some(CachedArchive {
+                    path: canonical_cbz_path,
+                    modified,
+                    len,
+                    archive,
+                });
+            }
+
             let chapter_target_str = chapter_target.to_string_lossy();
             let image_paths_str = img_names
                 .into_iter()
@@ -250,6 +263,32 @@ pub(crate) fn chapter_reader_data_from_comic(
     })
 }
 
+/// 切分阅读器页面标识中的 `<CBZ路径>|<条目名>`。
+///
+/// Linux / Android 目录名可能合法包含 `|`（如 `/storage/.../Manga|Comics/...`）：
+/// - 若整个字符串本身就是磁盘上已存在的散图文件，按散图路径直接返回 `None`；
+/// - 否则优先按不区分大小写的 `.cbz|` 边界切分，避免在父目录名的 `|` 处提前截断。
+fn split_archive_entry(file_path: &str) -> Option<(&str, &str)> {
+    if !file_path.contains('|') {
+        return None;
+    }
+    if Path::new(file_path).is_file() {
+        return None;
+    }
+    let bytes = file_path.as_bytes();
+    for (idx, window) in bytes.windows(5).enumerate() {
+        if window[0] == b'.'
+            && window[1].eq_ignore_ascii_case(&b'c')
+            && window[2].eq_ignore_ascii_case(&b'b')
+            && window[3].eq_ignore_ascii_case(&b'z')
+            && window[4] == b'|'
+        {
+            return Some((&file_path[..idx + 4], &file_path[idx + 5..]));
+        }
+    }
+    file_path.rsplit_once('|')
+}
+
 /// 读取阅读器的一页，返回原始字节与 MIME。
 ///
 /// `file_path` 有两种形态：目录书库的图片绝对路径，或 CBZ 的
@@ -259,7 +298,7 @@ fn read_page_bytes(app: &AppHandle, file_path: &str) -> anyhow::Result<(Vec<u8>,
     let canonical_download_dir = std::fs::canonicalize(&download_dir)
         .with_context(|| format!("无法解析下载根目录`{}`", download_dir.display()))?;
 
-    if let Some((cbz_path_str, entry_name)) = file_path.split_once('|') {
+    if let Some((cbz_path_str, entry_name)) = split_archive_entry(file_path) {
         let canonical_cbz_path = std::fs::canonicalize(cbz_path_str)
             .with_context(|| format!("无法解析CBZ路径`{cbz_path_str}`"))?;
 
@@ -323,7 +362,7 @@ fn read_page_bytes(app: &AppHandle, file_path: &str) -> anyhow::Result<(Vec<u8>,
         drop(entry);
         drop(guard);
 
-        let mime = mime_for_image(Path::new(entry_name));
+        let mime = sniffed_mime(&bytes).unwrap_or_else(|| mime_for_image(Path::new(entry_name)));
         return Ok((bytes, mime));
     }
 
@@ -334,7 +373,68 @@ fn read_page_bytes(app: &AppHandle, file_path: &str) -> anyhow::Result<(Vec<u8>,
     }
     let bytes = crate::image_data::read_image(&canonical_path)
         .with_context(|| format!("读取文件`{}`失败", canonical_path.display()))?;
-    Ok((bytes, mime_for_image(&canonical_path)))
+    let mime = sniffed_mime(&bytes).unwrap_or_else(|| mime_for_image(&canonical_path));
+    Ok((bytes, mime))
+}
+
+fn sniffed_mime(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        _ => None,
+    }
+}
+
+pub(crate) mod thumb_cache {
+    use std::path::PathBuf;
+
+    use crate::disk_cache::{source_stamp, DiskCache};
+
+    static CACHE: DiskCache = DiskCache::new(1200, 64, "jpg", false);
+
+    pub fn set_dir(dir: Option<PathBuf>) {
+        CACHE.set_dir(dir);
+    }
+
+    pub fn dir() -> Option<PathBuf> {
+        CACHE.dir()
+    }
+
+    fn key_parts(file_path: &str) -> Option<(PathBuf, (u64, u64), [u64; 1])> {
+        if let Some((cbz_path, entry_name)) = super::split_archive_entry(file_path) {
+            let source = PathBuf::from(cbz_path);
+            let stamp = source_stamp(&source)?;
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for &b in entry_name.as_bytes() {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            Some((source, stamp, [hash]))
+        } else {
+            let source = PathBuf::from(file_path);
+            let stamp = source_stamp(&source)?;
+            Some((source, stamp, [0]))
+        }
+    }
+
+    pub fn read(file_path: &str) -> Option<Vec<u8>> {
+        let (source, stamp, salt) = key_parts(file_path)?;
+        let (cache_path, bytes) = CACHE.read_raw(&source, stamp, &salt)?;
+        if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            DiskCache::touch(&cache_path);
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    pub fn write(file_path: &str, bytes: &[u8]) {
+        if let Some((source, stamp, salt)) = key_parts(file_path) {
+            CACHE.write_raw(&source, stamp, &salt, bytes);
+        }
+    }
 }
 
 /// 判断 CBZ 是否来自「导入」：书库记录里登记过的外部归档。
@@ -490,7 +590,8 @@ pub fn serve_image(
         let mut builder = tauri::http::Response::builder()
             .status(status)
             .header(tauri::http::header::CONTENT_TYPE, mime)
-            .header(tauri::http::header::CACHE_CONTROL, cache_control);
+            .header(tauri::http::header::CACHE_CONTROL, cache_control)
+            .header("X-Content-Type-Options", "nosniff");
         if let Some(code) = error_code {
             builder = builder.header("X-JoyManga-Image-Error", code);
         }
@@ -526,13 +627,23 @@ pub fn serve_image(
         .query_pairs()
         .any(|(key, value)| key == "thumb" && value == "1");
     let result = if thumbnail {
-        // 同时只读取和解码一张预览原图，浏览器和协议响应只接收缩小后的 JPEG。
-        static THUMBNAIL_DECODE: Mutex<()> = Mutex::new(());
-        let _guard = THUMBNAIL_DECODE.lock();
-        read_page_bytes(app, &file_path).and_then(|(bytes, _)| {
-            let image = crate::image_data::decode_image_limited(&bytes)?;
-            Ok((crate::image_data::encode_thumbnail(&image)?, "image/jpeg"))
-        })
+        if let Some(cached_jpeg) = thumb_cache::read(&file_path) {
+            Ok((cached_jpeg, "image/jpeg"))
+        } else {
+            // 同时只读取和解码一张预览原图，浏览器和协议响应只接收缩小后的 JPEG。
+            static THUMBNAIL_DECODE: Mutex<()> = Mutex::new(());
+            let _guard = THUMBNAIL_DECODE.lock();
+            if let Some(cached_jpeg) = thumb_cache::read(&file_path) {
+                Ok((cached_jpeg, "image/jpeg"))
+            } else {
+                read_page_bytes(app, &file_path).and_then(|(bytes, _)| {
+                    let image = crate::image_data::decode_image_limited(&bytes)?;
+                    let encoded = crate::image_data::encode_thumbnail(&image)?;
+                    thumb_cache::write(&file_path, &encoded);
+                    Ok((encoded, "image/jpeg"))
+                })
+            }
+        }
     } else {
         read_page_bytes(app, &file_path)
     };
@@ -586,6 +697,26 @@ mod tests {
     fn image_url_rejects_other_schemes() {
         let url = tauri::Url::parse("http://localhost/a.cbz").unwrap();
         assert!(image_path_from_url(&url).is_err());
+    }
+
+    #[test]
+    fn split_archive_entry_handles_pipe_characters_in_parent_directories() {
+        assert_eq!(
+            split_archive_entry("/storage/emulated/0/Manga|Comics/Book.CBZ|[01] Ch1/0001.jpg"),
+            Some((
+                "/storage/emulated/0/Manga|Comics/Book.CBZ",
+                "[01] Ch1/0001.jpg"
+            ))
+        );
+        #[cfg(not(windows))]
+        {
+            let dir = std::env::temp_dir().join(format!("jm-pipe|dir-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let img = dir.join("0001.jpg");
+            std::fs::write(&img, b"img").unwrap();
+            assert_eq!(split_archive_entry(img.to_str().unwrap()), None);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

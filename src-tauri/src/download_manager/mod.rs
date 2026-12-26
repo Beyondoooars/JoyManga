@@ -89,9 +89,14 @@ fn cleanup_temp_download_dir(chapter: &ChapterInfo, root: &Path) {
 }
 
 /// 缓冲名额：允许本地处理与网络下载重叠，但把同时持有已下载图片的任务数
-/// 限制在网络并发的两倍，避免多章节并发时内存随章节数放大。
+/// 限制在网络并发的两倍并受 CPU 硬件并行度封顶，防止调高图片并发时在移动端堆积数十张原图引发 OOM。
 fn buffer_limit(img_concurrency: usize) -> usize {
-    img_concurrency.max(1).saturating_mul(2)
+    let cpu_cap = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .saturating_mul(3)
+        .max(16);
+    img_concurrency.max(1).saturating_mul(2).min(cpu_cap)
 }
 
 impl DownloadManager {
@@ -926,12 +931,29 @@ mod regression_tests {
         let writes = Arc::new(TaskFileWrites::default());
         writes.cancel();
         let source = Bytes::from(source.into_inner());
-        let result = save_img(&path, 0, source.clone(), ImageFormat::Png, writes, None).await;
+        let result = save_img(
+            &path,
+            0,
+            source.clone(),
+            ImageFormat::Png,
+            writes,
+            None,
+            None,
+        )
+        .await;
         assert!(result.unwrap_err().to_string().contains("保存图片"));
         assert!(!root.exists());
-        save_img(&path, 0, source, ImageFormat::Png, Arc::default(), None)
-            .await
-            .unwrap();
+        save_img(
+            &path,
+            0,
+            source,
+            ImageFormat::Png,
+            Arc::default(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(verified_file(&path).is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }

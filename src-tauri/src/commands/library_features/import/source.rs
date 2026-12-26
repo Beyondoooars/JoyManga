@@ -310,22 +310,26 @@ pub(super) fn stage_image_folder(
     download_dir: &Path,
 ) -> anyhow::Result<ImportOutcome> {
     let source = std::fs::canonicalize(source).context("源文件不存在或无法访问")?;
-    if std::fs::canonicalize(download_dir).is_ok_and(|root| source.starts_with(root)) {
-        if source.is_dir() {
-            let metadata_path = source.join("元数据.json");
-            if !crate::comic_scanner::import_is_pending(&source)?
-                && crate::comic_scanner::pending_import_journal(&source)?.is_none()
-                && metadata_path.is_file()
-            {
-                let id = readable_comic_id(&metadata_path)?;
-                return Ok(ImportOutcome::Existing {
-                    id,
-                    path: metadata_path,
-                    book_path: source,
-                });
+    if let Ok(root) = std::fs::canonicalize(download_dir) {
+        if source.starts_with(&root) {
+            if source.is_dir() {
+                let metadata_path = source.join("元数据.json");
+                if !crate::comic_scanner::import_is_pending(&source)?
+                    && crate::comic_scanner::pending_import_journal(&source)?.is_none()
+                    && metadata_path.is_file()
+                {
+                    let id = readable_comic_id(&metadata_path)?;
+                    return Ok(ImportOutcome::Existing {
+                        id,
+                        path: metadata_path,
+                        book_path: source,
+                    });
+                }
+            }
+            if source == root || source.starts_with(root.join("本地导入")) {
+                return Ok(ImportOutcome::Skipped);
             }
         }
-        return Ok(ImportOutcome::Skipped);
     }
 
     let id = image_folder_id(&source)?;
@@ -339,13 +343,15 @@ pub(super) fn stage_image_folder(
     if staged.has_existing_book()? {
         return existing_import(&staged.book_path(), id);
     }
+    fn folder_title(dir: &Path) -> Option<&str> {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.trim_start_matches('.').trim())
+            .filter(|name| !name.is_empty())
+    }
     let mut comic = Comic {
         id,
-        name: source
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("本地漫画")
-            .to_owned(),
+        name: folder_title(&source).unwrap_or("本地漫画").to_owned(),
         author: vec!["本地导入".into()],
         ..Comic::default()
     };
@@ -361,10 +367,7 @@ pub(super) fn stage_image_folder(
     );
     for group in groups {
         let order = i64::try_from(comic.chapter_infos.len() + 1)?;
-        let title = format!(
-            "第{order}话 {}",
-            group.file_stem().unwrap_or_default().to_string_lossy()
-        );
+        let title = format!("第{order}话 {}", folder_title(&group).unwrap_or_default());
         let images: Vec<_> = sorted_files(&group)?
             .into_iter()
             .filter(|path| path.is_file() && path.is_img())

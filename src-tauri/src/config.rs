@@ -391,6 +391,37 @@ pub struct Config {
     pub log_level: LogLevel,
 }
 
+/// 检查磁盘上的原始配置是否需要启动回写（旧 schema、非 Merge 默认模式或存在历史明文凭据）。
+fn raw_config_needs_rewrite(raw: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return true;
+    };
+    let Some(obj) = value.as_object() else {
+        return true;
+    };
+    if obj.get("schemaVersion").and_then(serde_json::Value::as_u64)
+        != Some(u64::from(CONFIG_SCHEMA_VERSION))
+    {
+        return true;
+    }
+    if obj
+        .get("defaultCbzMode")
+        .and_then(serde_json::Value::as_str)
+        != Some("Merge")
+    {
+        return true;
+    }
+    for field in ["username", "password"] {
+        let Some(text) = obj.get(field).and_then(serde_json::Value::as_str) else {
+            return true;
+        };
+        if !text.is_empty() && !crate::credential_cipher::is_encrypted(text) {
+            return true;
+        }
+    }
+    false
+}
+
 fn sanitize_invalid_config_backup(raw: &str) -> String {
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
         if let Some(object) = value.as_object_mut() {
@@ -437,16 +468,17 @@ impl Config {
 
         atomic_fs::recover_file_backup(config_path)?;
 
-        let (mut config, repaired_config) = if config_path.exists() {
+        let (mut config, repaired_config, needs_initial_save) = if config_path.exists() {
             let config_string = std::fs::read_to_string(config_path)?;
             let (cfg, repaired) = match deserialize_config_from_storage(&config_string) {
                 Ok(config) if Config::validate(&config).is_ok() => (config, false),
                 // 缺字段、字段类型错误或值越界时逐字段恢复，保留其余有效配置。
                 Ok(_) | Err(_) => (Config::merge_config(&config_string, base_dir), true),
             };
-            (cfg, repaired)
+            let needs_save = repaired || raw_config_needs_rewrite(&config_string);
+            (cfg, repaired, needs_save)
         } else {
-            (Config::default(base_dir), false)
+            (Config::default(base_dir), false, true)
         };
 
         if repaired_config {
@@ -467,10 +499,12 @@ impl Config {
         }
         config.apply_storage_policy();
         config.validate()?;
-        // 启动期回写失败（只读目录、磁盘满、杀软占用）不应让应用无法打开：
-        // 内存中已有可用配置，下次保存或启动时会再次尝试。
-        if let Err(error) = config.save_to(config_path) {
-            tracing::warn!(error = %error, "启动时保存配置失败，本次使用内存中的配置");
+        if needs_initial_save {
+            // 启动期仅在首次创建、发生字段修复/版本迁移或存在未加密历史明文凭据时落盘，
+            // 避免每次正常冷启动都重加密凭据并在主窗口创建前同步 fsync 写盘。
+            if let Err(error) = config.save_to(config_path) {
+                tracing::warn!(error = %error, "启动时保存配置失败，本次使用内存中的配置");
+            }
         }
         Ok(config)
     }

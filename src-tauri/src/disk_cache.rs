@@ -117,8 +117,15 @@ impl DiskCache {
             if self.atomic_write {
                 let _ = crate::atomic_fs::write(&cache_path, bytes);
             } else {
-                // 缓存本身可随时重建，普通写入足够且避免触碰外层持有的替换锁。
-                let _ = std::fs::write(&cache_path, bytes);
+                // 应用私有目录下的派生缓存无需触碰外层持有的 REPLACE_LOCKS（避免重入死锁），
+                // 改用同目录临时文件 + rename 原子提交，防止并发读到半截 JSON。
+                let temp_path = cache_dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+                if std::fs::write(&temp_path, bytes).is_ok()
+                    && std::fs::rename(&temp_path, &cache_path).is_err()
+                {
+                    let _ = std::fs::write(&cache_path, bytes);
+                    let _ = std::fs::remove_file(&temp_path);
+                }
             }
             if self
                 .write_count
@@ -130,10 +137,20 @@ impl DiskCache {
         }
     }
 
-    /// 用改写文件时间的方式标记“最近使用”，避免额外维护一份访问记录。
+    /// 用改写文件时间的方式标记“最近使用”，避免额外维护一份访问记录；
+    /// 距离上次更新不足 1 小时时跳过写打开，消除高频书库扫描对数百个缓存文件的闪存 inode 写放大。
     pub(crate) fn touch(path: &Path) {
+        let now = std::time::SystemTime::now();
+        let recently_touched = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(3600));
+        if recently_touched {
+            return;
+        }
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
-            let _ = file.set_modified(std::time::SystemTime::now());
+            let _ = file.set_modified(now);
         }
     }
 

@@ -226,7 +226,7 @@ fn write_archive(
     let _temp_file_cleanup = TempFileCleanup(temp_path.clone());
     let zip_file = std::fs::File::create(&temp_path)
         .context(format!("创建临时合并CBZ文件`{}`失败", temp_path.display()))?;
-    let mut zip_writer = ZipWriter::new(zip_file);
+    let mut zip_writer = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, zip_file));
 
     // 写入 元数据.json
     let mut comic_clone = comic.clone();
@@ -299,10 +299,14 @@ fn write_archive(
                 }
                 let identity =
                     crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?;
-                let archived_orders = crate::comic_scanner::read_merged_chapter_orders_from_archive(
-                    &mut archive,
-                    comic.id,
-                );
+                let archived_orders = if identity.is_some() {
+                    std::collections::HashMap::new()
+                } else {
+                    crate::comic_scanner::read_merged_chapter_orders_from_archive(
+                        &mut archive,
+                        comic.id,
+                    )
+                };
                 let pages = crate::page_size::read_pages_entry(&mut archive);
                 let opened = CachedSourceArchive {
                     archive,
@@ -457,9 +461,16 @@ fn write_archive(
         zip_writer.write_all(receipt.as_bytes())?;
     }
 
-    let zip_file = zip_writer
+    let mut buffered = zip_writer
         .finish()
         .context(format!("关闭临时合并CBZ`{}`失败", temp_path.display()))?;
+    buffered
+        .flush()
+        .context(format!("刷写临时合并CBZ缓冲`{}`失败", temp_path.display()))?;
+    let zip_file = buffered
+        .into_inner()
+        .map_err(|err| err.into_error())
+        .context(format!("提取临时合并CBZ句柄`{}`失败", temp_path.display()))?;
     zip_file
         .sync_all()
         .context(format!("同步临时合并CBZ`{}`失败", temp_path.display()))?;

@@ -107,12 +107,14 @@ impl DownloadImgTask {
     }
 
     async fn download_img(&self) -> Option<VerifiedPage> {
-        let url = &self.url;
         let comic_title = &self.download_task.comic.name;
         let chapter_title = &self.download_task.chapter_info.chapter_title;
         let temp_download_path = &self.temp_download_path;
 
         let index_filename = format!("{:04}", self.index + 1);
+        let configured_image_domain = self.app.get_config().read().get_image_domain();
+        let active_url = rewrite_photo_cdn_domain(&self.url, &configured_image_domain);
+        let url = active_url.as_str();
 
         tracing::trace!(url, comic_title, chapter_title, "开始下载图片");
 
@@ -190,16 +192,20 @@ impl DownloadImgTask {
             }
         };
         // 网络接收已完成，进入本地处理/落盘：将 `in_request` 置为 false，防止落盘期间
-        // 暂停导致已完成页面被重建重复计数；缓冲许可保留在 `network_request` 中，
-        // 无论正常写完还是写盘期间被暂停都能立即释放，绝不阻塞其他章节。
-        self.network_request.lock().in_request = false;
+        // 暂停导致已完成页面被重建重复计数；缓冲许可移交给 `save_img` 的 Rayon 闭包持有，
+        // 直至解码、反混淆与重编码真正结束才释放，防止暂停期间新任务涌入突破内存上限。
+        let buffer_permit = {
+            let mut request = self.network_request.lock();
+            request.in_request = false;
+            request.buffer_permit.take()
+        };
         let ImageResponse::Downloaded {
             data: img_data,
             format,
             etag,
         } = response
         else {
-            self.network_request.lock().buffer_permit = None;
+            drop(buffer_permit);
             let page = self.cached.as_ref()?.page.clone();
             self.record_page_download();
             return Some(page);
@@ -220,12 +226,12 @@ impl DownloadImgTask {
             format,
             self.download_task.file_writes.clone(),
             etag.map(|etag| PageValidator {
-                source: source_id(url, block_num),
+                source: source_id(&self.url, block_num),
                 etag,
             }),
+            buffer_permit,
         )
         .await;
-        self.network_request.lock().buffer_permit = None;
         let page = match save_result {
             Ok(metrics) => {
                 self.download_task
@@ -409,9 +415,16 @@ pub(super) async fn save_img(
     src_format: ImageFormat,
     file_writes: Arc<TaskFileWrites>,
     validator: Option<PageValidator>,
+    buffer_permit: Option<DownloadPermit>,
 ) -> anyhow::Result<SavedImage> {
     let mut path = save_path.to_path_buf();
     let process_img = move || -> anyhow::Result<SavedImage> {
+        let _buffer_permit = buffer_permit;
+        ensure!(
+            !file_writes.is_cancelled(),
+            "保存图片`{}`失败：下载任务已取消",
+            path.display()
+        );
         let started = Instant::now();
         let (page, output) = if src_format == ImageFormat::Gif || block_num == 0 {
             // 校验像素再保存原始字节，保留 GIF 动画及 JPEG 画质。
@@ -420,17 +433,40 @@ pub(super) async fn save_img(
             let mut src_img = decode_image_limited(&src_img_data)
                 .context("解码图片失败")?
                 .into_rgb8();
+            drop(src_img_data);
             let dst_img = stitch_img(&mut src_img, block_num);
-            // WebP 规范宽高上限为 16,384 px，超限条漫回退 PNG 编码并同步更新路径扩展名。
-            let encode_format =
-                if dst_img.width() > MAX_WEBP_DIMENSION || dst_img.height() > MAX_WEBP_DIMENSION {
+            drop(src_img);
+            // WebP 规范宽高上限为 16,384 px：源图本就是有损 JPEG 的超长条漫直接编码高质量 JPEG，
+            // 无损源优先回退 PNG；若无损编码结果超出单页 32 MB 上限，统一回退高质量 JPEG。
+            let oversized_for_webp =
+                dst_img.width() > MAX_WEBP_DIMENSION || dst_img.height() > MAX_WEBP_DIMENSION;
+            let mut encoded = Vec::new();
+            if oversized_for_webp && src_format == ImageFormat::Jpeg {
+                path.set_extension("jpg");
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 92)
+                    .encode_image(&dst_img)?;
+            } else {
+                let encode_format = if oversized_for_webp {
                     path.set_extension("png");
                     ImageFormat::Png
                 } else {
                     ImageFormat::WebP
                 };
-            let mut encoded = Vec::new();
-            dst_img.write_to(&mut Cursor::new(&mut encoded), encode_format)?;
+                dst_img.write_to(&mut Cursor::new(&mut encoded), encode_format)?;
+            }
+            if encoded.len() as u64 > MAX_PAGE_BYTES {
+                for quality in [90_u8, 75_u8] {
+                    encoded.clear();
+                    encoded.shrink_to_fit();
+                    path.set_extension("jpg");
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+                        .encode_image(&dst_img)?;
+                    if encoded.len() as u64 <= MAX_PAGE_BYTES {
+                        break;
+                    }
+                }
+            }
+            drop(dst_img);
             (
                 VerifiedPage::from_encoded(path.clone(), &encoded)?,
                 Bytes::from(encoded),
@@ -468,6 +504,21 @@ pub(super) async fn save_img(
 /// 重试只会重复失败并虚增尝试次数。
 fn should_retry_image_error(error: &anyhow::Error) -> bool {
     classify_failure(error, TaskStage::Downloading).retryable
+}
+
+/// 暂停的任务恢复下载时改用当前最新配置的图片 CDN 域名，保留 `/media/photos/...` 路径与查询串。
+fn rewrite_photo_cdn_domain(original_url: &str, current_image_domain: &str) -> String {
+    let domain = current_image_domain.trim();
+    if domain.is_empty() || !original_url.contains("/media/photos/") {
+        return original_url.to_string();
+    }
+    let Some((scheme, rest)) = original_url.split_once("://") else {
+        return original_url.to_string();
+    };
+    let Some((_, path_and_query)) = rest.split_once('/') else {
+        return original_url.to_string();
+    };
+    format!("{scheme}://{domain}/{path_and_query}")
 }
 
 /// 图片线路只保留主机名，避免带签名的完整 URL 进入失败详情和诊断包。
@@ -776,6 +827,7 @@ mod animated_page_tests {
             ImageFormat::Gif,
             Arc::new(TaskFileWrites::default()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -789,6 +841,7 @@ mod animated_page_tests {
             Bytes::from(truncated),
             ImageFormat::Gif,
             Arc::default(),
+            None,
             None,
         )
         .await
@@ -815,6 +868,7 @@ mod output_boundary_tests {
             ImageFormat::Png,
             Arc::default(),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -822,11 +876,17 @@ mod output_boundary_tests {
         // 格式签名足以通过上游识别，但没有完整像素。
         let truncated = Bytes::from_static(b"\x89PNG\r\n\x1a\n");
         assert!(image::guess_format(&truncated).is_ok());
-        assert!(
-            save_img(&path, 0, truncated, ImageFormat::Png, Arc::default(), None)
-                .await
-                .is_err()
-        );
+        assert!(save_img(
+            &path,
+            0,
+            truncated,
+            ImageFormat::Png,
+            Arc::default(),
+            None,
+            None
+        )
+        .await
+        .is_err());
         assert!(!path.exists());
     }
 }
@@ -848,6 +908,7 @@ mod save_metrics_tests {
             Bytes::from(source.into_inner()),
             ImageFormat::Png,
             Arc::default(),
+            None,
             None,
         )
         .await
@@ -883,6 +944,7 @@ mod save_metrics_tests {
             ImageFormat::Png,
             Arc::default(),
             Some(validator),
+            None,
         )
         .await
         .unwrap();
@@ -900,6 +962,43 @@ mod save_metrics_tests {
             verified.for_revalidation(url, 10).unwrap().etag,
             r#""tall-etag""#
         );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_jpeg_scrambled_webtoon_encodes_as_jpeg_within_page_budget() {
+        let root = std::env::temp_dir().join(format!("jm-tall-jpg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let webp_path = root.join("0001.webp");
+        let mut source = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut source, 85)
+            .encode_image(&image::RgbImage::from_fn(64, 16_500, |x, y| {
+                image::Rgb([(x * 37 + y) as u8, (y * 13) as u8, (x ^ y) as u8])
+            }))
+            .unwrap();
+
+        let metrics = save_img(
+            &webp_path,
+            10,
+            Bytes::from(source),
+            ImageFormat::Jpeg,
+            Arc::default(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let jpg_path = root.join("0001.jpg");
+        assert_eq!(metrics.page.path, jpg_path);
+        assert!(!webp_path.exists());
+        assert!(jpg_path.is_file());
+        assert_eq!(
+            image::guess_format(&std::fs::read(&jpg_path).unwrap()).unwrap(),
+            ImageFormat::Jpeg
+        );
+        assert!(verified_file(&metrics.page.path).is_ok());
 
         std::fs::remove_dir_all(root).unwrap();
     }

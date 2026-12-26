@@ -63,9 +63,14 @@ fn all_logs_dirs(app: &AppHandle) -> Vec<PathBuf> {
         }
     }
     // 书库可写时 logs_dir 就是书库 logs；退回配置目录时这里补上，两边都不漏。
-    let fallback = app.state::<ConfigStorage>().logs_dir().to_path_buf();
+    let storage = app.state::<ConfigStorage>();
+    let fallback = storage.logs_dir().to_path_buf();
     if !dirs.contains(&fallback) && fallback.exists() {
         dirs.push(fallback);
+    }
+    let internal_library_logs = storage.base_dir().join("library").join("logs");
+    if !dirs.contains(&internal_library_logs) && internal_library_logs.exists() {
+        dirs.push(internal_library_logs);
     }
     dirs
 }
@@ -81,7 +86,7 @@ pub async fn clear_cache(app: AppHandle) -> CommandResult<()> {
 fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
     let storage = app.state::<ConfigStorage>();
     let cache_dir = storage.webview_data_dir();
-    clear_app_caches_with(
+    let result = clear_app_caches_with(
         cache_dir,
         crate::cover_cache::dir().as_deref(),
         crate::page_size::sizes_cache::dir().as_deref(),
@@ -90,8 +95,11 @@ fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
                 cache.invalidate();
             }
         },
-    )
-    .map_err(|err| CommandError::from("清理缓存失败", err))?;
+    );
+    if let Some(thumb_dir) = crate::commands::reader_commands::thumb_cache::dir() {
+        let _ = std::fs::remove_dir_all(thumb_dir);
+    }
+    result.map_err(|err| CommandError::from("清理缓存失败", err))?;
     tracing::info!("已清空应用缓存");
     Ok(())
 }

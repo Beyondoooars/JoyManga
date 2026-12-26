@@ -439,6 +439,7 @@ fn collect_delete_paths(
     }
     if comic.id > 0 {
         let comic_name_filtered = utils::filename_filter(&comic.name);
+        let truncated_plain_stem = utils::truncate_utf8_by_bytes(&comic_name_filtered, 176);
         let id_chapter_tag = format!("[JM{}-", comic.id);
         let id_merged_tag = format!("[JM{}].cbz", comic.id);
         if let Ok(entries) = std::fs::read_dir(&canonical_root) {
@@ -453,7 +454,10 @@ fn collect_delete_paths(
                 let name_candidate = file_name.contains(&id_chapter_tag)
                     || file_name.ends_with(&id_merged_tag)
                     || (!comic_name_filtered.is_empty()
-                        && file_name.starts_with(&comic_name_filtered));
+                        && file_name.starts_with(&comic_name_filtered))
+                    || (!truncated_plain_stem.is_empty()
+                        && file_name.starts_with(truncated_plain_stem))
+                    || !crate::comic_scanner::has_jm_archive_tag(file_name);
                 if !name_candidate {
                     continue;
                 }
@@ -845,6 +849,104 @@ mod tests {
         assert!(other_dir.exists(), "无关目录不能被误删");
 
         drop(removal);
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn truncated_or_renamed_merged_cbz_is_recognized_alongside_single_chapter_and_deleted() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let scratch =
+            std::env::temp_dir().join(format!("jm-merged-trunc-{}", uuid::Uuid::new_v4()));
+        let root = scratch.join("library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let long_title = "超长测试漫画标题".repeat(9); // 72 个汉字 = 216 UTF-8 字节 (> 176)
+        let old_comic = Comic {
+            id: 777,
+            name: long_title.clone(),
+            chapter_infos: vec![crate::types::ChapterInfo {
+                chapter_id: 7771,
+                chapter_title: "第1话".into(),
+                order: 1,
+                is_downloaded: Some(true),
+                chapter_download_dir: None,
+            }],
+            ..Comic::default()
+        };
+        let [merged_plain, _] = crate::library_sources::merged_archive_paths(&root, &old_comic);
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&merged_plain).unwrap());
+            zip.start_file("元数据.json", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&serde_json::to_vec(&old_comic).unwrap())
+                .unwrap();
+            zip.start_file("[01] 第1话/0001.jpg", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page1").unwrap();
+            zip.finish().unwrap();
+        }
+
+        // 同时存在新下载的单话 CBZ，且云端已将标题改为全新名字
+        let single_ch2 = root.join("全新连载标题 - 第2话 [JM777-7772].cbz");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&single_ch2).unwrap());
+            zip.start_file("chapter.json", SimpleFileOptions::default())
+                .unwrap();
+            serde_json::to_writer(
+                &mut zip,
+                &serde_json::json!({"comicId": 777, "chapterId": 7772}),
+            )
+            .unwrap();
+            zip.start_file("元数据.json", SimpleFileOptions::default())
+                .unwrap();
+            serde_json::to_writer(&mut zip, &serde_json::json!({"id": 777})).unwrap();
+            zip.start_file("0001.jpg", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page2").unwrap();
+            zip.finish().unwrap();
+        }
+        let unrelated = root.join("无关漫画.cbz");
+        write_owned_cbz(&unrelated, 888);
+
+        let mut online_comic = Comic {
+            id: 777,
+            name: "【完结改名】".to_string() + &long_title,
+            comic_download_dir: Some(single_ch2.clone()),
+            chapter_infos: vec![
+                crate::types::ChapterInfo {
+                    chapter_id: 7771,
+                    chapter_title: "第1话".into(),
+                    order: 1,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                },
+                crate::types::ChapterInfo {
+                    chapter_id: 7772,
+                    chapter_title: "第2话".into(),
+                    order: 2,
+                    is_downloaded: None,
+                    chapter_download_dir: None,
+                },
+            ],
+            ..Comic::default()
+        };
+        crate::comic_scanner::update_chapter_infos_fields(&mut online_comic).unwrap();
+        assert_eq!(online_comic.chapter_infos[0].is_downloaded, Some(true));
+        assert_eq!(online_comic.chapter_infos[1].is_downloaded, Some(true));
+
+        // 即使当前章节未引用该旧整本包，删除作品时也必须认回并清理，同时保留无关漫画
+        online_comic.chapter_infos[0].chapter_download_dir = None;
+        let collected: HashSet<PathBuf> =
+            collect_delete_paths(&root, &online_comic, &LibraryCatalog::default())
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert!(collected.contains(&merged_plain.canonicalize().unwrap()));
+        assert!(collected.contains(&single_ch2.canonicalize().unwrap()));
+        assert!(!collected.contains(&unrelated.canonicalize().unwrap()));
+
         std::fs::remove_dir_all(scratch).unwrap();
     }
 }

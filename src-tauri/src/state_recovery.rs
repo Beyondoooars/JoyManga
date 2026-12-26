@@ -22,13 +22,31 @@ pub fn background_failure(
 }
 
 /// 备用文件仅用于隔离上一次未能隔离的损坏原件；下次启动先回读完好的原件。
+/// 若主文件在覆盖写回退（`copy_over`）中途被杀导致半截损坏，且同目录存在唯一完好的 `.recover-<uuid>` 副本，
+/// 自动用完好副本还原主文件，避免误隔离为 `.corrupt-*` 丢失配置与队列。
 pub fn active_path_with(path: &Path, stem: &str, valid: impl Fn(&[u8]) -> bool) -> PathBuf {
+    let primary_valid = std::fs::read(path).is_ok_and(|bytes| valid(&bytes));
+    if !primary_valid {
+        if let Ok(Some(recover_path)) = crate::atomic_fs::find_overwrite_recover_backup(path) {
+            if let Ok(bytes) = std::fs::read(&recover_path) {
+                if valid(&bytes) && crate::atomic_fs::write(path, bytes).is_ok() {
+                    let _ = std::fs::remove_file(&recover_path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        recover = %recover_path.display(),
+                        "检测到覆盖写中断留下的完好恢复副本，已自动还原状态文件"
+                    );
+                    return path.to_path_buf();
+                }
+            }
+        }
+    }
     let fallback = path.with_file_name(format!(".{stem}.runtime.json"));
     if !fallback.is_file() {
         return path.to_path_buf();
     }
     // 不能只探测 File::open：旧主文件可打开但内容损坏时，仍须使用本次有效状态。
-    if std::fs::read(path).is_ok_and(|bytes| valid(&bytes)) {
+    if primary_valid || std::fs::read(path).is_ok_and(|bytes| valid(&bytes)) {
         return path.to_path_buf();
     }
     if std::fs::read(&fallback).is_ok_and(|bytes| valid(&bytes)) {
@@ -103,5 +121,29 @@ pub fn restore_file(
                 Err(error).context(message)
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_primary_state_file_is_restored_from_valid_overwrite_recover_backup() {
+        let dir = std::env::temp_dir().join(format!("jm-state-recover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("config.json");
+        let recover = dir.join(format!(".config.json.recover-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&primary, b"{\"truncated").unwrap();
+        std::fs::write(&recover, br#"{"ok":true}"#).unwrap();
+
+        let active = active_path_with(&primary, "config", |bytes| {
+            serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
+        });
+        assert_eq!(active, primary);
+        assert_eq!(std::fs::read_to_string(&primary).unwrap(), r#"{"ok":true}"#);
+        assert!(!recover.exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

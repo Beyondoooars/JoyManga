@@ -88,7 +88,11 @@ fn ensure_speed_test_active(run_gen: u64) -> anyhow::Result<()> {
 /// 同一封面在每条线路上并发下载数次，以总吞吐而不是单次握手延迟排序。
 /// 每条线路单独使用客户端，避免某个域名的连接池状态污染另一条线路。
 /// 只比较当前网络与代理/VPN 路径下的结果，不声称 VPN 本身一定提速。
-pub async fn image_speed_test(config: Config, comic_id: i64) -> anyhow::Result<ImageSpeedReport> {
+pub async fn image_speed_test(
+    config: Config,
+    comic_id: i64,
+    active_api_domain: Option<&str>,
+) -> anyhow::Result<ImageSpeedReport> {
     let my_gen = IMAGE_SPEED_RUN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let mut cancel_rx = cancel_sender().subscribe();
     let _ = *cancel_rx.borrow_and_update();
@@ -105,7 +109,11 @@ pub async fn image_speed_test(config: Config, comic_id: i64) -> anyhow::Result<I
     let network_epoch = crate::network_state::network_epoch();
     let vpn_active = crate::network_state::is_vpn_active();
     let candidates = speed_test_candidates(&config);
-    let referer = format!("https://{}", config.get_api_domain());
+    let referer_domain = active_api_domain
+        .filter(|domain| !domain.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| config.get_api_domain());
+    let referer = format!("https://{referer_domain}");
 
     let mut results = Vec::with_capacity(candidates.len());
     for candidate in candidates {

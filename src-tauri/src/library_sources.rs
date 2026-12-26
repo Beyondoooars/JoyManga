@@ -248,7 +248,22 @@ fn scan_library(
         .filter(|record| target.is_none_or(|id| record.id == id))
     {
         match crate::library_catalog::registered_cbz_comic(&record) {
-            Ok(comic) => scan.comics.push(comic),
+            Ok(comic) => {
+                // 已登记在书库记录中的外部无元数据 CBZ 若恰好放在当前书库根目录下，
+                // scan_sources 初扫时因无内嵌元数据记下的跳过警告不再适用于已识别条目。
+                let prefix_raw = format!("{}：", record.path.display());
+                let prefix_alt = record
+                    .path
+                    .file_name()
+                    .map(|name| format!("{}：", download_dir.join(name).display()));
+                scan.skipped.retain(|msg| {
+                    !msg.starts_with(&prefix_raw)
+                        && !prefix_alt
+                            .as_deref()
+                            .is_some_and(|prefix| msg.starts_with(prefix))
+                });
+                scan.comics.push(comic);
+            }
             Err(error) => {
                 if target == Some(record.id) {
                     scan.record_skip(format!("{}：{error:#}", record.path.display()), true);
@@ -439,7 +454,8 @@ fn scan_sources(download_dir: &Path, target: Option<i64>) -> std::io::Result<Lib
             }
         }
         let res = if is_cbz {
-            Comic::from_cbz(path).context(format!("从CBZ`{}`转为Comic失败", path.display()))
+            crate::comic_scanner::from_cbz_with_cover(path, false)
+                .context(format!("从CBZ`{}`转为Comic失败", path.display()))
         } else {
             Comic::from_metadata(path).context(format!("从元数据`{}`转为Comic失败", path.display()))
         };
@@ -489,10 +505,21 @@ fn scan_sources(download_dir: &Path, target: Option<i64>) -> std::io::Result<Lib
             }
         }
         base_comic.chapter_infos.sort_by_key(|c| c.order);
-        let has_downloaded_chapter = base_comic
+        let first_downloaded_path = base_comic
             .chapter_infos
             .iter()
-            .any(|chapter| chapter.is_downloaded == Some(true));
+            .find(|chapter| chapter.is_downloaded == Some(true))
+            .and_then(|chapter| chapter.chapter_download_dir.clone());
+        let has_downloaded_chapter = first_downloaded_path.is_some();
+        if has_downloaded_chapter && base_comic.local_cover_data.is_none() {
+            if let Some(cover_source) = first_downloaded_path
+                .as_deref()
+                .or(base_comic.comic_download_dir.as_deref())
+            {
+                base_comic.local_cover_data =
+                    crate::comic_scanner::load_local_cover_data(cover_source);
+            }
+        }
         base_comic.is_downloaded = Some(has_downloaded_chapter);
         if has_downloaded_chapter {
             unique_comics.push(base_comic);

@@ -614,7 +614,11 @@ fn prepare_cbz(
     }
     if root.is_some_and(|root| canonical.starts_with(root)) {
         source::validate_archive_structure(&canonical)?;
-        return Ok(ImportOutcome::Skipped);
+        if root.is_some_and(|root| canonical.starts_with(root.join("本地导入"))) {
+            return Ok(ImportOutcome::Skipped);
+        }
+        let fingerprint = FileFingerprint::read(&canonical)?.context("登记的归档已移除")?;
+        return Ok(ImportOutcome::RegisterPath(canonical, fingerprint));
     }
     ensure!(
         canonical.metadata()?.len() <= source::MAX_CBZ_IMPORT_BYTES,
@@ -647,7 +651,9 @@ fn find_folder_contents(source: &Path) -> anyhow::Result<(Vec<PathBuf>, bool)> {
     for entry in walkdir::WalkDir::new(source)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+        })
     {
         let entry = entry.context("读取导入文件夹失败")?;
         has_image_pages |=
@@ -2053,5 +2059,26 @@ mod tests {
         let updated = test.import(&[&source]);
         assert_eq!((updated.imported, updated.skipped), (1, 0));
         assert_ne!(updated.comic_ids, [id]);
+    }
+
+    #[test]
+    fn import_accepts_dot_prefixed_root_folders_and_unmanaged_cbz_inside_library() {
+        let test = TestLibrary::new();
+        let hidden_root = test.root.join(".manga");
+        std::fs::create_dir_all(&hidden_root).unwrap();
+        let cbz_in_hidden = hidden_root.join("Vol.01.5.cbz");
+        write_cbz(&cbz_in_hidden, "001.png");
+
+        let report = test.import(&[&hidden_root]);
+        assert_eq!((report.imported, report.skipped), (1, 0));
+        assert!(report.errors.is_empty());
+
+        // 用户直接放在书库目录下的无元数据纯图片 CBZ 导入时原位登记入库，不静默丢弃也不重复复制
+        let in_library_plain = test.library.join("plain_third_party.cbz");
+        write_cbz(&in_library_plain, "002.png");
+        let report_in_lib = test.import(&[&in_library_plain]);
+        assert_eq!((report_in_lib.imported, report_in_lib.skipped), (1, 0));
+        assert!(report_in_lib.errors.is_empty());
+        assert_eq!(report_in_lib.comic_ids.len(), 1);
     }
 }

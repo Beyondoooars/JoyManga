@@ -1093,9 +1093,11 @@ impl JmClient {
         &self,
         identity: &SessionIdentity,
     ) -> anyhow::Result<GetUserProfileRespData> {
-        let mut profile: GetUserProfileRespData = self
-            .post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料", identity)
-            .await?;
+        let mut profile: GetUserProfileRespData = read_with_auth_refresh(
+            || self.post_without_retry_parsed(ApiPath::Login, None, None, "刷新用户资料", identity),
+            |revision| self.refresh_session(identity, revision),
+        )
+        .await?;
         let config = self.app.get_config();
         {
             let config = config.read();
@@ -1310,15 +1312,28 @@ impl JmClient {
                 }
             })
             .await?;
-        let value: serde_json::Value =
-            serde_json::from_str(&data).with_context(|| format!("解析搜索响应失败: {data}"))?;
+        let summarize_payload = |raw: &str| -> String {
+            let preview: String = raw.chars().take(512).collect();
+            if raw.chars().nth(512).is_some() {
+                format!("{preview}...(truncated)")
+            } else {
+                preview
+            }
+        };
+        let value: serde_json::Value = serde_json::from_str(&data)
+            .with_context(|| format!("解析搜索响应失败: {}", summarize_payload(&data)))?;
         // 只有显式存在且大于 0 的 redirect_aid 才算 JM 号跳转
         if let Some(aid) = crate::responses::redirect_aid(&value) {
             let comic_resp_data = self.get_comic(aid).await?;
             return Ok(SearchResp::ComicRespData(Box::new(comic_resp_data)));
         }
-        let search_resp_data: SearchRespData = serde_json::from_value(value)
-            .with_context(|| format!("将解密后的数据解析为SearchRespData失败: {data}"))?;
+        let search_resp_data: SearchRespData =
+            serde_json::from_value(value).with_context(|| {
+                format!(
+                    "将解密后的数据解析为SearchRespData失败: {}",
+                    summarize_payload(&data)
+                )
+            })?;
         Ok(SearchResp::SearchRespData(search_resp_data))
     }
 
@@ -1332,8 +1347,13 @@ impl JmClient {
         identity: Option<&SessionIdentity>,
     ) -> anyhow::Result<GetComicRespData> {
         let query = json!({"id": aid});
-        self.jm_get_in_session(ApiPath::GetComic, Some(query), identity)
-            .await
+        if let Some(identity) = identity {
+            self.get_with_auth_refresh(ApiPath::GetComic, query, identity)
+                .await
+        } else {
+            self.jm_get_in_session(ApiPath::GetComic, Some(query), None)
+                .await
+        }
     }
 
     pub async fn get_chapter(&self, id: i64) -> anyhow::Result<GetChapterRespData> {
@@ -1465,7 +1485,12 @@ impl JmClient {
         validator: Option<&str>,
     ) -> anyhow::Result<ImageResponse> {
         let url = Url::parse(url)?;
-        let referer = format!("https://{}", self.app.get_config().read().get_api_domain());
+        let primary_domain = {
+            let config = self.app.get_config();
+            let config = config.read();
+            self.primary_api_domain(&config)
+        };
+        let referer = format!("https://{primary_domain}");
         let build_request = || {
             self.img_client
                 .read()

@@ -242,6 +242,10 @@ fn read_comic_metadata(metadata_path: &Path, archive: Option<&Path>) -> anyhow::
 }
 
 pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
+    from_cbz_with_cover(cbz_path, true)
+}
+
+pub(crate) fn from_cbz_with_cover(cbz_path: &Path, load_cover: bool) -> anyhow::Result<Comic> {
     let file = std::fs::File::open(cbz_path)
         .context(format!("打开CBZ文件`{}`失败", cbz_path.display()))?;
     let mut archive =
@@ -341,7 +345,11 @@ pub fn from_cbz(cbz_path: &Path) -> anyhow::Result<Comic> {
     };
 
     comic.comic_download_dir = Some(cbz_path.to_path_buf());
-    comic.local_cover_data = load_cover_from_open_archive(cbz_path, &mut archive);
+    comic.local_cover_data = if load_cover {
+        load_cover_from_open_archive(cbz_path, &mut archive)
+    } else {
+        None
+    };
 
     let identity = read_chapter_identity_from_archive(&mut archive)?;
     if let Some((comic_id, _)) = identity {
@@ -457,6 +465,31 @@ pub fn update_chapter_infos_fields(comic: &mut Comic) -> anyhow::Result<()> {
     update_chapter_locations(comic, None)
 }
 
+pub(crate) fn has_jm_archive_tag(file_name: &str) -> bool {
+    file_name
+        .strip_suffix("].cbz")
+        .or_else(|| file_name.strip_suffix("].CBZ"))
+        .and_then(|stem| stem.rsplit_once("[JM"))
+        .is_some_and(|(_, inner)| {
+            !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+}
+
+pub(crate) fn has_jm_chapter_tag(file_name: &str) -> bool {
+    file_name
+        .strip_suffix("].cbz")
+        .or_else(|| file_name.strip_suffix("].CBZ"))
+        .and_then(|stem| stem.rsplit_once("[JM"))
+        .is_some_and(|(_, inner)| {
+            inner.split_once('-').is_some_and(|(comic, chapter)| {
+                !comic.is_empty()
+                    && !chapter.is_empty()
+                    && comic.bytes().all(|b| b.is_ascii_digit())
+                    && chapter.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+}
+
 fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow::Result<()> {
     let Some(comic_download_dir) = &comic.comic_download_dir else {
         return Err(anyhow!("`comic_download_dir`字段为`None`"));
@@ -523,22 +556,31 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
     };
 
     let comic_name_filtered = utils::filename_filter(&comic.name);
+    let truncated_plain_stem = utils::truncate_utf8_by_bytes(&comic_name_filtered, 176);
     let comic_prefix = format!("{comic_name_filtered} - ");
     let merged_suffix = format!("[JM{}]", comic.id);
     let merged_candidates = cbz_files
         .iter()
         .filter(|path| {
-            // 平铺模式只需检查本漫画的命名；改名后的整本包有 `[JMid]` 后缀。
-            // 非平铺目录（含历史子目录）虽属于单本漫画，也保留可能由旧版本生成的整本名。
+            // 平铺模式兼容长标题 176 字节截断与线上改名：
+            // 只要不是其他作品/单话带 `[JM...]` 标签的文件，或显式带本作 `[JMid]` 后缀，
+            // 均允许进入 read_merged_archive_identity 按包内漫画与章节身份认回。
             is_in_comic_dir(path)
                 || path.as_path() == comic_download_dir
                 || path
-                    .file_stem()
+                    .file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.contains(&merged_suffix)
+                    .is_some_and(|file_name| {
+                        let stem = Path::new(file_name)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        stem.contains(&merged_suffix)
                             || (!comic_name_filtered.is_empty()
-                                && name.starts_with(&comic_name_filtered))
+                                && stem.starts_with(&comic_name_filtered))
+                            || (!truncated_plain_stem.is_empty()
+                                && stem.starts_with(truncated_plain_stem))
+                            || !has_jm_archive_tag(file_name)
                     })
         })
         .cloned()
@@ -558,14 +600,7 @@ fn update_chapter_locations(comic: &mut Comic, archive: Option<&Path>) -> anyhow
         }
     }
 
-    let has_jm_tag = |file_name: &str| {
-        file_name
-            .strip_suffix("].cbz")
-            .and_then(|stem| stem.rsplit_once("[JM"))
-            .is_some_and(|(_, inner)| {
-                !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            })
-    };
+    let has_jm_tag = has_jm_archive_tag;
     let starts_with_comic_title = |file_name: &str| {
         !comic_name_filtered.is_empty()
             && file_name.starts_with(&comic_name_filtered)

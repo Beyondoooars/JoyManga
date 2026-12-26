@@ -359,10 +359,12 @@ pub async fn get_api_domain_status(
 #[tauri::command(async)]
 #[specta::specta]
 pub async fn test_image_download_speed(
+    app: AppHandle,
     config: crate::config::Config,
     comic_id: i64,
 ) -> CommandResult<crate::network_check::ImageSpeedReport> {
-    let result = crate::network_check::image_speed_test(config, comic_id)
+    let primary_domain = app.get_jm_client().primary_api_domain(&config);
+    let result = crate::network_check::image_speed_test(config, comic_id, Some(&primary_domain))
         .await
         .map_err(|error| CommandError::from("图片线路测速失败", error))?;
     for item in &result.results {

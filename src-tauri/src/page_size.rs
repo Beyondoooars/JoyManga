@@ -249,11 +249,7 @@ pub fn resolve_archive_sizes<R: Read + Seek>(
         }
     }
     if let Some(stamp) = stamp {
-        let mut to_store: BTreeMap<String, Option<PageSize>> = disk.unwrap_or_default();
-        for (name, size) in names.iter().zip(resolved.iter()) {
-            to_store.insert(name.clone(), *size);
-        }
-        sizes_cache::write(archive_path, stamp, &to_store);
+        sizes_cache::merge_and_write(archive_path, stamp, names, &resolved);
     }
     resolved
 }
@@ -279,8 +275,10 @@ pub(crate) mod sizes_cache {
     const PRUNE_EVERY: u32 = 64;
 
     // 这里不能用 atomic_fs::write：它会拿 REPLACE_LOCKS，而阅读器打开章节时可能正持有
-    // 外层替换锁，parking_lot Mutex 不可重入，同分片会死锁；普通写入即可，读失败按未命中处理。
+    // 外层替换锁，parking_lot Mutex 不可重入，同分片会死锁；DiskCache 非锁模式采用同目录临时文件 rename，
+    // 这里再用独立的轻量互斥锁串行化同归档多话尺寸的「读旧表 → 合并 → 写回」。
     static CACHE: DiskCache = DiskCache::new(MAX_ENTRIES, PRUNE_EVERY, "json", false);
+    static MERGE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     /// 设置缓存目录。传 `None` 或空路径可关闭缓存（测试与无配置场景）。
     pub fn set_dir(dir: Option<PathBuf>) {
@@ -322,13 +320,21 @@ pub(crate) mod sizes_cache {
         )
     }
 
-    pub fn write(source: &Path, stamp: (u64, u64), pages: &BTreeMap<String, Option<PageSize>>) {
+    pub fn merge_and_write(
+        source: &Path,
+        stamp: (u64, u64),
+        names: &[String],
+        resolved: &[Option<PageSize>],
+    ) {
         if CACHE.dir().is_none() {
             return;
         }
-        let file = CacheFile {
-            pages: pages.clone(),
-        };
+        let _guard = MERGE_LOCK.lock();
+        let mut pages = read(source, stamp).unwrap_or_default();
+        for (name, size) in names.iter().zip(resolved.iter()) {
+            pages.insert(name.clone(), *size);
+        }
+        let file = CacheFile { pages };
         let Ok(json) = serde_json::to_vec(&file) else {
             return;
         };

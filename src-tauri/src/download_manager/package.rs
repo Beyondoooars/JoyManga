@@ -71,7 +71,7 @@ fn write_chapter_archive(
         "章节`{chapter_title}`创建临时CBZ`{}`失败",
         temp_cbz_path.display()
     ))?;
-    let mut zip_writer = ZipWriter::new(zip_file);
+    let mut zip_writer = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, zip_file));
 
     anyhow::ensure!(!pages.is_empty(), "章节缺少可归档的页面");
 
@@ -138,7 +138,12 @@ fn write_chapter_archive(
     crate::page_size::write_pages_entry(&mut zip_writer, page_sizes)
         .context("写入`pages.json`失败")?;
 
-    let zip_file = zip_writer.finish().context("关闭CBZ文件失败")?;
+    let mut buffered = zip_writer.finish().context("关闭CBZ文件失败")?;
+    buffered.flush().context("刷写CBZ缓冲失败")?;
+    let zip_file = buffered
+        .into_inner()
+        .map_err(|err| err.into_error())
+        .context("提取CBZ文件句柄失败")?;
     zip_file.sync_all().context("同步CBZ到磁盘失败")?;
     // Android 公共存储（FUSE）不允许重命名仍由本进程打开写入的文件（ETXTBSY），
     // 提交前必须显式关闭；句柄留到函数结束会稳定触发 "Text file busy"。
