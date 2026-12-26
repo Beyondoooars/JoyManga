@@ -182,6 +182,32 @@ export class SearchSession {
     return null
   }
 
+  /** 是否存在因网络波动半途失败但尚未真正耗尽的变体流（供界面提供就地「重试加载」恢复翻页）。 */
+  get hasRecoverableFailure(): boolean {
+    if (this.redirectComic !== null || this.streams.length === 0) return false
+    return this.streams.some((stream) => stream.failed && !stream.exhausted)
+  }
+
+  /** 复位失败的变体流及其错误警告，使后续 ensureVisible 可从原 nextPage 游标继续拉取。 */
+  retryFailedStreams(): boolean {
+    let reset = false
+    for (const stream of this.streams) {
+      if (stream.failed && !stream.exhausted) {
+        stream.failed = false
+        reset = true
+      }
+    }
+    if (reset) {
+      const prefixes = ['原文加载失败：', '转换写法加载失败：']
+      for (let i = this.warnings.length - 1; i >= 0; i--) {
+        if (prefixes.some((p) => this.warnings[i].startsWith(p))) {
+          this.warnings.splice(i, 1)
+        }
+      }
+    }
+    return reset
+  }
+
   /**
    * 只有一个变体、且未筛选时，服务端 total 是精确的；
    * 双变体的并集大小无法预先知道，返回 null。

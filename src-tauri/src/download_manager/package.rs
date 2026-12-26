@@ -12,6 +12,7 @@ use crate::atomic_fs;
 use crate::library_catalog::{restore_comic_in_catalog, DownloadedLibraryCache};
 use crate::types::{ChapterInfo, Comic, ComicInfo, PageSize};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn package_chapter_to_cbz(
     comic: &Comic,
     chapter_info: &ChapterInfo,
@@ -19,6 +20,8 @@ pub(crate) fn package_chapter_to_cbz(
     download_dir: &Path,
     temp_download_dir: &Path,
     pages: &[VerifiedPage],
+    file_writes: &super::download_task::TaskFileWrites,
+    on_committed: impl FnOnce(),
 ) -> anyhow::Result<()> {
     let comic_title = &comic.name;
     let chapter_title = &chapter_info.chapter_title;
@@ -27,16 +30,31 @@ pub(crate) fn package_chapter_to_cbz(
         .as_ref()
         .context("`chapter_download_dir`字段为`None`")?;
 
-    write_chapter_archive(comic, chapter_info, chapter_cbz_path, pages)?;
-
-    // 清理散图临时目录
-    let _ = std::fs::remove_dir_all(temp_download_dir);
-
-    restore_comic_in_catalog(app, download_dir, comic.id);
-
-    if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
-        cache.invalidate();
-    }
+    // 先在锁外写完并刷盘临时 CBZ，仅在最后原子提交阶段持有 file_writes 锁：
+    // 若用户在写 ZIP 期间点击取消，不会阻塞界面，且会在 commit_file_checked 前中止并自动清理临时文件；
+    // 一旦进入 commit_file_checked 成功落盘，on_committed 会标记已提交，杜绝入库后又被标为 Cancelled。
+    file_writes.run(|| Ok(()))?;
+    write_chapter_archive_staged(
+        comic,
+        chapter_info,
+        chapter_cbz_path,
+        pages,
+        |temp_cbz_path| {
+            file_writes.run(|| {
+                atomic_fs::commit_file_checked(temp_cbz_path, chapter_cbz_path, |existing| {
+                    ensure_archive_identity(existing, comic, chapter_info)
+                })
+                .context(format!("提交CBZ文件`{}`失败", chapter_cbz_path.display()))?;
+                on_committed();
+                let _ = std::fs::remove_dir_all(temp_download_dir);
+                restore_comic_in_catalog(app, download_dir, comic.id);
+                if let Some(cache) = app.try_state::<DownloadedLibraryCache>() {
+                    cache.invalidate();
+                }
+                Ok(())
+            })
+        },
+    )?;
 
     tracing::info!(
         comic_title,
@@ -47,11 +65,33 @@ pub(crate) fn package_chapter_to_cbz(
     Ok(())
 }
 
+#[cfg(test)]
 fn write_chapter_archive(
     comic: &Comic,
     chapter_info: &ChapterInfo,
     chapter_cbz_path: &Path,
     pages: &[VerifiedPage],
+) -> anyhow::Result<()> {
+    write_chapter_archive_staged(
+        comic,
+        chapter_info,
+        chapter_cbz_path,
+        pages,
+        |temp_cbz_path| {
+            atomic_fs::commit_file_checked(temp_cbz_path, chapter_cbz_path, |existing| {
+                ensure_archive_identity(existing, comic, chapter_info)
+            })
+            .context(format!("提交CBZ文件`{}`失败", chapter_cbz_path.display()))
+        },
+    )
+}
+
+fn write_chapter_archive_staged(
+    comic: &Comic,
+    chapter_info: &ChapterInfo,
+    chapter_cbz_path: &Path,
+    pages: &[VerifiedPage],
+    commit: impl FnOnce(&Path) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let chapter_title = &chapter_info.chapter_title;
     if let Some(parent) = chapter_cbz_path.parent() {
@@ -151,10 +191,7 @@ fn write_chapter_archive(
 
     // 书正被阅读器打开时，它持有同一个 CBZ 的读句柄（FUSE 下同名替换也会被拒）。
     // 句柄由 atomic_fs 的提交钩子在替换锁内释放，这里不再提前释放。
-    atomic_fs::commit_file_checked(&temp_cbz_path, chapter_cbz_path, |existing| {
-        ensure_archive_identity(existing, comic, chapter_info)
-    })
-    .context(format!("提交CBZ文件`{}`失败", chapter_cbz_path.display()))?;
+    commit(&temp_cbz_path)?;
 
     Ok(())
 }

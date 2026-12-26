@@ -463,6 +463,28 @@ impl DownloadQueue {
         }
     }
 
+    /// 删除本地作品文件时同步清理队列中属于该书库与作品的已完成历史记录，防止重启后已删漫画重新出现在「传输 -> 已完成」。
+    pub fn remove_completed_for_comic(&self, root: &Path, comic_id: i64) {
+        let changed = {
+            let mut state = self.state.lock();
+            let before = state.entries.len();
+            state.entries.retain(|_, entry| {
+                !(entry.settings.download_dir == root
+                    && entry.snapshot.comic.id == comic_id
+                    && entry.snapshot.state == DownloadTaskState::Completed)
+            });
+            let removed = state.entries.len() != before;
+            if removed {
+                state.mutation_seq += 1;
+                state.dirty = true;
+            }
+            removed
+        };
+        if changed {
+            self.persist_dirty();
+        }
+    }
+
     #[cfg(test)]
     pub fn insert(&self, entry: StoredDownload) -> anyhow::Result<DownloadTaskSnapshot> {
         Ok(self.insert_many(vec![entry], true)?.remove(0))

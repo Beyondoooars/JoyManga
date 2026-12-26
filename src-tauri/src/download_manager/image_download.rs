@@ -112,18 +112,21 @@ impl DownloadImgTask {
         let temp_download_path = &self.temp_download_path;
 
         let index_filename = format!("{:04}", self.index + 1);
-        let (configured_image_domain, fallback_domains) = {
+        let client = self.app.get_jm_client();
+        let candidate_domains = {
             let config = self.app.get_config();
             let cfg = config.read();
-            let fallbacks = if cfg.image_auto_failover {
-                cfg.fallback_image_domains()
-            } else {
-                Vec::new()
-            };
-            (cfg.get_image_domain(), fallbacks)
+            client.image_domain_candidates(&cfg)
         };
-        let max_retries = if fallback_domains.is_empty() { 1 } else { 2 };
-        let mut current_url = rewrite_photo_cdn_domain(&self.url, &configured_image_domain);
+        let has_fallbacks = candidate_domains.len() > 1;
+        let max_retries = if has_fallbacks {
+            candidate_domains.len().min(3) - 1
+        } else {
+            1
+        };
+        let mut active_domain = candidate_domains[0].clone();
+        let primary_url = rewrite_photo_cdn_domain(&self.url, &active_domain);
+        let mut current_url = primary_url.clone();
 
         tracing::trace!(url = %current_url, comic_title, chapter_title, "开始下载图片");
 
@@ -141,6 +144,7 @@ impl DownloadImgTask {
         // 重试阶段自动轮转到健康的内置备用图片 CDN，避免单线故障卡死整话。
         let mut attempt = 0usize;
         let response = loop {
+            let network_epoch = crate::network_state::network_epoch();
             // 全局图片并发只限制网络请求：拿到响应后立刻归还许可，
             // 后续解码、反混淆、编码与落盘不再占用其他章节的下载名额。
             let permit = self.download_manager.img_sem.acquire().await;
@@ -151,31 +155,41 @@ impl DownloadImgTask {
             }
 
             let request_started = Instant::now();
-            let validator = self.cached.as_ref().map(|cached| cached.etag.as_str());
-            let result = self
-                .app
-                .get_jm_client()
+            // 仅在同源 URL 上发送缓存页的强 ETag，避免切换备用图片 CDN 后跨源发送 ETag。
+            let validator = (current_url == primary_url)
+                .then(|| self.cached.as_ref().map(|cached| cached.etag.as_str()))
+                .flatten();
+            let result = client
                 .get_img_data_and_format(&current_url, validator)
                 .await;
-            self.download_task
-                .transfer_network_nanos
-                .fetch_add(elapsed_nanos(request_started), Ordering::Relaxed);
+            let elapsed = request_started.elapsed();
+            self.download_task.transfer_network_nanos.fetch_add(
+                u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
             // 成功或失败都先归还网络许可，再决定重试或进入本地处理。
             self.network_request.lock().permit = None;
 
             match result {
-                Ok(data) => break data,
+                Ok(data) => {
+                    client.record_image_domain_success(network_epoch, &active_domain, elapsed);
+                    break data;
+                }
                 Err(err)
                     if attempt < max_retries
                         && !self.download_task.file_writes.is_cancelled()
-                        && should_retry_image_error(&err) =>
+                        && should_retry_image_error(&err, has_fallbacks) =>
                 {
+                    if is_cdn_health_degrading_error(&err) {
+                        client.record_image_domain_failure(network_epoch, &active_domain);
+                    }
                     attempt += 1;
                     self.download_task.attempts.fetch_add(1, Ordering::Relaxed);
-                    if !fallback_domains.is_empty() {
-                        let next_domain =
-                            &fallback_domains[(self.index + attempt - 1) % fallback_domains.len()];
+                    if has_fallbacks {
+                        let tail = &candidate_domains[1..];
+                        let next_domain = &tail[(self.index + attempt - 1) % tail.len()];
                         let previous_url = current_url;
+                        active_domain = next_domain.clone();
                         current_url = rewrite_photo_cdn_domain(&self.url, next_domain);
                         tracing::warn!(
                             from_url = %previous_url,
@@ -197,6 +211,9 @@ impl DownloadImgTask {
                     }
                 }
                 Err(err) => {
+                    if is_cdn_health_degrading_error(&err) {
+                        client.record_image_domain_failure(network_epoch, &active_domain);
+                    }
                     {
                         let mut request = self.network_request.lock();
                         request.buffer_permit = None;
@@ -251,7 +268,7 @@ impl DownloadImgTask {
             format,
             self.download_task.file_writes.clone(),
             etag.map(|etag| PageValidator {
-                source: source_id(&self.url, block_num),
+                source: source_id(url, block_num),
                 etag,
             }),
             buffer_permit,
@@ -525,10 +542,66 @@ pub(super) async fn save_img(
     receiver.await?
 }
 
-/// 只有网络/上游错误值得额外重试一次；403/404 等业务错误和本地存储错误
-/// 重试只会重复失败并虚增尝试次数。
-fn should_retry_image_error(error: &anyhow::Error) -> bool {
-    classify_failure(error, TaskStage::Downloading).retryable
+/// 判断图片请求失败是否应当重试或切换备用 CDN：
+/// - 同域名重试：网络超时/连接错误、HTTP 200 传输中途断流（`is_decode`）、408/429/5xx 上游错误；
+/// - 跨备用图片 CDN 容灾（`has_fallback_cdn == true`）：额外覆盖单节点返回 200 HTML 拦截/停放页
+///   （`guess_format` 失败）以及边缘节点不同步或 WAF 拦截返回的 `403`/`404`。
+fn should_retry_image_error(error: &anyhow::Error, has_fallback_cdn: bool) -> bool {
+    if classify_failure(error, TaskStage::Downloading).retryable {
+        return true;
+    }
+    for cause in error.chain() {
+        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
+            if req_err.is_decode() {
+                return true;
+            }
+        }
+        if let Some(mw_err) = cause.downcast_ref::<reqwest_middleware::Error>() {
+            if crate::errors::reqwest_error_in_middleware(mw_err)
+                .is_some_and(reqwest::Error::is_decode)
+            {
+                return true;
+            }
+        }
+        if has_fallback_cdn {
+            if let Some(img_status) = cause.downcast_ref::<crate::jm_client::ImageHttpStatusError>()
+            {
+                if matches!(
+                    img_status.status.as_u16(),
+                    403 | 404 | 408 | 429 | 500..=599
+                ) {
+                    return true;
+                }
+            }
+            if cause.downcast_ref::<image::ImageError>().is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 哪些错误说明该图片 CDN 本身处于故障/被拦截（计入域名冷却，供后续页面自动降级）。
+fn is_cdn_health_degrading_error(error: &anyhow::Error) -> bool {
+    if matches!(
+        classify_failure(error, TaskStage::Downloading).kind,
+        crate::types::FailureKind::Network | crate::types::FailureKind::Upstream
+    ) {
+        return true;
+    }
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_decode)
+            || cause
+                .downcast_ref::<reqwest_middleware::Error>()
+                .and_then(crate::errors::reqwest_error_in_middleware)
+                .is_some_and(reqwest::Error::is_decode)
+            || cause.downcast_ref::<image::ImageError>().is_some()
+            || cause
+                .downcast_ref::<crate::jm_client::ImageHttpStatusError>()
+                .is_some_and(|s| matches!(s.status.as_u16(), 403 | 408 | 429 | 500..=599))
+    })
 }
 
 /// 暂停的任务恢复下载时改用当前最新配置的图片 CDN 域名，保留 `/media/photos/...` 路径与查询串。
@@ -1032,18 +1105,43 @@ mod save_metrics_tests {
 #[cfg(test)]
 mod retry_policy_tests {
     use super::*;
+    use crate::jm_client::ImageHttpStatusError;
+    use reqwest::StatusCode;
 
     #[test]
     fn only_retryable_image_errors_get_the_extra_attempt() {
-        // 业务错误（403/404、内容下架）重试没有意义
+        // 无备用 CDN 时，业务错误（403/404、内容下架）同源盲目重试没有意义
         let business = anyhow::anyhow!("章节不存在或已下架");
-        assert!(!should_retry_image_error(&business));
-        // 网络断流值得重试
+        assert!(!should_retry_image_error(&business, false));
+        let status_404 = anyhow::Error::new(ImageHttpStatusError {
+            status: StatusCode::NOT_FOUND,
+            url: "https://cdn1.example/media/photos/1/0001.webp".to_string(),
+            snippet: String::new(),
+        });
+        assert!(!should_retry_image_error(&status_404, false));
+
+        // 存在备用图片 CDN 容灾候选时，单节点 403/404 或 200 HTML 拦截页允许换线重试
+        assert!(should_retry_image_error(&status_404, true));
+        let html_disguised =
+            anyhow::Error::from(image::guess_format(b"<html>Cloudflare</html>").unwrap_err());
+        assert!(!should_retry_image_error(&html_disguised, false));
+        assert!(should_retry_image_error(&html_disguised, true));
+
+        // 网络断流与 503 上游故障无论是否有备用 CDN 都值得重试
         let network = anyhow::anyhow!("连接被重置");
-        assert!(should_retry_image_error(&network));
-        // 存储/解析错误重试只会得到同样结果
+        assert!(should_retry_image_error(&network, false));
+        let status_503 = anyhow::Error::new(ImageHttpStatusError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            url: "https://cdn1.example/media/photos/1/0001.webp".to_string(),
+            snippet: "503".to_string(),
+        });
+        assert!(should_retry_image_error(&status_503, false));
+        assert!(is_cdn_health_degrading_error(&status_503));
+
+        // 存储错误重试只会得到同样结果
         let storage = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
-        assert!(!should_retry_image_error(&storage));
+        assert!(!should_retry_image_error(&storage, false));
+        assert!(!should_retry_image_error(&storage, true));
     }
 }
 

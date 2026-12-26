@@ -287,6 +287,9 @@ fn failure_kind(error: &anyhow::Error) -> FailureKind {
                 return FailureKind::Upstream;
             }
         }
+        if let Some(img_status) = cause.downcast_ref::<crate::jm_client::ImageHttpStatusError>() {
+            return failure_kind_for_status(img_status.status);
+        }
         if let Some(err) = cause.downcast_ref::<reqwest::Error>() {
             return failure_kind_for_reqwest(err);
         }
@@ -346,11 +349,41 @@ fn failure_kind_for_io(kind: std::io::ErrorKind) -> FailureKind {
     }
 }
 
+/// 剥离错误文本中的 HTTP/HTTPS URL，避免章节号或图片路径中的 `401`/`403`/`404` 数字干扰状态码兜底分类。
+fn strip_urls_for_classification(message: &str) -> String {
+    message
+        .split_whitespace()
+        .map(|token| {
+            let trimmed = token.trim_matches(|c: char| {
+                matches!(c, '`' | '\'' | '"' | '(' | ')' | '，' | '。' | ':')
+            });
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                ""
+            } else {
+                token
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 类型匹配不到时的兜底：宁可 Unknown，也不能把存储失败说成网络失败。
 fn failure_kind_from_message(message: &str) -> FailureKind {
-    let lower = message.to_lowercase();
+    let lower = strip_urls_for_classification(message).to_lowercase();
     if lower.contains("timeout") || lower.contains("超时") {
         return FailureKind::Network;
+    }
+    if lower.contains("gateway")
+        || lower.contains("cloudflare")
+        || lower.contains("状态码`5")
+        || lower.contains("状态码 5")
+        || lower.contains("status 5")
+        || lower.contains("http 5")
+        || lower.contains("429")
+        || lower.contains("限流")
+        || lower.contains("网关")
+    {
+        return FailureKind::Upstream;
     }
     if lower.contains("登录")
         || lower.contains("未登录")
@@ -363,17 +396,6 @@ fn failure_kind_from_message(message: &str) -> FailureKind {
         || lower.contains("not found")
     {
         return FailureKind::Business;
-    }
-    if lower.contains("gateway")
-        || lower.contains("cloudflare")
-        || lower.contains("状态码`5")
-        || lower.contains("status 5")
-        || lower.contains("http 5")
-        || lower.contains("429")
-        || lower.contains("限流")
-        || lower.contains("网关")
-    {
-        return FailureKind::Upstream;
     }
     if lower.contains("json")
         || lower.contains("html")
@@ -649,5 +671,37 @@ mod tests {
 
         let err_wrong_pwd = api_failure(StatusCode::OK, Some(200), "帳號或密碼錯誤");
         assert_eq!(classify(&err_wrong_pwd), CommandErrorKind::Auth);
+    }
+
+    #[test]
+    fn image_http_status_and_url_digits_classify_upstream_vs_business_accurately() {
+        use crate::jm_client::ImageHttpStatusError;
+        use reqwest::StatusCode;
+
+        let err_503 = anyhow::Error::new(ImageHttpStatusError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            url: "https://cdn.example/media/photos/404123/00403.webp".to_string(),
+            snippet: "Service Temporarily Unavailable".to_string(),
+        })
+        .context("请求 https://cdn.example/media/photos/404123/00403.webp 失败");
+        let fail_503 = classify_failure(&err_503, TaskStage::Downloading);
+        assert_eq!(fail_503.kind, FailureKind::Upstream);
+        assert!(fail_503.retryable);
+
+        // 纯文本兜底同样应剥离 URL 中的 403/404 章节数字，识别 HTTP状态码 503 为 Upstream
+        let text_503 = anyhow::anyhow!(
+            "下载 https://cdn.example/media/photos/404123/00401.webp 异常：HTTP状态码 503"
+        );
+        let fail_text_503 = classify_failure(&text_503, TaskStage::Downloading);
+        assert_eq!(fail_text_503.kind, FailureKind::Upstream);
+        assert!(fail_text_503.retryable);
+
+        let err_404 = anyhow::Error::new(ImageHttpStatusError {
+            status: StatusCode::NOT_FOUND,
+            url: "https://cdn.example/media/photos/100/00001.webp".to_string(),
+            snippet: String::new(),
+        });
+        let fail_404 = classify_failure(&err_404, TaskStage::Downloading);
+        assert_eq!(fail_404.kind, FailureKind::Business);
     }
 }

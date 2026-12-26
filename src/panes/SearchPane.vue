@@ -455,6 +455,19 @@ function goToPage(page: number) {
   if (page > searchPage.value && !hasNextPage.value) return
   void loadPage(page)
 }
+
+const hasRecoverableFailure = computed(() => {
+  void sessionRevision.value
+  return activeSession?.hasRecoverableFailure ?? false
+})
+
+function retryFailedStream() {
+  if (searching.value || !activeSession) return
+  if (!activeSession.retryFailedStreams()) return
+  sessionRevision.value++
+  const nextTargetPage = pageItems.value.length < 80 ? searchPage.value : searchPage.value + 1
+  void loadPage(nextTargetPage)
+}
 </script>
 
 <template>
@@ -564,7 +577,22 @@ function goToPage(page: number) {
               </n-popselect>
               <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">重置</button>
             </div>
-            <p v-for="warning in resultWarnings" :key="warning" class="result-warning">{{ warning }}</p>
+            <div v-if="resultWarnings.length > 0" class="result-warnings-wrap">
+              <p v-for="warning in resultWarnings" :key="warning" class="result-warning">
+                <span>{{ warning }}</span>
+                <button
+                  v-if="
+                    hasRecoverableFailure &&
+                    (warning.startsWith('原文加载失败') || warning.startsWith('转换写法加载失败'))
+                  "
+                  type="button"
+                  class="jm-link retry-stream-link"
+                  :disabled="searching"
+                  @click="retryFailedStream">
+                  重试加载
+                </button>
+              </p>
+            </div>
           </div>
 
           <div v-if="fatalError !== null" class="jm-empty">
@@ -963,11 +991,26 @@ function goToPage(page: number) {
   outline-offset: 2px;
 }
 
+.result-warnings-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .result-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   color: var(--jm-text-3);
   font-size: var(--jm-fs-xs);
   line-height: 1.5;
+}
+
+.retry-stream-link {
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
 }
 
 .cover-grid {

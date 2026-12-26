@@ -35,10 +35,10 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
 
   /**
    * 取消当前正在下载的第一章（Android 通知栏"取消当前"按钮触发）。
-   * 只挑 Downloading 状态的任务，避免误取消排队中的章节。
+   * 仅在存在实际运行中（Downloading）的章节时同步确认接单并下发取消命令。
    */
   async function cancelCurrentDownload(onAccepted?: () => void): Promise<string | null> {
-    for (const [chapterId, progress] of progresses.value) {
+    for (const [chapterId, progress] of progresses.value.entries()) {
       if (progress.state !== 'Downloading') continue
       onAccepted?.()
       const result = await commands.cancelDownloadTask(chapterId)

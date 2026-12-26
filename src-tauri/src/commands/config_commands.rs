@@ -72,6 +72,47 @@ fn validate_android_library_dir(
     Ok(candidate)
 }
 
+/// 恢复备份与重置设置时的 Android 已存在书库路径校验：
+/// 除 4 类默认落点外，同样允许用户通过「更改位置」合法选在公共卷 `/storage/...` 下的可写目录，
+/// 避免自定义公共存储书库在同机恢复备份或重置设置时被误判无效而丢失路径。
+#[cfg(any(test, target_os = "android"))]
+fn validate_existing_android_library_dir(
+    raw: &Path,
+    base_dir: &Path,
+    app_identifier: &str,
+) -> anyhow::Result<PathBuf> {
+    if let Ok(default_valid) = validate_android_library_dir(raw, base_dir, app_identifier) {
+        return Ok(default_valid);
+    }
+    #[cfg(target_os = "android")]
+    let has_root = raw.is_absolute();
+    #[cfg(not(target_os = "android"))]
+    let has_root = raw.is_absolute() || raw.has_root();
+    if !has_root {
+        return Err(anyhow!("应用书库路径无效"));
+    }
+    if raw
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(anyhow!("应用书库路径不能包含上级目录（..）"));
+    }
+    let normalized = normalize_path(raw);
+    let normalized_base = normalize_path(base_dir);
+    if normalized == normalized_base || normalized.starts_with(&normalized_base) {
+        return Err(anyhow!("应用书库路径不能指向配置内部目录"));
+    }
+    let canonical = std::fs::canonicalize(raw).unwrap_or_else(|_| normalized.clone());
+    let canonical_base = std::fs::canonicalize(base_dir).unwrap_or(normalized_base);
+    if canonical == canonical_base || canonical.starts_with(&canonical_base) {
+        return Err(anyhow!("应用书库路径不能指向配置内部目录"));
+    }
+    if canonical != Path::new("/storage") && canonical.starts_with("/storage") {
+        return Ok(canonical);
+    }
+    Err(anyhow!("应用书库路径无效"))
+}
+
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
@@ -106,17 +147,12 @@ fn save_config_blocking(
             crate::config_updates::merge_config_changes(&previous, &base_config, &config)
                 .map_err(|err| CommandError::from("设置存在冲突", err))?;
         if previous.download_dir != candidate.download_dir {
-            let has_active_tasks = tasks_guard.values().any(|task| {
-                matches!(
-                    *task.state_sender.borrow(),
-                    crate::download_manager::DownloadTaskState::Pending
-                        | crate::download_manager::DownloadTaskState::Downloading
-                )
-            });
+            let has_active_tasks =
+                crate::download_manager::has_tasks_blocking_root_change(&tasks_guard);
             if has_active_tasks {
                 return Err(CommandError::from(
                     "保存配置失败",
-                    anyhow!("仍有下载任务运行，请暂停或等待完成后再修改书库目录"),
+                    anyhow!("仍有下载或封包任务正在进行，请暂停或等待完成后再修改书库目录"),
                 ));
             }
             if app
@@ -169,6 +205,9 @@ fn save_config_blocking(
 
 fn apply_config_effects(app: &AppHandle, previous: &Config, next: &Config) {
     if previous.download_dir != next.download_dir {
+        crate::commands::reader_commands::release_all_handles();
+        app.get_download_manager()
+            .evict_foreign_paused_tasks(&next.download_dir);
         // 日志与崩溃报告跟着书库走：无论旧日志等级是否为 Off，崩溃目录都必须切到新书库。
         crate::logger::reset_logs_dir();
         if next.log_level != crate::types::LogLevel::Off {
@@ -231,17 +270,12 @@ pub async fn initialize_android_storage(
                 let previous = app.get_config().read().clone();
                 let mut next = previous.clone();
                 if previous.download_dir != candidate {
-                    let has_active_tasks = tasks_guard.values().any(|task| {
-                        matches!(
-                            *task.state_sender.borrow(),
-                            crate::download_manager::DownloadTaskState::Pending
-                                | crate::download_manager::DownloadTaskState::Downloading
-                        )
-                    });
+                    let has_active_tasks =
+                        crate::download_manager::has_tasks_blocking_root_change(&tasks_guard);
                     if has_active_tasks {
                         return Err(CommandError::from(
                             "初始化书库失败",
-                            anyhow!("仍有下载任务运行，请暂停或等待完成后再切换书库目录"),
+                            anyhow!("仍有下载或封包任务正在进行，请暂停或等待完成后再切换书库目录"),
                         ));
                     }
                     if app
@@ -299,7 +333,7 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
         {
             let current = app.get_config().read().clone();
             if current.android_storage_initialized
-                && validate_android_library_dir(
+                && validate_existing_android_library_dir(
                     &current.download_dir,
                     storage.base_dir(),
                     &app.config().identifier,
@@ -736,10 +770,13 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     }
     #[cfg(target_os = "android")]
     {
-        let valid_on_device =
-            validate_android_library_dir(&config.download_dir, base_dir, &app.config().identifier)
-                .ok()
-                .filter(|candidate| crate::utils::probe_directory_writable(candidate));
+        let valid_on_device = validate_existing_android_library_dir(
+            &config.download_dir,
+            base_dir,
+            &app.config().identifier,
+        )
+        .ok()
+        .filter(|candidate| crate::utils::probe_directory_writable(candidate));
         if let Some(candidate) = valid_on_device {
             config.download_dir = candidate;
         } else {
@@ -1036,6 +1073,34 @@ mod tests {
             assert!(
                 super::validate_android_library_dir(Path::new(invalid), base_dir, app_id).is_err(),
                 "expected invalid path to be rejected: {invalid}"
+            );
+        }
+
+        // 已存在的用户自定义公共存储书库在重置/恢复备份时必须予以保留，同时继续拒绝内部目录和 .. 越界
+        assert_eq!(
+            super::validate_existing_android_library_dir(
+                Path::new("/storage/emulated/0/Comics/JoyManga"),
+                base_dir,
+                app_id
+            )
+            .unwrap(),
+            PathBuf::from("/storage/emulated/0/Comics/JoyManga")
+        );
+        for invalid_existing in [
+            "/storage",
+            "/storage/emulated/0/Comics/../secret",
+            "/data/user/0/com.joymanga.app",
+            "/data/user/0/com.joymanga.app/config.json",
+            "relative/storage/Comics",
+        ] {
+            assert!(
+                super::validate_existing_android_library_dir(
+                    Path::new(invalid_existing),
+                    base_dir,
+                    app_id
+                )
+                .is_err(),
+                "expected invalid existing path to be rejected: {invalid_existing}"
             );
         }
     }

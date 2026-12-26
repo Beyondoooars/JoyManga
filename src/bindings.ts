@@ -29,6 +29,11 @@ export const commands = {
   clearLogs: () => typedError<null, CommandError>(__TAURI_INVOKE('clear_logs')),
   clearCache: () => typedError<null, CommandError>(__TAURI_INVOKE('clear_cache')),
   getCacheSize: () => typedError<number, CommandError>(__TAURI_INVOKE('get_cache_size')),
+  /**
+   *  经 Rust 客户端与当前代理设置（SOCKS5 / HTTP / 直连 / VPN 自动跳过）查询 GitHub 最新 Release，
+   *  避免 Android WebView `window.fetch` 绕过软件内手动代理导致超时与直连泄漏。
+   */
+  fetchLatestRelease: () => typedError<LatestReleaseInfo, CommandError>(__TAURI_INVOKE('fetch_latest_release')),
   resetAppState: () => typedError<Config, CommandError>(__TAURI_INVOKE('reset_app_state')),
   backupAppData: (readingState: Value | null) =>
     typedError<string, CommandError>(__TAURI_INVOKE('backup_app_data', { readingState })),
@@ -107,6 +112,7 @@ export const commands = {
    *  「图片尺寸或体积超限」与「文件损坏」。纯内存查询，不重新读取磁盘。
    */
   getReaderImageError: (filePath: string) => __TAURI_INVOKE<string | null>('get_reader_image_error', { filePath }),
+  closeReaderArchive: () => __TAURI_INVOKE<void>('close_reader_archive'),
   /**
    *  Android 侧把当前网络是否计费推给后端。
    *  前端在启动时与网络变化时各调一次，后端据此判断"仅 Wi-Fi 下载"。
@@ -480,12 +486,18 @@ export type DirectoryEntry = {
 }
 
 export type DownloadAllFavoritesEvent =
-  | { event: 'GetFavoritesStart' }
+  | {
+      event: 'GetFavoritesStart'
+      data: {
+        sessionEpoch?: number | null
+      }
+    }
   | {
       event: 'GetComicsProgress'
       data: {
         current: number
         total: number
+        sessionEpoch?: number | null
       }
     }
   | {
@@ -495,6 +507,7 @@ export type DownloadAllFavoritesEvent =
         comicTitle: string
         current: number
         total: number
+        sessionEpoch?: number | null
       }
     }
   | {
@@ -502,15 +515,22 @@ export type DownloadAllFavoritesEvent =
       data: {
         comicId: number
         current: number
+        sessionEpoch?: number | null
       }
     }
   | {
       event: 'EndCreateDownloadTasks'
       data: {
         comicId: number
+        sessionEpoch?: number | null
       }
     }
-  | { event: 'GetComicsEnd' }
+  | {
+      event: 'GetComicsEnd'
+      data: {
+        sessionEpoch?: number | null
+      }
+    }
 
 export type DownloadSpeedEvent = {
   speed: string
@@ -718,6 +738,18 @@ export type ImportedReaderTarget = {
   comicId: number
   comicTitle: string
   chapterIds: number[]
+}
+
+export type LatestReleaseAsset = {
+  name: string
+  browserDownloadUrl: string
+}
+
+export type LatestReleaseInfo = {
+  tagName: string
+  body: string
+  htmlUrl: string
+  assets: LatestReleaseAsset[]
 }
 
 /**  书库诊断：没有报错时返回 `None`，有需要用户处理的异常时返回可展示的中文说明。 */

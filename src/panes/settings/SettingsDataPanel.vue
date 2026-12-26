@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref, toRaw } from 'vue'
+import { computed, onActivated, onMounted, ref, toRaw, watch } from 'vue'
 import JmIcon from '../../components/JmIcon.vue'
 import JmBrandLogo from '../../components/JmBrandLogo.vue'
 import { useDialog, useMessage } from 'naive-ui'
@@ -13,15 +13,21 @@ import {
   isUnderPublicDownloads,
   hasAllFilesAccess,
   canWritePublicDownloads,
+  clearAndroidNativeCache,
   downloadsPath,
+  getAndroidInactiveStagingBytes,
 } from '../../utils/androidStorage.ts'
 import { isAndroid } from '../../composables/useIsMobile.ts'
 import { getErrorMessage } from '../../utils/errors.ts'
 import { getFrontendErrorLogs } from '../../utils/frontendErrors.ts'
 
-defineProps<{
-  appVersion?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    appVersion?: string
+    panelActive?: boolean
+  }>(),
+  { panelActive: true },
+)
 
 const showThirdPartyNotices = defineModel<boolean>('showThirdPartyNotices', { default: false })
 
@@ -77,7 +83,9 @@ async function refreshCacheSize() {
   cacheSizeLoading.value = true
   try {
     const result = await commands.getCacheSize()
-    if (result.status === 'ok') cacheSize.value = result.data
+    if (result.status === 'ok') {
+      cacheSize.value = result.data + getAndroidInactiveStagingBytes()
+    }
   } catch {
     /* 被动刷新不打断用户操作 */
   } finally {
@@ -103,8 +111,21 @@ function refreshStorageSizes() {
   void refreshLogsDirSize()
 }
 
-onMounted(refreshStorageSizes)
-onActivated(refreshStorageSizes)
+onMounted(() => {
+  if (props.panelActive) refreshStorageSizes()
+})
+onActivated(() => {
+  if (props.panelActive) refreshStorageSizes()
+})
+watch(
+  () => props.panelActive,
+  (active) => {
+    if (active) {
+      dataError.value = ''
+      refreshStorageSizes()
+    }
+  },
+)
 
 async function dataAction(name: string, action: () => Promise<void>) {
   if (dataBusy.value) return
@@ -189,8 +210,10 @@ function restore() {
 
 async function clearCache() {
   await dataAction('cache', async () => {
+    clearAndroidNativeCache()
     const result = await commands.clearCache()
     if (result.status === 'error') throw new Error(result.error.err_message)
+    store.bumpCoverRetryEpoch()
     message.success('缓存已清理，漫画与阅读记录保留')
     await refreshCacheSize()
   })
@@ -205,21 +228,28 @@ function resetSettings() {
     negativeText: '取消',
     onPositiveClick: () =>
       dataAction('reset', async () => {
-        const result = await store.runConfigMaintenance(() => commands.resetAppState())
-        if (result.status === 'error') throw new Error(result.error.err_message)
-        store.applyConfig(result.data, true)
-        store.applySession(await commands.getSession())
-        store.resetProgressHistory()
-        if (isAndroid && window.JmAndroid) {
-          const targetDir =
-            hasAllFilesAccess() && canWritePublicDownloads() ? downloadsPath() : (window.JmAndroid.libraryPath() ?? '')
-          if (targetDir) {
-            const initResult = await commands.initializeAndroidStorage(targetDir)
-            if (initResult.status === 'ok') {
-              store.applyConfig(initResult.data, true)
+        const finalConfig = await store.runConfigMaintenance(async () => {
+          const result = await commands.resetAppState()
+          if (result.status === 'error') throw new Error(result.error.err_message)
+          let nextCfg = result.data
+          if (isAndroid && window.JmAndroid && !nextCfg.androidStorageInitialized) {
+            const targetDir =
+              hasAllFilesAccess() && canWritePublicDownloads()
+                ? downloadsPath()
+                : (window.JmAndroid.libraryPath() ?? '')
+            if (targetDir) {
+              const initResult = await commands.initializeAndroidStorage(targetDir)
+              if (initResult.status === 'ok') {
+                nextCfg = initResult.data
+              }
             }
           }
-        }
+          store.applyConfig(nextCfg, true)
+          return nextCfg
+        })
+        void finalConfig
+        store.applySession(await commands.getSession())
+        store.resetProgressHistory()
         store.invalidateDownloadedLibrary({ clear: true })
         message.success('设置已重置')
       }),
@@ -290,7 +320,7 @@ async function clearLogsAction() {
       </button>
       <div class="field">
         <label class="field-label">日志等级</label>
-        <n-select v-model:value="logLevel" :options="logLevelOptions" />
+        <n-select v-model:value="logLevel" :disabled="!!dataBusy" :options="logLevelOptions" />
       </div>
       <div class="row">
         <div class="row-copy">

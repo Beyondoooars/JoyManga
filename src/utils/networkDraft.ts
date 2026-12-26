@@ -59,10 +59,48 @@ export function parseProxyHostDraft(raw: string, fallbackPort: number): { host: 
   return { host: authority, port: safeFallback }
 }
 
+function isValidIpv6Literal(value: string): boolean {
+  if (!value.includes(':')) return false
+  if (!/^[0-9a-fA-F:.]+$/.test(value)) return false
+  const doubleColonParts = value.split('::')
+  if (doubleColonParts.length > 2) return false
+  const groups = value.split(':').filter((part) => part.length > 0)
+  if (doubleColonParts.length === 1 && groups.length !== 8 && !(value.includes('.') && groups.length === 7)) {
+    return false
+  }
+  if (doubleColonParts.length === 2 && groups.length >= 8) return false
+  return groups.every((group) => /^[0-9a-fA-F]{1,4}$/.test(group) || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(group))
+}
+
 export function validateProxyHostDraft(host: string): string | null {
   if (!host) return '代理主机不能为空'
-  if (host.includes('@') || host.includes('/') || host.includes('://') || /\s/.test(host)) {
+  if (host.includes('@')) {
+    return '暂不支持携带账号密码的代理地址'
+  }
+  if (host.includes('/') || host.includes('://') || /\s/.test(host)) {
     return '请只填写主机名或 IP'
+  }
+  if (host.startsWith('[') || host.endsWith(']')) {
+    if (!host.startsWith('[') || !host.endsWith(']')) {
+      return '代理主机方括号不匹配，请填写合法的 IPv6 地址或主机名'
+    }
+    const inner = host.slice(1, -1)
+    if (!isValidIpv6Literal(inner)) {
+      return '方括号内必须是合法的 IPv6 地址'
+    }
+    return null
+  }
+  if (host.includes('[') || host.includes(']')) {
+    return '代理主机方括号不匹配，请填写合法的 IPv6 地址或主机名'
+  }
+  if (host.includes(':')) {
+    const firstColon = host.indexOf(':')
+    if (firstColon > 0 && firstColon === host.lastIndexOf(':')) {
+      return '代理端口号必须在 1~65535 之间'
+    }
+    if (!isValidIpv6Literal(host)) {
+      return '请填写合法的 IPv6 地址或主机名'
+    }
   }
   return null
 }
@@ -92,7 +130,8 @@ export function formatNetworkSummary(
   } else if (isManualProxy) {
     const proto = config.proxyMode === 'Socks5' ? 'SOCKS5' : 'HTTP'
     const host = config.proxyHost?.trim() || '127.0.0.1'
-    connLabel = `${proto} ${host}:${config.proxyPort}`
+    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+    connLabel = `${proto} ${formattedHost}:${config.proxyPort}`
   }
 
   return `${routeLabel} · ${connLabel}`

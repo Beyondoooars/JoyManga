@@ -26,6 +26,28 @@ export function thumbnailUrlFor(filePath: string): string {
 /**
  * 通过 `jmimg://` 自定义协议代理加载在线漫画封面（由后端携带代理、请求头与本地 `.online-covers` 缓存获取）。
  */
-export function onlineCoverProxyUrlFor(comicId: number): string {
-  return imageUrlFor(`__online_cover__/${comicId}`)
+export function onlineCoverProxyUrlFor(comicId: number, retryEpoch = 0): string {
+  return imageUrlFor(`__online_cover__/${comicId}`, retryEpoch)
+}
+
+/**
+ * 提取用户头像地址中的 `/media/users/<相对路径>` 部分，便于随当前图片域名实时切换或走 `jmimg://` 代理加载。
+ */
+export function extractAvatarRelativePath(photoUrl: string | undefined | null): string | null {
+  const trimmed = photoUrl?.trim() ?? ''
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null
+  const withoutQuery = (trimmed.split(/[?#]/)[0] ?? '').trim()
+  if (!withoutQuery) return null
+  const match = withoutQuery.match(/^https?:\/\/[^/]+\/media\/users\/([A-Za-z0-9._/-]+)$/i)
+  if (match && !match[1].includes('..')) {
+    return match[1].replace(/^\/+/, '')
+  }
+  if (!withoutQuery.includes('://') && /^[A-Za-z0-9._/-]+$/.test(withoutQuery) && !withoutQuery.includes('..')) {
+    return withoutQuery.replace(/^\/+/, '')
+  }
+  return null
+}
+
+export function onlineAvatarProxyUrlFor(avatarRelPath: string, retryEpoch = 0): string {
+  return imageUrlFor(`__online_avatar__/${avatarRelPath}`, retryEpoch)
 }

@@ -1,15 +1,12 @@
+use anyhow::anyhow;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::Duration;
-
-use anyhow::anyhow;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
 
 use crate::errors::{CommandError, CommandErrorKind, CommandResult};
 use crate::events::DownloadAllFavoritesEvent;
@@ -203,10 +200,18 @@ pub async fn download_comic(
     cbz_mode: Option<CbzMode>,
 ) -> CommandResult<()> {
     ensure_download_allowed(&app, "一键下载漫画失败")?;
+    let expected_root = app.get_config().read().download_dir.clone();
 
     let comic = super::jm_commands::load_comic_for_download(app.clone(), aid, None)
         .await
         .map_err(|err| CommandError::from(&format!("获取ID为`{aid}`的漫画信息失败"), err))?;
+
+    if app.get_config().read().download_dir != expected_root {
+        return Err(CommandError::from(
+            "一键下载漫画失败",
+            anyhow!("书库目录已切换，请重新发起下载"),
+        ));
+    }
 
     let comic_title = comic.name.clone();
 
@@ -313,9 +318,8 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     if !result.failed.is_empty() {
         batch_errors.push(format_batch_result(&comic.name, &result));
     }
-    for current in 1..=chapter_count {
-        on_progress(current);
-        sleep(Duration::from_millis(100)).await;
+    if chapter_count > 0 {
+        on_progress(chapter_count);
     }
 
     on_end();
@@ -371,6 +375,7 @@ pub async fn download_all_favorites(
     let jm_client = app.get_jm_client().inner().clone();
     let mut batch_errors = Vec::new();
     let default_cbz_mode = config.read().default_cbz_mode;
+    let expected_root = config.read().download_dir.clone();
 
     let session = jm_client
         .require_session("下载收藏夹")
@@ -381,14 +386,25 @@ pub async fn download_all_favorites(
             anyhow!("账号已改变或退出，请重新确认下载收藏夹"),
         ));
     }
+    let epoch_tag = Some(session.epoch);
     let ensure_session = || {
         jm_client
             .ensure_current_session(&session, "下载收藏夹")
-            .map_err(|err| CommandError::from("下载收藏夹中止", err))
+            .map_err(|err| CommandError::from("下载收藏夹中止", err))?;
+        if config.read().download_dir != expected_root {
+            return Err(CommandError::from(
+                "下载收藏夹中止",
+                anyhow!("书库目录已切换，请重新确认下载收藏夹"),
+            ));
+        }
+        Ok(())
     };
     let folder_id = folder_id.unwrap_or(0);
     let mut favorite_comics = Vec::new();
-    let _ = DownloadAllFavoritesEvent::GetFavoritesStart.emit(&app);
+    let _ = DownloadAllFavoritesEvent::GetFavoritesStart {
+        session_epoch: epoch_tag,
+    }
+    .emit(&app);
     let first_page = jm_client
         .get_favorite_folder_for(folder_id, 1, FavoriteSort::FavoriteTime, &session)
         .await
@@ -398,7 +414,10 @@ pub async fn download_all_favorites(
     let total = first_page.total;
     if total <= 0 {
         tracing::info!("收藏夹为空，无待下载漫画");
-        let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&app);
+        let _ = DownloadAllFavoritesEvent::GetComicsEnd {
+            session_epoch: epoch_tag,
+        }
+        .emit(&app);
         return Ok(());
     }
     let count = first_page.count;
@@ -462,7 +481,12 @@ pub async fn download_all_favorites(
         };
 
         let current = (i + 1) as i64;
-        let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }.emit(&app);
+        let _ = DownloadAllFavoritesEvent::GetComicsProgress {
+            current,
+            total,
+            session_epoch: epoch_tag,
+        }
+        .emit(&app);
 
         dispatch_uncompleted_chapters(
             &app,
@@ -477,6 +501,7 @@ pub async fn download_all_favorites(
                     comic_title: comic.name.clone(),
                     current: 0,
                     total: total_chapters as i64,
+                    session_epoch: epoch_tag,
                 }
                 .emit(&app);
             },
@@ -484,18 +509,25 @@ pub async fn download_all_favorites(
                 let _ = DownloadAllFavoritesEvent::CreatingDownloadTask {
                     comic_id: comic.id,
                     current: cur as i64,
+                    session_epoch: epoch_tag,
                 }
                 .emit(&app);
             },
             || {
-                let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id: comic.id }
-                    .emit(&app);
+                let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks {
+                    comic_id: comic.id,
+                    session_epoch: epoch_tag,
+                }
+                .emit(&app);
             },
         )
         .await;
         ensure_session()?;
     }
-    let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&app);
+    let _ = DownloadAllFavoritesEvent::GetComicsEnd {
+        session_epoch: epoch_tag,
+    }
+    .emit(&app);
 
     format_batch_errors("收藏夹下载任务创建不完整", batch_errors)?;
 

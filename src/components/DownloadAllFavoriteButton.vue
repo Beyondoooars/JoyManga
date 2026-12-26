@@ -24,6 +24,10 @@ let prepareMessage: MessageReactive | undefined
 
 onMounted(async () => {
   const unlisten = await events.downloadAllFavoritesEvent.listen(({ payload }) => {
+    const eventEpoch = payload.data?.sessionEpoch
+    if (eventEpoch !== undefined && eventEpoch !== null && eventEpoch !== store.sessionEpoch) {
+      return
+    }
     if (payload.event === 'GetFavoritesStart') {
       prepareMessage?.destroy()
       prepareMessage = message.loading('正在获取收藏夹', { duration: 0 })
@@ -98,15 +102,24 @@ function clearProgressMessages() {
 async function run() {
   if (running.value) return
 
+  const runEpoch = store.sessionEpoch
   running.value = true
   try {
-    const result = await commands.downloadAllFavorites(props.folderId, store.sessionEpoch)
+    const result = await commands.downloadAllFavorites(props.folderId, runEpoch)
+    if (disposed || runEpoch !== store.sessionEpoch) {
+      clearProgressMessages()
+      return
+    }
     if (result.status === 'error') {
       console.error(result.error)
       message.error(formatCommandError(result.error))
       clearProgressMessages()
     }
   } catch (error) {
+    if (disposed || runEpoch !== store.sessionEpoch) {
+      clearProgressMessages()
+      return
+    }
     console.error(error)
     message.error(`下载收藏夹失败：${getErrorMessage(error)}`)
     clearProgressMessages()

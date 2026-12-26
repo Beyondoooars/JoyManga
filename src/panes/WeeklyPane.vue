@@ -46,7 +46,9 @@ async function initWeeklyInfo() {
     // IPC 被拒绝（后端异常、窗口销毁）时也要结束加载态，不能一直转圈
     if (!isMounted) return
     console.error(error)
-    message.error(`获取每周必看失败：${getErrorMessage(error)}`)
+    if (paneActive && !store.activeReaderTarget) {
+      message.error(`获取每周必看失败：${getErrorMessage(error)}`)
+    }
     infoLoading.value = false
     infoUnavailable.value = true
     return
@@ -54,7 +56,9 @@ async function initWeeklyInfo() {
   if (!isMounted) return
   if (result.status === 'error') {
     console.error(result.error)
-    message.error(`${result.error.err_title}：${result.error.err_message}`)
+    if (paneActive && !store.activeReaderTarget) {
+      message.error(`${result.error.err_title}：${result.error.err_message}`)
+    }
     infoLoading.value = false
     infoUnavailable.value = true
     return
@@ -66,7 +70,9 @@ async function initWeeklyInfo() {
   const firstIssue = issueOptions.value[0]
   const defaultType = typeOptions.value.find(({ value }) => value === 'manga') ?? typeOptions.value[0]
   if (!firstIssue || !defaultType) {
-    message.warning('每周必看暂时没有可用期数或分类')
+    if (paneActive && !store.activeReaderTarget) {
+      message.warning('每周必看暂时没有可用期数或分类')
+    }
     infoUnavailable.value = true
     return
   }
@@ -146,7 +152,9 @@ async function getWeekly() {
     if (result.status === 'error') {
       console.error(result.error)
       loadError.value = `${result.error.err_title}：${result.error.err_message}`
-      message.error(`${result.error.err_title}：${result.error.err_message}`)
+      if (paneActive && !store.activeReaderTarget) {
+        message.error(`${result.error.err_title}：${result.error.err_message}`)
+      }
       return
     }
 
@@ -161,7 +169,9 @@ async function getWeekly() {
     if (!isCurrentRequest()) return
     console.error(error)
     loadError.value = getErrorMessage(error)
-    message.error(`获取每周必看失败：${loadError.value}`)
+    if (paneActive && !store.activeReaderTarget) {
+      message.error(`获取每周必看失败：${loadError.value}`)
+    }
   } finally {
     // 无论成功、失败还是被拒绝，都要结束本次请求的加载态
     if (isCurrentRequest()) loading.value = false

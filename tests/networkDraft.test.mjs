@@ -28,7 +28,13 @@ test('parseProxyHostDraft extracts host and valid port from pasted proxy URLs an
   assert.deepEqual(parseProxyHostDraft('::1', 7890), { host: '::1', port: 7890 })
   assert.deepEqual(parseProxyHostDraft('127.0.0.1:99999', 7890), { host: '127.0.0.1:99999', port: 7890 })
   assert.equal(validateProxyHostDraft('127.0.0.1'), null)
+  assert.equal(validateProxyHostDraft('::1'), null)
+  assert.equal(validateProxyHostDraft('[::1]'), null)
   assert.equal(validateProxyHostDraft(''), '代理主机不能为空')
+  assert.match(validateProxyHostDraft('127.0.0.1:99999') ?? '', /端口号/)
+  assert.match(validateProxyHostDraft('user:pass@127.0.0.1') ?? '', /账号密码/)
+  assert.match(validateProxyHostDraft('[::1') ?? '', /方括号/)
+  assert.match(validateProxyHostDraft('[not-ipv6]') ?? '', /IPv6/)
 })
 
 test('formatNetworkSummary produces concise route and proxy/VPN summaries without truncation', () => {
@@ -47,6 +53,18 @@ test('formatNetworkSummary produces concise route and proxy/VPN summaries withou
   assert.equal(
     formatNetworkSummary({ ...base, apiDomainMode: 'Domain2', proxyMode: 'Socks5', proxyPort: 10808 }, false, presets),
     '接口线路1 · SOCKS5 127.0.0.1:10808',
+  )
+  assert.equal(
+    formatNetworkSummary({ ...base, proxyMode: 'Socks5', proxyHost: '::1', proxyPort: 10808 }, false, presets),
+    '自动优选 · SOCKS5 [::1]:10808',
+  )
+  assert.equal(
+    formatNetworkSummary(
+      { ...base, proxyMode: 'Socks5', proxyHost: '[2001:db8::1]', proxyPort: 10808 },
+      false,
+      presets,
+    ),
+    '自动优选 · SOCKS5 [2001:db8::1]:10808',
   )
   // 开启 VPN 且默认跳过手动代理时，应明确展示 VPN 已连接
   assert.equal(

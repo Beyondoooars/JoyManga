@@ -21,6 +21,13 @@ import {
   validateProxyHostDraft,
 } from '../../utils/networkDraft.ts'
 
+const props = withDefaults(
+  defineProps<{
+    panelActive?: boolean
+  }>(),
+  { panelActive: true },
+)
+
 const domainStatus = defineModel<NetworkProbe | undefined>('domainStatus', { required: true })
 
 const store = useStore()
@@ -73,6 +80,17 @@ watch(
     if (draftProxyPort.value !== null) draftProxyPort.value = cfg.proxyPort ?? 7890
   },
   { immediate: true },
+)
+
+watch(
+  () => store.configResetEpoch,
+  () => {
+    syncDraftsFromConfig()
+    checkResult.value = undefined
+    speedReport.value = undefined
+    speedError.value = ''
+    networkError.value = ''
+  },
 )
 
 function commitCustomApiDomain(): boolean {
@@ -160,12 +178,54 @@ function flushPendingNetworkDrafts(): boolean {
   return true
 }
 
-const SPEED_TEST_TIMEOUT_MS = 90_000
+/** 离开网络二级面板或切到系统后台时静默归并合法的未失焦草稿，防止用户切去代理 App 看端口时丢失已填输入。 */
+function flushCleanDraftsOnLeave() {
+  const cfg = store.config
+  if (!cfg) return
+  if (cfg.apiDomainMode === 'Custom') {
+    const cleaned = sanitizeDomainInput(draftCustomApiDomain.value)
+    if (!validateDomainDraft(cleaned)) {
+      draftCustomApiDomain.value = cleaned
+      customApiDomainError.value = ''
+      if (cfg.customApiDomain !== cleaned) cfg.customApiDomain = cleaned
+    }
+  }
+  if (cfg.imageDomainMode === 'Custom') {
+    const cleaned = sanitizeDomainInput(draftCustomImageDomain.value)
+    if (!validateDomainDraft(cleaned)) {
+      draftCustomImageDomain.value = cleaned
+      customImageDomainError.value = ''
+      if (cfg.customImageDomain !== cleaned) cfg.customImageDomain = cleaned
+    }
+  }
+  if (cfg.proxyMode === 'Custom' || cfg.proxyMode === 'Socks5') {
+    const currentPort = draftProxyPort.value ?? cfg.proxyPort ?? 7890
+    const parsed = parseProxyHostDraft(draftProxyHost.value, currentPort)
+    if (!validateProxyHostDraft(parsed.host)) {
+      draftProxyHost.value = parsed.host
+      proxyHostError.value = ''
+      if (cfg.proxyHost !== parsed.host) cfg.proxyHost = parsed.host
+      if (parsed.port !== cfg.proxyPort) {
+        draftProxyPort.value = parsed.port
+        cfg.proxyPort = parsed.port
+      }
+    }
+    commitProxyPort()
+  }
+}
+
+defineExpose({
+  flushCleanDraftsOnLeave,
+})
+
+const SPEED_TEST_TIMEOUT_MS = 150_000
 let checkGeneration = 0
 let speedGeneration = 0
 let activeSpeedRunId = 0
 let speedTimeoutTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
+const parentKeepAliveActive = ref(true)
+const isPanelEffectiveActive = computed(() => props.panelActive && parentKeepAliveActive.value)
 let stopVpnWatch: (() => void) | undefined
 let lastVpnActive: boolean | undefined
 let lastNetworkPathKey: string | null | undefined
@@ -191,8 +251,13 @@ function armSpeedTimeout(runId: number, current: number) {
   }, SPEED_TEST_TIMEOUT_MS)
 }
 
-onBeforeUnmount(() => {
-  disposed = true
+function handleVisibilityHidden() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && isPanelEffectiveActive.value) {
+    flushCleanDraftsOnLeave()
+  }
+}
+
+function deactivatePanelRuntime() {
   stopVpnWatch?.()
   stopVpnWatch = undefined
   cancelRunningSpeedTest()
@@ -200,32 +265,52 @@ onBeforeUnmount(() => {
   activeSpeedRunId++
   checkGeneration++
   speedGeneration++
+  checking.value = false
+  speedTesting.value = false
+}
+
+function activatePanelRuntime() {
+  if (disposed || !isPanelEffectiveActive.value) return
+  if (
+    !customApiDomainError.value &&
+    !customImageDomainError.value &&
+    !proxyHostError.value &&
+    draftProxyPort.value !== null
+  ) {
+    syncDraftsFromConfig()
+  }
+  subscribeVpnWatch()
+  void refreshDomainStatus()
+}
+
+watch(isPanelEffectiveActive, (active) => {
+  if (active) activatePanelRuntime()
+  else deactivatePanelRuntime()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityHidden)
+  }
+  deactivatePanelRuntime()
 })
 
 onDeactivated(() => {
-  stopVpnWatch?.()
-  stopVpnWatch = undefined
-  cancelRunningSpeedTest()
-  clearSpeedTimeout()
-  checkGeneration++
-  speedGeneration++
-  checking.value = false
+  parentKeepAliveActive.value = false
 })
 
 onActivated(() => {
-  if (disposed) return
-  syncDraftsFromConfig()
-  subscribeVpnWatch()
-  void refreshDomainStatus()
-  if (speedTesting.value && speedTimeoutTimer === undefined) {
-    armSpeedTimeout(activeSpeedRunId, speedGeneration)
-  }
+  parentKeepAliveActive.value = true
 })
 
 onMounted(() => {
-  syncDraftsFromConfig()
-  subscribeVpnWatch()
-  void refreshDomainStatus()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityHidden)
+  }
+  if (isPanelEffectiveActive.value) {
+    activatePanelRuntime()
+  }
 })
 
 void commands
@@ -249,8 +334,12 @@ async function refreshDomainStatus() {
 
 async function forceRefreshApiDomains() {
   if (refreshingDomains.value) return
+  if (!flushPendingNetworkDrafts()) return
   refreshingDomains.value = true
   try {
+    if (store.configIsDirty()) {
+      await store.saveConfigNow()
+    }
     const result = await commands.refreshApiDomainsNow()
     if (disposed) return
     if (result.status === 'ok') {
@@ -585,6 +674,7 @@ async function checkNetwork() {
             <label class="field-label">端口</label>
             <n-input-number
               :value="draftProxyPort"
+              placeholder="7890"
               :min="1"
               :max="65535"
               :precision="0"

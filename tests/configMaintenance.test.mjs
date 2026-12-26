@@ -197,3 +197,47 @@ test('reverting edit within debounce window cancels pending save and reverts dur
     commands.saveConfig = originalSaveConfig
   }
 })
+
+test('local edit during maintenance is automatically flushed after maintenance lock releases and settings returns to source tab', async (t) => {
+  const store = useStore(createPinia())
+  const originalSaveConfig = commands.saveConfig
+  const savedDirs = []
+  commands.saveConfig = async (snapshot) => {
+    savedDirs.push(snapshot.downloadDir)
+    return { status: 'ok', data: { ...snapshot, revision: (snapshot.revision ?? 1) + 1 } }
+  }
+
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    store.applyConfig(makeConfig({ revision: 1, downloadDir: 'dir-1' }), true)
+    store.enableConfigAutoSave()
+
+    const gate = deferred()
+    const running = store.runConfigMaintenance(async () => {
+      await gate.promise
+    })
+    await flushMicrotasks()
+
+    // User modifies config while maintenance is running
+    store.config.downloadDir = 'edited-during-maintenance'
+    await nextTick()
+    assert.deepEqual(savedDirs, [])
+
+    gate.resolve()
+    await running
+    t.mock.timers.tick(500)
+    await flushMicrotasks()
+    assert.deepEqual(savedDirs, ['edited-during-maintenance'])
+
+    // Navigation: openSettings from 'account' returns directly to 'account'
+    store.currentTabName = 'account'
+    store.openSettings()
+    assert.equal(store.currentTabName, 'settings')
+    store.closeSettings()
+    assert.equal(store.currentTabName, 'account')
+  } finally {
+    t.mock.timers.reset()
+    store.disableConfigAutoSave()
+    commands.saveConfig = originalSaveConfig
+  }
+})

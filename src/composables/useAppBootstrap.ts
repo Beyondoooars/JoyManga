@@ -12,6 +12,7 @@ import {
   downloadsPath,
   hasAllFilesAccess,
   onPermissionResult,
+  readAndroidNetworkSnapshot,
   requestAllFilesAccessAndWait,
   requiresAllFilesAccess,
   supportsPublicStorage,
@@ -264,7 +265,9 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         if (store.sessionEpoch !== startSessionEpoch) return
         const errorMessage = typeof outcome.error === 'string' ? outcome.error : outcome.error.err_message
         console.error(outcome.error)
-        message.warning(`自动登录失败：${errorMessage}`)
+        if (!store.activeReaderTarget) {
+          message.warning(`自动登录失败：${errorMessage}`)
+        }
       }
     }
   }
@@ -272,14 +275,34 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   onMounted(() => {
     unmounted = false
     document.addEventListener('contextmenu', preventContextMenu)
+    const enqueueNetworkStateUpdate = (task: () => Promise<unknown>) => {
+      // IPC 命令可能并发执行；按原生事件顺序串行提交，避免计费/VPN 回调竞态相互覆盖。
+      networkStateQueue = networkStateQueue.then(task).then(
+        () => undefined,
+        () => {
+          /* 旧后端无此命令时忽略，且不能阻断后续上报 */
+        },
+      )
+    }
     const flushOnBackground = () => store.flushPendingConfigSave()
     let storagePermissionCheck: ReturnType<typeof setTimeout> | undefined
     const onVisibilityChange = () => {
       clearTimeout(storagePermissionCheck)
-      if (document.visibilityState === 'hidden') flushOnBackground()
-      else if (isAndroid && document.visibilityState === 'visible' && !stopOpenFileListener) {
-        // 从系统设置返回时，权限状态可能迟于可见性更新。
-        storagePermissionCheck = setTimeout(startExternalComicListener, 300)
+      if (document.visibilityState === 'hidden') {
+        flushOnBackground()
+      } else if (document.visibilityState === 'visible') {
+        if (isAndroid) {
+          const snap = readAndroidNetworkSnapshot()
+          if (snap) {
+            store.setVpnActive(snap.active)
+            enqueueNetworkStateUpdate(() => commands.setNetworkMetered(snap.metered))
+            enqueueNetworkStateUpdate(() => commands.setNetworkVpn(snap.active, snap.networkKey))
+          }
+          if (!stopOpenFileListener) {
+            // 从系统设置返回时，权限状态可能迟于可见性更新。
+            storagePermissionCheck = setTimeout(startExternalComicListener, 300)
+          }
+        }
       }
     }
     stopStoragePermissionListener = onPermissionResult((granted) => {
@@ -291,15 +314,6 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       clearTimeout(storagePermissionCheck)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pagehide', flushOnBackground)
-    }
-    const enqueueNetworkStateUpdate = (task: () => Promise<unknown>) => {
-      // IPC 命令可能并发执行；按原生事件顺序串行提交，避免计费/VPN 回调竞态相互覆盖。
-      networkStateQueue = networkStateQueue.then(task).then(
-        () => undefined,
-        () => {
-          /* 旧后端无此命令时忽略，且不能阻断后续上报 */
-        },
-      )
     }
     // 把 Android 的网络计费状态同步给后端，「仅 Wi-Fi 下载」依赖它做判断
     stopNetworkWatch = watchNetworkMetered((metered) => {

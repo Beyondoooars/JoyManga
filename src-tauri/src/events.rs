@@ -38,10 +38,18 @@ pub enum DownloadTaskEvent {
 #[serde(tag = "event", content = "data")]
 pub enum DownloadAllFavoritesEvent {
     #[serde(rename_all = "camelCase")]
-    GetFavoritesStart,
+    GetFavoritesStart {
+        #[serde(default)]
+        session_epoch: Option<u64>,
+    },
 
     #[serde(rename_all = "camelCase")]
-    GetComicsProgress { current: i64, total: i64 },
+    GetComicsProgress {
+        current: i64,
+        total: i64,
+        #[serde(default)]
+        session_epoch: Option<u64>,
+    },
 
     #[serde(rename_all = "camelCase")]
     StartCreateDownloadTasks {
@@ -49,16 +57,30 @@ pub enum DownloadAllFavoritesEvent {
         comic_title: String,
         current: i64,
         total: i64,
+        #[serde(default)]
+        session_epoch: Option<u64>,
     },
 
     #[serde(rename_all = "camelCase")]
-    CreatingDownloadTask { comic_id: i64, current: i64 },
+    CreatingDownloadTask {
+        comic_id: i64,
+        current: i64,
+        #[serde(default)]
+        session_epoch: Option<u64>,
+    },
 
     #[serde(rename_all = "camelCase")]
-    EndCreateDownloadTasks { comic_id: i64 },
+    EndCreateDownloadTasks {
+        comic_id: i64,
+        #[serde(default)]
+        session_epoch: Option<u64>,
+    },
 
     #[serde(rename_all = "camelCase")]
-    GetComicsEnd,
+    GetComicsEnd {
+        #[serde(default)]
+        session_epoch: Option<u64>,
+    },
 }
 
 /// 没有命令调用方可承接的后台持久化失败。不要用通用 ERROR 日志代替该事件。

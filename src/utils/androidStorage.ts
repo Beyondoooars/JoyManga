@@ -42,6 +42,9 @@ declare global {
       requestAllFilesAccess(): void
       notifyOpenFileReady(): void
       notifyOpenFileReadyForPage?(pageId: string): void
+      inactiveStagingBytes?(): number
+      clearNativeCache?(): void
+      copyText?(text: string): boolean
     }
   }
 }
@@ -405,4 +408,48 @@ export function onVolumeKeyPage(handler: (action: 'next' | 'prev') => void): () 
   }
   window.addEventListener('jm-volume-page', listener)
   return () => window.removeEventListener('jm-volume-page', listener)
+}
+
+/** 读取 Android 原生暂存目录（非活跃 SAF 导入/外部打开副本）占用的字节数。 */
+export function getAndroidInactiveStagingBytes(): number {
+  if (!isAndroid) return 0
+  try {
+    const bytes = window.JmAndroid?.inactiveStagingBytes?.()
+    return typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? bytes : 0
+  } catch {
+    return 0
+  }
+}
+
+/** 触发 Android 原生 WebView.clearCache(true) 与非活跃 SAF 暂存目录回收。 */
+export function clearAndroidNativeCache(): void {
+  if (!isAndroid) return
+  try {
+    window.JmAndroid?.clearNativeCache?.()
+  } catch (error) {
+    console.error('清理原生缓存失败', error)
+  }
+}
+
+/** 从后台恢复前台时主动读取一次原生网络快照，防止锁屏期间 WebView 冻结丢失计费/VPN 推送。 */
+export function readAndroidNetworkSnapshot(): { active: boolean; metered: boolean; networkKey: string | null } | null {
+  if (!isAndroid || !window.JmAndroid) return null
+  try {
+    const raw = window.JmAndroid.networkSnapshot?.()
+    if (typeof raw === 'string') {
+      const parsed = JSON.parse(raw) as { active?: unknown; metered?: unknown; networkKey?: unknown }
+      return {
+        active: parsed.active === true,
+        metered: parsed.metered === true,
+        networkKey: typeof parsed.networkKey === 'string' ? parsed.networkKey : null,
+      }
+    }
+    return {
+      active: window.JmAndroid.isVpnActive?.() ?? false,
+      metered: window.JmAndroid.isMetered?.() ?? false,
+      networkKey: window.JmAndroid.networkKey?.() ?? null,
+    }
+  } catch {
+    return null
+  }
 }

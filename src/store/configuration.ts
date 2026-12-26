@@ -12,6 +12,10 @@ export function createConfiguration(options: {
   const authoritativeConfig = ref<Config>()
   const apiDomainPresets = ref<ApiDomainPreset[]>([])
   const vpnActive = ref(false)
+  /** 网络/代理/线路变化或清缓存后单调递增，唤醒 <KeepAlive> 中曾裂图的在线封面与头像自动重试。 */
+  const coverRetryEpoch = ref(0)
+  /** 恢复备份/重置设置等权威覆写发生时单调递增，通知设置面板清空脏草稿报错态。 */
+  const configResetEpoch = ref(0)
   const imageDomain = computed(() => resolveImageDomain(config.value?.imageDomainMode, config.value?.customImageDomain))
   const shouldProxyOnlineImages = computed(() => {
     const cfg = config.value
@@ -24,8 +28,15 @@ export function createConfiguration(options: {
   const onlineCoverUrl = (comicId: number, directUrl: string, proxyUrl: string) =>
     comicId > 0 && shouldProxyOnlineImages.value ? proxyUrl : directUrl
 
+  function bumpCoverRetryEpoch() {
+    coverRetryEpoch.value++
+  }
+
   function setVpnActive(active: boolean) {
-    vpnActive.value = active
+    if (vpnActive.value !== active) {
+      vpnActive.value = active
+      coverRetryEpoch.value++
+    }
   }
 
   let inFlightConfigSnapshot: Config | undefined
@@ -38,9 +49,19 @@ export function createConfiguration(options: {
     const previousCredentials =
       config.value === undefined ? undefined : `${config.value.username}\u0000${config.value.password}`
     const mergeBase = mergeBaseOverride ?? inFlightConfigSnapshot ?? old
-    if (discardLocal) lastScheduledSnapshot = undefined
+    if (discardLocal) {
+      lastScheduledSnapshot = undefined
+      configResetEpoch.value++
+    }
+    const prevNetSig = old
+      ? `${old.proxyMode}|${old.proxyHost}|${old.proxyPort}|${old.bypassProxyWhenVpn}|${old.imageDomainMode}|${old.customImageDomain}|${old.imageAutoFailover}`
+      : ''
+    const nextNetSig = `${server.proxyMode}|${server.proxyHost}|${server.proxyPort}|${server.bypassProxyWhenVpn}|${server.imageDomainMode}|${server.customImageDomain}|${server.imageAutoFailover}`
     config.value = discardLocal ? { ...server } : mergeServerConfig(config.value, mergeBase, server)
     authoritativeConfig.value = { ...server }
+    if (old !== undefined && prevNetSig !== nextNetSig) {
+      coverRetryEpoch.value++
+    }
     if (
       (old !== undefined && old.downloadDir !== server.downloadDir) ||
       (previousDownloadDir !== undefined && previousDownloadDir !== config.value.downloadDir)
@@ -104,10 +125,23 @@ export function createConfiguration(options: {
           await persistConfig(snapshot, base)
         } catch (error) {
           console.error(error)
-          if (item.revision === configSaveRevision && !configMaintenanceInProgress.value) {
-            if (authoritativeConfig.value) {
+          if (!configMaintenanceInProgress.value) {
+            if (item.revision === configSaveRevision) {
+              if (authoritativeConfig.value) {
+                lastScheduledSnapshot = undefined
+                config.value = { ...authoritativeConfig.value }
+              }
+            } else if (config.value && authoritativeConfig.value) {
+              // 若本轮失败在途期间用户又合法修改了其他字段，只精确回滚本次失败快照中改动且未被二次覆写的字段
+              const rolled = { ...config.value }
+              const keys = Object.keys(snapshot) as Array<keyof Config>
+              for (const key of keys) {
+                if (snapshot[key] !== base[key] && rolled[key] === snapshot[key]) {
+                  ;(rolled as Record<string, unknown>)[key] = authoritativeConfig.value[key]
+                }
+              }
               lastScheduledSnapshot = undefined
-              config.value = { ...authoritativeConfig.value }
+              config.value = rolled
             }
             configSaveErrorHandler?.(error)
           }
@@ -186,6 +220,23 @@ export function createConfiguration(options: {
     } finally {
       await nextTick()
       configMaintenanceInProgress.value = false
+      // 维护窗口期间用户顺手修改过的未禁用设置项不能静默丢失：解锁后若仍有脏字段立即补排一次自动保存。
+      if (configAutoSaveEnabled && !pendingConfigSave && config.value && configIsDirty()) {
+        const effectiveBase = inFlightConfigSnapshot ?? authoritativeConfig.value
+        if (effectiveBase) {
+          const revision = ++configSaveRevision
+          const snapshot = { ...config.value }
+          lastScheduledSnapshot = snapshot
+          pendingConfigSave = { revision, snapshot, base: { ...effectiveBase } }
+          clearPendingConfigSaveTimer()
+          configSaveTimer = setTimeout(() => {
+            configSaveTimer = undefined
+            const next = pendingConfigSave
+            pendingConfigSave = undefined
+            if (next) enqueueConfigSave(next)
+          }, 400)
+        }
+      }
     }
   }
   async function saveConfigNow() {
@@ -201,6 +252,9 @@ export function createConfiguration(options: {
     apiDomainPresets,
     vpnActive,
     setVpnActive,
+    coverRetryEpoch,
+    bumpCoverRetryEpoch,
+    configResetEpoch,
     imageDomain,
     shouldProxyOnlineImages,
     onlineCoverUrl,

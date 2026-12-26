@@ -117,18 +117,19 @@ internal class AndroidStorageHelper(
         if (!isNewProcess) return
         submitStorageTask {
             val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
-            // 新进程中上一进程遗留的非活跃导入暂存已无拷贝线程持有，可立即释放空间；
-            // 外部打开暂存仅在全新冷启动或超过 10 分钟且不在活跃队列内时清理。
+            // 新进程中上一进程遗留的非活跃导入暂存已无拷贝线程持有，无条件立即释放空间；
+            // 外部打开暂存在全新冷启动（savedState == null，待恢复项已在 AndroidExternalOpen.onCreate 中 markActive）
+            // 或超过 10 分钟且不在活跃集合内时立即清理。
             try {
                 stagingFiles.importRoot().listFiles()
-                    ?.filter { !StagingDirectories.isActive(it.name) && (!isColdStart || it.lastModified() < cutoff) }
+                    ?.filter { !StagingDirectories.isActive(it.name) }
                     ?.forEach { it.deleteRecursively() }
             } catch (_: Exception) {}
             try {
                 stagingFiles.openRoot().listFiles()
                     ?.filter {
                         !StagingDirectories.isActive(it.name) &&
-                            it.lastModified() < cutoff
+                            (isColdStart || it.lastModified() < cutoff)
                     }
                     ?.forEach { it.deleteRecursively() }
             } catch (_: Exception) {}
@@ -142,6 +143,37 @@ internal class AndroidStorageHelper(
                         ?.deleteNotificationChannel("joymanga_updates")
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    fun inactiveStagingBytes(): Long {
+        fun sumFileBytes(target: File): Long =
+            if (!target.exists()) 0L
+            else if (target.isFile) target.length()
+            else target.listFiles()?.sumOf(::sumFileBytes) ?: 0L
+
+        var total = 0L
+        for (root in listOf(stagingFiles.importRoot(), stagingFiles.openRoot())) {
+            val children = try { root.listFiles() } catch (_: Exception) { null } ?: continue
+            for (child in children) {
+                if (!StagingDirectories.isActive(child.name)) {
+                    total += sumFileBytes(child)
+                }
+            }
+        }
+        return total
+    }
+
+    fun clearInactiveStaging() {
+        submitStorageTask {
+            for (root in listOf(stagingFiles.importRoot(), stagingFiles.openRoot())) {
+                try {
+                    root.listFiles()
+                        ?.filter { !StagingDirectories.isActive(it.name) }
+                        ?.forEach { it.deleteRecursively() }
+                } catch (_: Exception) {}
+            }
+            try { File(activity.cacheDir, "android-imports").deleteRecursively() } catch (_: Exception) {}
         }
     }
 

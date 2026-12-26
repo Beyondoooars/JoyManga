@@ -9,6 +9,24 @@ import fontLicense from '../../third_party/google-sans-OFL.txt?raw'
 
 const show = defineModel<boolean>('show', { required: true })
 
+/** 将 80 列硬回车的纯英文许可段落归并为自然流式段落（保留空行分段、缩进条款与标题），避免手机窄屏参差断行。 */
+function reflowLicenseParagraphs(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((block) => {
+      const lines = block.split('\n')
+      if (lines.length <= 1) return block
+      const hasIndentedOrList = lines.some((l) => /^\s{2,}|^\s*[-*•\d]+[.)]\s/.test(l))
+      if (hasIndentedOrList) return block
+      return lines
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .join(' ')
+    })
+    .join('\n\n')
+}
+
 const attribution = `JoyManga 以 MIT License 开源。
 
 本应用包含以下第三方组件与字体/图形资产：
@@ -31,19 +49,19 @@ SIL Open Font License, Version 1.1
 
 ────────────────────────────────────────
 
-${converterLicense}
+${reflowLicenseParagraphs(converterLicense)}
 
 ────────────────────────────────────────
 
-${apacheLicense}
+${reflowLicenseParagraphs(apacheLicense)}
 
 ────────────────────────────────────────
 
-${iconLicense}
+${reflowLicenseParagraphs(iconLicense)}
 
 ────────────────────────────────────────
 
-${fontLicense}`
+${reflowLicenseParagraphs(fontLicense)}`
 
 useBackHandler(() => {
   if (!show.value) return false

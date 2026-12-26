@@ -118,12 +118,12 @@ impl DiskCache {
                 let _ = crate::atomic_fs::write(&cache_path, bytes);
             } else {
                 // 应用私有目录下的派生缓存无需触碰外层持有的 REPLACE_LOCKS（避免重入死锁），
-                // 改用同目录临时文件 + rename 原子提交，防止并发读到半截 JSON。
+                // 改用同目录临时文件 + rename 原子提交，防止并发读到半截 JSON/图片；
+                // 写失败或 rename 失败均直接清理临时文件放弃本次缓存，绝不退回原地截断非原子写。
                 let temp_path = cache_dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
-                if std::fs::write(&temp_path, bytes).is_ok()
-                    && std::fs::rename(&temp_path, &cache_path).is_err()
+                if std::fs::write(&temp_path, bytes).is_err()
+                    || std::fs::rename(&temp_path, &cache_path).is_err()
                 {
-                    let _ = std::fs::write(&cache_path, bytes);
                     let _ = std::fs::remove_file(&temp_path);
                 }
             }
@@ -154,33 +154,73 @@ impl DiskCache {
         }
     }
 
-    /// 只保留最近使用的 `keep` 个缓存文件。
+    /// 只保留最近使用的 `keep` 个缓存文件，并顺带清理超过 5 分钟的异常残留临时文件。
     pub(crate) fn prune_to(&self, cache_dir: &Path, keep: usize) {
+        self.prune_with_byte_limit(cache_dir, keep, None);
+    }
+
+    pub(crate) fn prune_with_byte_limit(
+        &self,
+        cache_dir: &Path,
+        keep: usize,
+        max_total_bytes: Option<u64>,
+    ) {
         let Ok(entries) = std::fs::read_dir(cache_dir) else {
             return;
         };
-        let mut files: Vec<(PathBuf, std::time::SystemTime)> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension))
-            })
-            .filter_map(|entry| {
-                let modified = entry.metadata().ok()?.modified().ok()?;
-                Some((entry.path(), modified))
-            })
-            .collect();
+        let now = std::time::SystemTime::now();
+        let stale_temp_age = std::time::Duration::from_secs(300);
+        let mut files: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
 
-        if files.len() <= keep {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if name.starts_with(".tmp-") || name.contains(".part-") {
+                if now
+                    .duration_since(modified)
+                    .is_ok_and(|age| age >= stale_temp_age)
+                {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension))
+            {
+                files.push((path, modified, meta.len()));
+            }
+        }
+
+        let mut total_bytes: u64 = files.iter().map(|(_, _, len)| *len).sum();
+        let over_count = files.len() > keep;
+        let over_bytes = max_total_bytes.is_some_and(|limit| total_bytes > limit);
+        if !over_count && !over_bytes {
             return;
         }
-        files.sort_by_key(|(_, modified)| *modified);
-        let excess = files.len() - keep;
-        for (path, _) in files.into_iter().take(excess) {
-            let _ = std::fs::remove_file(path);
+
+        files.sort_by_key(|(_, modified, _)| *modified);
+        let mut remaining = files.len();
+        for (path, _, len) in files {
+            let need_drop_count = remaining > keep;
+            let need_drop_bytes = max_total_bytes.is_some_and(|limit| total_bytes > limit);
+            if !need_drop_count && !need_drop_bytes {
+                break;
+            }
+            let _ = std::fs::remove_file(&path);
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
         }
     }
 }
@@ -206,5 +246,37 @@ mod tests {
             DiskCache::fingerprint(path, stamp, &[16_000_000]),
             DiskCache::fingerprint(path, stamp, &[64_000_000])
         );
+    }
+
+    #[test]
+    fn prune_with_byte_limit_evicts_oldest_entries_and_cleans_temp_files() {
+        let dir = std::env::temp_dir().join(format!("jm-disk-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = DiskCache::new(10, 100, "img", false);
+        cache.set_dir(Some(dir.clone()));
+
+        cache.write_raw(Path::new("k1"), (1, 0), &[], &[1u8; 600]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cache.write_raw(Path::new("k2"), (2, 0), &[], &[2u8; 600]);
+
+        let stale_tmp = dir.join(".tmp-stale");
+        std::fs::write(&stale_tmp, b"leftover").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale_tmp)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(360))
+            .unwrap();
+        let active_tmp = dir.join(".tmp-active");
+        std::fs::write(&active_tmp, b"writing").unwrap();
+
+        cache.prune_with_byte_limit(&dir, 10, Some(700));
+
+        assert!(!stale_tmp.exists());
+        assert!(active_tmp.exists());
+        assert!(cache.read_raw(Path::new("k1"), (1, 0), &[]).is_none());
+        assert!(cache.read_raw(Path::new("k2"), (2, 0), &[]).is_some());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

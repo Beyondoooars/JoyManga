@@ -1,6 +1,6 @@
 package com.joymanga.app
 
-import android.app.Activity
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -12,15 +12,58 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+internal data class TrackedPhysicalNetwork(
+    val kind: String,
+    val validated: Boolean,
+    val notMetered: Boolean,
+)
+
+internal fun computeEffectiveMetered(
+    hasActiveNetwork: Boolean,
+    isVpn: Boolean,
+    defaultNotMetered: Boolean?,
+    fallbackManagerMetered: Boolean,
+    previousMetered: Boolean?,
+    physicals: Collection<TrackedPhysicalNetwork>,
+): Boolean {
+    if (!hasActiveNetwork) {
+        return previousMetered ?: true
+    }
+    if (isVpn) {
+        if (physicals.isEmpty()) {
+            return true
+        }
+        val best = physicals.minWithOrNull(
+            compareBy<TrackedPhysicalNetwork>(
+                { if (it.validated) 0 else 1 },
+                {
+                    when (it.kind) {
+                        "wifi", "ethernet" -> 0
+                        "cell" -> 1
+                        else -> 2
+                    }
+                },
+            ),
+        ) ?: return true
+        if (!best.validated && physicals.any { it.kind == "cell" && !it.notMetered }) {
+            return true
+        }
+        return !best.notMetered
+    }
+    return if (defaultNotMetered != null) {
+        !defaultNotMetered
+    } else {
+        fallbackManagerMetered
+    }
+}
+
 internal class AndroidNetworkTracker(
-    private val activity: Activity,
+    private val context: Context,
     private val webViewProvider: () -> WebView?,
 ) {
-    private data class PhysicalNetworkInfo(val kind: String, val validated: Boolean, val notMetered: Boolean)
-
     /// 当前可用的物理网络（Wi-Fi/蜂窝）：VPN 开启时默认网络是隧道，
     /// 只有跟踪这一层才能发现底层换网。
-    private val physicalNetworks = ConcurrentHashMap<Network, PhysicalNetworkInfo>()
+    private val physicalNetworks = ConcurrentHashMap<Network, TrackedPhysicalNetwork>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val registerEpoch = AtomicLong(0)
     private val meteredSeq = AtomicLong(0)
@@ -28,6 +71,7 @@ internal class AndroidNetworkTracker(
     @Volatile private var registered = false
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastKnownMetered: Boolean? = null
     private var lastAppliedEpoch = -1L
     private var lastPushedMetered: Boolean? = null
     private var lastPushedVpnActive: Boolean? = null
@@ -45,7 +89,7 @@ internal class AndroidNetworkTracker(
         registerEpoch.incrementAndGet()
         registered = true
         try {
-            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: run {
+            val manager = context.getSystemService(ConnectivityManager::class.java) ?: run {
                 registered = false
                 return
             }
@@ -68,7 +112,7 @@ internal class AndroidNetworkTracker(
                     network: Network,
                     capabilities: NetworkCapabilities,
                 ) {
-                    physicalNetworks[network] = PhysicalNetworkInfo(
+                    physicalNetworks[network] = TrackedPhysicalNetwork(
                         physicalKind(capabilities),
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
@@ -122,7 +166,7 @@ internal class AndroidNetworkTracker(
         meteredSeq.incrementAndGet()
         vpnSeq.incrementAndGet()
         val manager = try {
-            activity.getSystemService(ConnectivityManager::class.java)
+            context.getSystemService(ConnectivityManager::class.java)
         } catch (_: Exception) {
             null
         }
@@ -141,6 +185,14 @@ internal class AndroidNetworkTracker(
         physicalNetworks.clear()
     }
 
+    /** Activity 回到前台时强制清空去重缓存并重新同步一次，确保锁屏后台期间任何未送达 WebView 的状态立即对齐。 */
+    fun forcePushCurrentNetworkState() {
+        lastPushedMetered = null
+        lastPushedVpnActive = null
+        lastPushedNetworkKey = null
+        pushCurrentNetworkState()
+    }
+
     /** 启动/换网/物理网络变化时统一推送一次当前状态。 */
     fun pushCurrentNetworkState() {
         if (!registered) return
@@ -149,29 +201,33 @@ internal class AndroidNetworkTracker(
         val vSeq = vpnSeq.incrementAndGet()
         mainHandler.post {
             if (!registered || epoch != registerEpoch.get()) return@post
-            val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return@post
+            val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@post
+            val network = manager.activeNetwork
+            val metered = effectiveMetered(manager, network)
+            val vpn = isVpnActive(manager, network)
+            val key = networkPathKey(network)
+            NativeRuntimeBridge.syncNetworkState(metered, vpn, key)
             if (mSeq == meteredSeq.get()) {
-                applyMetered(epoch, effectiveMetered(manager))
+                applyMetered(epoch, metered)
             }
             if (vSeq == vpnSeq.get()) {
-                val network = manager.activeNetwork
-                applyVpn(epoch, isVpnActive(manager, network), networkPathKey(network))
+                applyVpn(epoch, vpn, key)
             }
         }
     }
 
     fun isMetered(): Boolean {
-        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return false
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         return effectiveMetered(manager)
     }
 
     fun isVpnActive(): Boolean {
-        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return false
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         return isVpnActive(manager)
     }
 
     fun networkKey(): String {
-        val manager = activity.getSystemService(ConnectivityManager::class.java)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
         return networkPathKey(manager?.activeNetwork)
     }
 
@@ -180,7 +236,7 @@ internal class AndroidNetworkTracker(
      * 拼出从未存在过的组合。返回 JSON 字符串；旧前端仍可用上面两个方法。
      */
     fun networkSnapshot(): String {
-        val manager = activity.getSystemService(ConnectivityManager::class.java)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
         val network = manager?.activeNetwork
         return JSONObject()
             .put("active", if (manager != null) isVpnActive(manager, network) else false)
@@ -199,7 +255,7 @@ internal class AndroidNetworkTracker(
                 if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 ) {
-                    physicalNetworks[network] = PhysicalNetworkInfo(
+                    physicalNetworks[network] = TrackedPhysicalNetwork(
                         physicalKind(capabilities),
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
@@ -209,9 +265,9 @@ internal class AndroidNetworkTracker(
         } catch (_: Exception) {}
     }
 
-    private fun selectBestPhysicalNetwork(): Map.Entry<Network, PhysicalNetworkInfo>? =
+    private fun selectBestPhysicalNetwork(): Map.Entry<Network, TrackedPhysicalNetwork>? =
         physicalNetworks.entries.minWithOrNull(
-            compareBy<Map.Entry<Network, PhysicalNetworkInfo>>(
+            compareBy<Map.Entry<Network, TrackedPhysicalNetwork>>(
                 { if (it.value.validated) 0 else 1 },
                 { physicalRank(it.value.kind) },
                 { it.key.toString().toLongOrNull() ?: Long.MAX_VALUE },
@@ -224,20 +280,21 @@ internal class AndroidNetworkTracker(
         network: Network? = manager.activeNetwork,
         knownCapabilities: NetworkCapabilities? = null,
     ): Boolean {
-        val caps = knownCapabilities ?: manager.getNetworkCapabilities(network)
-        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            // Android 10+ 许多 VPN 默认不声明 NOT_METERED；当流量经 VPN 隧道走时，
-            // 依据底层物理网络的计费属性判断，避免连接 Wi-Fi 开 VPN 误触发「仅 Wi-Fi 下载」拦截。
-            val best = selectBestPhysicalNetwork()
-            if (best != null) {
-                return !best.value.notMetered
-            }
+        val caps = if (network != null) (knownCapabilities ?: manager.getNetworkCapabilities(network)) else null
+        val isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        val defaultNotMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val computed = computeEffectiveMetered(
+            hasActiveNetwork = network != null,
+            isVpn = isVpn,
+            defaultNotMetered = defaultNotMetered,
+            fallbackManagerMetered = manager.isActiveNetworkMetered,
+            previousMetered = lastKnownMetered,
+            physicals = physicalNetworks.values,
+        )
+        if (network != null) {
+            lastKnownMetered = computed
         }
-        return if (knownCapabilities != null) {
-            !knownCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        } else {
-            manager.isActiveNetworkMetered
-        }
+        return computed
     }
 
     /**
@@ -268,7 +325,7 @@ internal class AndroidNetworkTracker(
 
     private fun updatePhysicalNetwork(manager: ConnectivityManager, network: Network): Boolean {
         val capabilities = manager.getNetworkCapabilities(network) ?: return false
-        physicalNetworks[network] = PhysicalNetworkInfo(
+        physicalNetworks[network] = TrackedPhysicalNetwork(
             physicalKind(capabilities),
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
@@ -294,7 +351,7 @@ internal class AndroidNetworkTracker(
     ): String {
         if (activeNetwork != null) {
             val caps = knownCapabilities
-                ?: activity.getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(activeNetwork)
+                ?: context.getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(activeNetwork)
             if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                 return "${physicalKind(caps)}:$activeNetwork"
             }
@@ -323,6 +380,13 @@ internal class AndroidNetworkTracker(
         val epoch = registerEpoch.get()
         mainHandler.post {
             if (!registered || epoch != registerEpoch.get() || seq != meteredSeq.get()) return@post
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            val network = manager?.activeNetwork
+            NativeRuntimeBridge.syncNetworkState(
+                metered,
+                if (manager != null) isVpnActive(manager, network) else false,
+                networkPathKey(network),
+            )
             applyMetered(epoch, metered)
         }
     }
@@ -331,29 +395,28 @@ internal class AndroidNetworkTracker(
         val webView = webViewProvider() ?: return
         resetLastPushedIfNeeded(epoch)
         if (lastPushedMetered == metered) return
-        lastPushedMetered = metered
         try {
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('jm-network-metered', {detail:$metered}))",
                 null,
             )
+            lastPushedMetered = metered
         } catch (error: Exception) {
             android.util.Log.w("JoyManga", "推送计费状态失败", error)
         }
     }
 
-    /**
-     * VPN 与网络路径标识一起推送：后端据此决定是否跳过手动 HTTP 代理
-     * （见 Config::effective_proxy_url），并在路径变化时丢弃旧网络的线路健康状态。
-     *
-     * 不按 `visible` 过滤：下载在后台 Service 侧继续，换网/VPN 变化必须送到 Rust，
-     * 否则后台下载会一直沿用旧路径。WebView 已销毁时推送失败只记日志。
-     */
     private fun pushVpn(active: Boolean, networkKey: String?, seq: Long) {
         if (!registered) return
         val epoch = registerEpoch.get()
         mainHandler.post {
             if (!registered || epoch != registerEpoch.get() || seq != vpnSeq.get()) return@post
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            NativeRuntimeBridge.syncNetworkState(
+                if (manager != null) effectiveMetered(manager) else false,
+                active,
+                networkKey,
+            )
             applyVpn(epoch, active, networkKey)
         }
     }
@@ -362,9 +425,6 @@ internal class AndroidNetworkTracker(
         val webView = webViewProvider() ?: return
         resetLastPushedIfNeeded(epoch)
         if (lastPushedVpnActive == active && lastPushedNetworkKey == networkKey) return
-        lastPushedVpnActive = active
-        lastPushedNetworkKey = networkKey
-        // 用 JSONObject 生成整个 detail，避免把 Network.toString() 直接拼进脚本。
         val detail = escapeJsonForJs(
             JSONObject().put("active", active).put("networkKey", networkKey ?: JSONObject.NULL).toString(),
         )
@@ -373,6 +433,8 @@ internal class AndroidNetworkTracker(
                 "window.dispatchEvent(new CustomEvent('jm-network-vpn', {detail:$detail}))",
                 null,
             )
+            lastPushedVpnActive = active
+            lastPushedNetworkKey = networkKey
         } catch (error: Exception) {
             android.util.Log.w("JoyManga", "推送 VPN 状态失败", error)
         }

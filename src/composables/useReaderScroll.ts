@@ -245,8 +245,20 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     }
   }
 
-  function syncCurrentPageFromLayout(container: HTMLElement) {
+  function syncCurrentPageFromLayout(container: HTMLElement, preferObservedIntersection = false) {
     const containerRect = container.getBoundingClientRect()
+    if (preferObservedIntersection && intersectingPages.size > 0) {
+      const visiblePages: Array<{ page: number; rect: ScrollPageRect }> = []
+      for (const page of intersectingPages) {
+        const el = observedPageEls.get(page)
+        if (!el || !el.isConnected) continue
+        visiblePages.push({ page, rect: el.getBoundingClientRect() })
+      }
+      if (visiblePages.length > 0) {
+        applyScrollCurrentPage(container, collectVisibleScrollPages(visiblePages, containerRect))
+        return
+      }
+    }
     const pages = Array.from(container.querySelectorAll<HTMLElement>('[data-page]'), (el) => ({
       page: Number(el.dataset.page),
       rect: el.getBoundingClientRect(),
@@ -304,7 +316,7 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
       scrollSyncRaf = requestAnimationFrame(() => {
         scrollSyncRaf = undefined
         if (settleTarget !== null || observedScrollContainer !== container) return
-        syncCurrentPageFromLayout(container)
+        syncCurrentPageFromLayout(container, true)
       })
     }
     container.addEventListener('scroll', onContainerScroll, { passive: true })

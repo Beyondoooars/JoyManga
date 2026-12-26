@@ -591,8 +591,27 @@ impl Config {
                     && !host.chars().any(char::is_whitespace),
                 "代理主机格式无效，请只填写主机名或 IP（不含协议头和路径）"
             );
+            let inner_host = if host.starts_with('[') || host.ends_with(']') {
+                let Some(stripped) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                else {
+                    anyhow::bail!("代理主机方括号不匹配，请填写合法的 IPv6 地址或主机名");
+                };
+                ensure!(
+                    stripped.parse::<std::net::Ipv6Addr>().is_ok(),
+                    "方括号内必须是合法的 IPv6 地址"
+                );
+                stripped
+            } else {
+                host
+            };
+            if inner_host.contains(':') {
+                ensure!(
+                    inner_host.parse::<std::net::Ipv6Addr>().is_ok(),
+                    "代理主机不能包含端口号或非法冒号，请将端口号填写在端口栏（1~65535）"
+                );
+            }
             ensure!(self.proxy_port > 0, "代理端口必须大于0");
-            let formatted_host = format_proxy_host(host);
+            let formatted_host = format_proxy_host(inner_host);
             let proxy_url = format!("{scheme}://{formatted_host}:{}", self.proxy_port);
             reqwest::Proxy::all(&proxy_url).context("代理地址无效")?;
         }
@@ -632,6 +651,9 @@ impl Config {
     }
 
     pub fn fallback_image_domains(&self) -> Vec<String> {
+        if self.image_domain_mode == ImageDomainMode::Custom {
+            return Vec::new();
+        }
         let primary = self.get_image_domain();
         [
             IMAGE_DOMAIN_1,
@@ -808,8 +830,12 @@ impl Config {
 
 fn format_proxy_host(host: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = host.trim();
-    if trimmed.contains(':') && !trimmed.starts_with('[') && !trimmed.ends_with(']') {
-        std::borrow::Cow::Owned(format!("[{trimmed}]"))
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if inner.parse::<std::net::Ipv6Addr>().is_ok() {
+        std::borrow::Cow::Owned(format!("[{inner}]"))
     } else {
         std::borrow::Cow::Borrowed(trimmed)
     }
@@ -1369,5 +1395,56 @@ mod route_migration_tests {
         });
         migrate_config_schema(&mut older);
         assert_eq!(older["androidStorageInitialized"], false);
+    }
+
+    #[test]
+    fn proxy_validation_handles_ipv6_brackets_and_rejects_port_or_auth_suffix() {
+        let mut cfg = Config::default(std::path::Path::new("app-data"));
+        cfg.proxy_mode = ProxyMode::Socks5;
+        cfg.proxy_port = 10808;
+
+        cfg.bypass_proxy_when_vpn = false;
+        for valid in [
+            "127.0.0.1",
+            "proxy.example.com",
+            "::1",
+            "[::1]",
+            "2001:db8::1",
+        ] {
+            cfg.proxy_host = valid.to_string();
+            assert!(cfg.validate().is_ok(), "expected valid proxy host: {valid}");
+        }
+        assert_eq!(
+            cfg.effective_proxy_url().as_deref(),
+            Some("socks5h://[2001:db8::1]:10808")
+        );
+
+        for invalid in [
+            "127.0.0.1:10808",
+            "127.0.0.1:99999",
+            "user:pass@127.0.0.1",
+            "[::1",
+            "::1]",
+            "[not-ipv6]",
+            "socks5://127.0.0.1",
+        ] {
+            cfg.proxy_host = invalid.to_string();
+            assert!(
+                cfg.validate().is_err(),
+                "expected invalid proxy host to be rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_image_domain_disables_official_cdn_fallback() {
+        let mut cfg = Config::default(std::path::Path::new("app-data"));
+        cfg.image_domain_mode = ImageDomainMode::Domain1;
+        assert!(!cfg.fallback_image_domains().is_empty());
+
+        cfg.image_domain_mode = ImageDomainMode::Custom;
+        cfg.custom_image_domain = "my-img-mirror.example.com".to_string();
+        assert!(cfg.validate().is_ok());
+        assert!(cfg.fallback_image_domains().is_empty());
     }
 }

@@ -396,21 +396,16 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                   aria-hidden="true"></span>
                 <span class="task-indicator">{{ indicator }}</span>
                 <button
-                  v-if="!selectionMode"
+                  v-if="!selectionMode && state !== 'Failed'"
                   type="button"
                   class="task-action-btn"
-                  :class="{ 'is-failed': state === 'Failed', 'is-paused': state === 'Paused' }"
+                  :class="{ 'is-paused': state === 'Paused' }"
                   :disabled="pendingActions.has(chapterId)"
-                  :title="
-                    state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'
-                  "
-                  :aria-label="
-                    state === 'Downloading' || state === 'Pending' ? '暂停' : state === 'Paused' ? '继续' : '重试'
-                  "
+                  :title="state === 'Downloading' || state === 'Pending' ? '暂停' : '继续'"
+                  :aria-label="state === 'Downloading' || state === 'Pending' ? '暂停' : '继续'"
                   @click.stop="handleProgressDoubleClick(state, chapterId)">
                   <JmIcon name="pause" v-if="state === 'Downloading' || state === 'Pending'" :size="13" />
                   <JmIcon name="play" v-else-if="state === 'Paused'" :size="13" />
-                  <JmIcon name="refresh" v-else-if="state === 'Failed'" :size="13" />
                 </button>
               </div>
 

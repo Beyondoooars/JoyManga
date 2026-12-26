@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppContent from './AppContent.vue'
-import type { GlobalThemeOverrides } from 'naive-ui'
+import { dateZhCN, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 
 // 与 src/styles.css 的设计令牌严格对齐：
 // 品牌粉 (#FB7299) 负责选中/主操作；青蓝 (#00AEEC) 负责下载/进度；其余交互保持克制中性色。
@@ -233,7 +233,7 @@ const themeOverrides: GlobalThemeOverrides = {
 </script>
 
 <template>
-  <n-config-provider :theme-overrides="themeOverrides">
+  <n-config-provider :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="themeOverrides">
     <n-modal-provider>
       <n-dialog-provider>
         <n-notification-provider placement="bottom-right" :max="3">

@@ -75,6 +75,8 @@ pub(crate) struct DownloadTask {
     pub(crate) error_message: Arc<RwLock<Option<String>>>,
     pub(crate) stage: Arc<RwLock<TaskStage>>,
     pub(crate) archiving_started: Arc<AtomicBool>,
+    pub(crate) packaging_committed: Arc<AtomicBool>,
+    pub(crate) evicted: Arc<AtomicBool>,
     pub(crate) failure: Arc<RwLock<Option<TaskFailure>>>,
     pub(crate) attempts: Arc<AtomicU32>,
     pub(crate) image_failures: Arc<Mutex<Vec<FailureCount>>>,
@@ -121,6 +123,8 @@ impl DownloadTask {
             error_message: Arc::new(RwLock::new(None)),
             stage: Arc::new(RwLock::new(TaskStage::Queued)),
             archiving_started: Arc::new(AtomicBool::new(false)),
+            packaging_committed: Arc::new(AtomicBool::new(false)),
+            evicted: Arc::new(AtomicBool::new(false)),
             failure: Arc::new(RwLock::new(None)),
             // 第一次执行也算一次尝试；图片重试会在此基础上累加。
             attempts: Arc::new(AtomicU32::new(1)),
@@ -303,16 +307,18 @@ impl DownloadTask {
             let task = self.clone();
             let temp_dir = temp_download_dir.clone();
             tokio::task::spawn_blocking(move || {
-                task.file_writes.run(|| {
-                    package_chapter_to_cbz(
-                        &task.comic,
-                        &task.chapter_info,
-                        &task.app,
-                        &task.settings.download_dir,
-                        &temp_dir,
-                        &verified_pages,
-                    )
-                })
+                package_chapter_to_cbz(
+                    &task.comic,
+                    &task.chapter_info,
+                    &task.app,
+                    &task.settings.download_dir,
+                    &temp_dir,
+                    &verified_pages,
+                    &task.file_writes,
+                    || {
+                        task.packaging_committed.store(true, Ordering::Release);
+                    },
+                )
             })
             .await
         };
@@ -322,6 +328,9 @@ impl DownloadTask {
             Err(err) => Some(err.into()),
         };
         if let Some(err) = pack_err {
+            if *self.state_sender.borrow() == DownloadTaskState::Cancelled {
+                return;
+            }
             let err_title = format!("`{comic_title} - {chapter_title}`打包CBZ失败");
             let string_chain = err.to_string_chain();
             tracing::error!(err_title, message = string_chain);
@@ -476,6 +485,12 @@ impl DownloadTask {
         permit: &mut Option<DownloadPermit>,
         state_receiver: &mut watch::Receiver<DownloadTaskState>,
     ) -> ControlFlow<()> {
+        if self.evicted.load(Ordering::Acquire) {
+            if let Some(permit) = permit.take() {
+                drop(permit);
+            }
+            return ControlFlow::Break(());
+        }
         let comic_title = &self.comic.name;
         let chapter_title = &self.chapter_info.chapter_title;
 
@@ -499,6 +514,19 @@ impl DownloadTask {
         }
     }
 
+    pub(crate) fn evict_if_idle_paused(&self) -> bool {
+        let _guard = self.event_lock.lock();
+        if *self.state_sender.borrow() != DownloadTaskState::Paused
+            || self.archiving_started.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.evicted.store(true, Ordering::Release);
+        self.file_writes.cancel();
+        self.state_sender.send_modify(|_| {});
+        true
+    }
+
     pub(crate) fn change_state(
         &self,
         state: DownloadTaskState,
@@ -508,8 +536,12 @@ impl DownloadTask {
         let current = *self.state_sender.borrow();
         if allowed.contains(&current) {
             if state == DownloadTaskState::Cancelled {
-                // 等待已开始的写入完成，并禁止后台编码任务提交迟到结果。
+                // 等待已开始的写入完成，并禁止后台编码任务提交迟到结果；
+                // 若单话 CBZ 已在释放写入锁前正式提交入库，则拒绝再转为 Cancelled，保持磁盘与完成态一致。
                 self.file_writes.cancel();
+                if self.packaging_committed.load(Ordering::Acquire) {
+                    return false;
+                }
             }
             self.state_sender.send_replace(state);
             self.publish_update();

@@ -14,6 +14,8 @@ import android.widget.Toast
 class DownloadService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
+    private var serviceNetworkTracker: AndroidNetworkTracker? = null
+    private var consecutiveIdleChecks = 0
     private val handler = Handler(Looper.getMainLooper())
     private val renew = object : Runnable {
         override fun run() {
@@ -23,6 +25,38 @@ class DownloadService : Service() {
                 Log.w("JoyManga", "续期下载 WakeLock 失败", error)
             }
             handler.postDelayed(this, 10 * 60 * 1000L)
+        }
+    }
+
+    // 锁屏后台 WebView.onPause() 冻结 JS 或 MainActivity 被回收期间，由原生直接向 Rust 轮询在途活跃下载数，
+    // 连续两次确认归零后主动收敛通知并释放 WakeLock，彻底杜绝后台挂死 6 小时耗电。
+    private val backgroundWatchdog = object : Runnable {
+        override fun run() {
+            if (!foregroundStarted) return
+            if (mainActivityState.current == null && serviceNetworkTracker == null) {
+                serviceNetworkTracker = AndroidNetworkTracker(applicationContext) { mainActivityState.current?.webView }.also {
+                    it.register()
+                }
+            } else if (mainActivityState.current != null && serviceNetworkTracker != null) {
+                serviceNetworkTracker?.unregister()
+                serviceNetworkTracker = null
+            }
+            if (!mainActivityState.foreground) {
+                val activeInRust = NativeRuntimeBridge.activeDownloadCount()
+                if (activeInRust == 0) {
+                    consecutiveIdleChecks += 1
+                    if (consecutiveIdleChecks >= 2) {
+                        consecutiveIdleChecks = 0
+                        AndroidDownloadNotifications.clear(applicationContext)
+                        return
+                    }
+                } else {
+                    consecutiveIdleChecks = 0
+                }
+            } else {
+                consecutiveIdleChecks = 0
+            }
+            handler.postDelayed(this, 3_000L)
         }
     }
 
@@ -64,6 +98,9 @@ class DownloadService : Service() {
         if (progress != null) {
             AndroidDownloadNotifications.onServicePromoted(this)
             acquireWakeLock()
+            consecutiveIdleChecks = 0
+            handler.removeCallbacks(backgroundWatchdog)
+            handler.postDelayed(backgroundWatchdog, 3_000L)
         }
         true
     } catch (error: RuntimeException) {
@@ -86,6 +123,10 @@ class DownloadService : Service() {
     private fun releaseResources() {
         AndroidDownloadNotifications.onServiceStopped(this)
         handler.removeCallbacks(renew)
+        handler.removeCallbacks(backgroundWatchdog)
+        consecutiveIdleChecks = 0
+        serviceNetworkTracker?.unregister()
+        serviceNetworkTracker = null
         val lock = wakeLock
         wakeLock = null
         try {
@@ -147,10 +188,12 @@ class DownloadService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // The Rust queue persists its checkpoint. Cancel pending refreshes and release the wake lock.
+        // The Rust queue persists its checkpoint. Cancel pending refreshes and release the wake lock;
+        // 若 startForegroundService 仍在排队等待 onStartCommand，不能在 promote() 前提前 stopSelf()。
         val wasForeground = foregroundStarted
+        val startPending = AndroidDownloadNotifications.isServiceStartPending
         AndroidDownloadNotifications.clear(this)
-        if (!wasForeground) stopDownload()
+        if (!wasForeground && !startPending) stopDownload()
         super.onTaskRemoved(rootIntent)
     }
 

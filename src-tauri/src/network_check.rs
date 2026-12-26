@@ -87,8 +87,73 @@ fn ensure_speed_test_active(run_gen: u64) -> anyhow::Result<()> {
 
 /// 无前端样本且接口也暂不可达时，用于图片 CDN 连通性与测速的内置公开小体积封面作品 ID。
 pub const DEFAULT_PROBE_COMIC_ID: i64 = 350234;
+/// 多组跨时期内置公开封面兜底 ID：当首个内置样本因下架返回 404/410 时自动尝试下一项，避免全线误报故障。
+pub const FALLBACK_PROBE_COMIC_IDS: [i64; 3] = [DEFAULT_PROBE_COMIC_ID, 422866, 286409];
 
-/// 为图片测速与连接检查解析一个可用的公开漫画 ID：
+async fn fetch_weekly_sample_id_from_domain(
+    client: &reqwest::Client,
+    domain: &str,
+    app_version: &str,
+) -> anyhow::Result<i64> {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let token =
+        crate::jm_client::crypto::md5_hex(&format!("{ts}{}", crate::jm_client::APP_TOKEN_SECRET));
+    let info_resp = client
+        .get(format!("https://{domain}/week"))
+        .header("token", &token)
+        .header("tokenparam", format!("{ts},{app_version}"))
+        .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
+        .send()
+        .await?;
+    let info = crate::jm_client::parse_encrypted_resp::<GetWeeklyInfoRespData>(
+        info_resp,
+        ts,
+        "测速样本获取",
+    )
+    .await?;
+    let category_id = info
+        .categories
+        .first()
+        .map(|item| item.id.as_str())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("每周必看分类为空"))?;
+    let type_id = info
+        .type_field
+        .first()
+        .map(|item| item.id.as_str())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("每周必看类型为空"))?;
+    let ts2 = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let token2 =
+        crate::jm_client::crypto::md5_hex(&format!("{ts2}{}", crate::jm_client::APP_TOKEN_SECRET));
+    let list_resp = client
+        .get(format!("https://{domain}/week/filter"))
+        .query(&[("id", category_id), ("type", type_id)])
+        .header("token", token2)
+        .header("tokenparam", format!("{ts2},{app_version}"))
+        .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
+        .send()
+        .await?;
+    let weekly =
+        crate::jm_client::parse_encrypted_resp::<GetWeeklyRespData>(list_resp, ts2, "测速样本获取")
+            .await?;
+    weekly
+        .list
+        .iter()
+        .find_map(|item| (item.id > 0).then_some(item.id))
+        .ok_or_else(|| anyhow::anyhow!("每周必看列表为空"))
+}
+
+fn is_http_404_or_410(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            .is_some_and(|s| matches!(s.as_u16(), 404 | 410))
+    })
+}
+
+/// 为图片测速与连接检查解析一个可用的公开漫画 ID（总耗时封顶 4 秒，避免拖慢测速总耗时）：
 /// 优先使用前端传入的正数 ID；若用户冷启动尚未刷出榜单，则用当前配置尝试从 `/week` 拉取一条实时作品 ID；
 /// 若信息接口也暂不可达，则回退到内置公开封面 ID，彻底解除“刷不出漫画就不让测速”的死锁。
 pub async fn resolve_probe_comic_id(
@@ -102,77 +167,28 @@ pub async fn resolve_probe_comic_id(
     }
     let Ok(builder) = config.apply_proxy(
         crate::tls::client_builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(5)),
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(3)),
     ) else {
         return DEFAULT_PROBE_COMIC_ID;
     };
     let Ok(client) = builder.build() else {
         return DEFAULT_PROBE_COMIC_ID;
     };
-    for domain in api_candidates.iter().take(2) {
-        let fetched = async {
-            let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let token = crate::jm_client::crypto::md5_hex(&format!(
-                "{ts}{}",
-                crate::jm_client::APP_TOKEN_SECRET
-            ));
-            let info_resp = client
-                .get(format!("https://{domain}/week"))
-                .header("token", &token)
-                .header("tokenparam", format!("{ts},{app_version}"))
-                .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
-                .send()
-                .await?;
-            let info = crate::jm_client::parse_encrypted_resp::<GetWeeklyInfoRespData>(
-                info_resp,
-                ts,
-                "测速样本获取",
-            )
-            .await?;
-            let category_id = info
-                .categories
-                .first()
-                .map(|item| item.id.as_str())
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("每周必看分类为空"))?;
-            let type_id = info
-                .type_field
-                .first()
-                .map(|item| item.id.as_str())
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("每周必看类型为空"))?;
-            let ts2 = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let token2 = crate::jm_client::crypto::md5_hex(&format!(
-                "{ts2}{}",
-                crate::jm_client::APP_TOKEN_SECRET
-            ));
-            let list_resp = client
-                .get(format!("https://{domain}/week/filter"))
-                .query(&[("id", category_id), ("type", type_id)])
-                .header("token", token2)
-                .header("tokenparam", format!("{ts2},{app_version}"))
-                .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
-                .send()
-                .await?;
-            let weekly = crate::jm_client::parse_encrypted_resp::<GetWeeklyRespData>(
-                list_resp,
-                ts2,
-                "测速样本获取",
-            )
-            .await?;
-            weekly
-                .list
-                .iter()
-                .find_map(|item| (item.id > 0).then_some(item.id))
-                .ok_or_else(|| anyhow::anyhow!("每周必看列表为空"))
+    let probe_live = async {
+        for domain in api_candidates.iter().take(2) {
+            if let Ok(live_id) =
+                fetch_weekly_sample_id_from_domain(&client, domain, app_version).await
+            {
+                return Some(live_id);
+            }
         }
-        .await;
-        if let Ok(live_id) = fetched {
-            return live_id;
-        }
+        None
+    };
+    match tokio::time::timeout(Duration::from_secs(4), probe_live).await {
+        Ok(Some(live_id)) => live_id,
+        _ => DEFAULT_PROBE_COMIC_ID,
     }
-    DEFAULT_PROBE_COMIC_ID
 }
 /// 同一封面在每条线路上并发下载数次，以总吞吐而不是单次握手延迟排序。
 /// 每条线路单独使用客户端，避免某个域名的连接池状态污染另一条线路。
@@ -193,7 +209,10 @@ pub async fn image_speed_test(
         .try_lock()
         .map_err(|_| anyhow::anyhow!("已有图片线路测速正在进行，请等待完成后再试"))?;
     ensure_speed_test_active(my_gen)?;
-    let comic_id = resolve_probe_comic_id(&config, comic_id, api_candidates, app_version).await;
+    let using_builtin_fallback = comic_id.filter(|&id| id > 0).is_none();
+    let mut active_probe_id =
+        resolve_probe_comic_id(&config, comic_id, api_candidates, app_version).await;
+    let is_default_fallback = using_builtin_fallback && active_probe_id == DEFAULT_PROBE_COMIC_ID;
 
     // 测速开始时固定 VPN 状态与网络代际；中途切换 VPN/代理/默认网络时整轮作废，
     // 避免前半段走代理、后半段走 VPN 的结果被放在一起排序。
@@ -206,6 +225,7 @@ pub async fn image_speed_test(
         .unwrap_or_else(|| config.get_api_domain());
     let referer = format!("https://{referer_domain}");
 
+    let mut fallback_idx = 0usize;
     let mut results = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         ensure_speed_test_active(my_gen)?;
@@ -214,14 +234,34 @@ pub async fn image_speed_test(
             _ = cancel_rx.changed() => {
                 return Err(anyhow::anyhow!("测速已取消"));
             }
-            res = probe_image_domain(
-                &config,
-                &candidate.domain,
-                comic_id,
-                network_epoch,
-                &referer,
-                my_gen,
-            ) => {
+            res = async {
+                let mut res = probe_image_domain(
+                    &config,
+                    &candidate.domain,
+                    active_probe_id,
+                    network_epoch,
+                    &referer,
+                    my_gen,
+                )
+                .await;
+                while is_default_fallback
+                    && fallback_idx + 1 < FALLBACK_PROBE_COMIC_IDS.len()
+                    && res.as_ref().is_err_and(is_http_404_or_410)
+                {
+                    fallback_idx += 1;
+                    active_probe_id = FALLBACK_PROBE_COMIC_IDS[fallback_idx];
+                    res = probe_image_domain(
+                        &config,
+                        &candidate.domain,
+                        active_probe_id,
+                        network_epoch,
+                        &referer,
+                        my_gen,
+                    )
+                    .await;
+                }
+                res
+            } => {
                 ensure_speed_test_active(my_gen)?;
                 res
             }
@@ -504,7 +544,6 @@ fn completed(
 }
 
 const API_CHECK_MAX_CANDIDATES: usize = 4;
-const API_CHECK_TOTAL_BUDGET: Duration = Duration::from_secs(15);
 
 pub async fn check(
     config: Config,
@@ -518,11 +557,15 @@ pub async fn check(
     config.validate()?;
     // 连接检查期间网络路径变化时整份报告作废，避免两条路径的结果混在一起。
     let network_epoch = crate::network_state::network_epoch();
+    let timeout_secs = u64::from(config.network_timeout_secs.clamp(5, 60));
+    let connect_secs = (timeout_secs / 3).clamp(3, 10);
+    let req_secs = timeout_secs.clamp(8, 25);
+    let api_budget = Duration::from_secs((timeout_secs.saturating_mul(2)).max(15));
     let client = config
         .apply_proxy(
             crate::tls::client_builder()
-                .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(8)),
+                .connect_timeout(Duration::from_secs(connect_secs))
+                .timeout(Duration::from_secs(req_secs)),
         )?
         .build()?;
     let configured_domain = config.get_api_domain();
@@ -535,9 +578,10 @@ pub async fn check(
             .collect()
     };
     let primary_domain = candidates[0].clone();
-    let api = async {
+    // 先验证 API 可达域名，无前端样本时直接复用该已验证域名拉取实时作品 ID，避免对死域名重复请求两轮 /week。
+    let (api, verified_domain) = {
         let started = Instant::now();
-        let budget = tokio::time::Instant::now() + API_CHECK_TOTAL_BUDGET;
+        let budget = tokio::time::Instant::now() + api_budget;
         let mut last_error: Option<anyhow::Error> = None;
         let mut verified_domain: Option<String> = None;
         for domain in &candidates {
@@ -546,7 +590,6 @@ pub async fn check(
             }
             let result = async {
                 let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                // 验证无账号数据的漫画信息接口，不拿域名首页或任意 HTTP 响应代替业务可用性。
                 let response = client
                     .get(format!("https://{domain}/week"))
                     .header(
@@ -557,10 +600,7 @@ pub async fn check(
                         )),
                     )
                     .header("tokenparam", format!("{ts},{app_version}"))
-                    .header(
-                        "user-agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                    )
+                    .header("user-agent", crate::jm_client::IMAGE_USER_AGENT)
                     .send()
                     .await?;
                 crate::jm_client::parse_encrypted_resp::<GetWeeklyInfoRespData>(
@@ -605,33 +645,64 @@ pub async fn check(
             verified_domain,
         )
     };
-    let resolved_comic_id =
-        resolve_probe_comic_id(&config, comic_id, &candidates, app_version).await;
-    let image = async {
-        let id = resolved_comic_id;
-        let started = Instant::now();
-        let result = async {
-            let referer = format!("https://{primary_domain}");
-            let url = format!(
-                "https://{}/media/albums/{id}_3x4.jpg",
-                config.get_image_domain()
-            );
-            let mut response = apply_image_speed_headers(client.get(&url), &referer)
-                .send()
-                .await?
-                .error_for_status()?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
-                anyhow::ensure!(
-                    bytes.len().saturating_add(chunk.len()) <= 4 * 1024 * 1024,
-                    "检查图片超过4MB上限"
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-            crate::image_data::validate_image(&bytes)?;
-            Ok::<_, anyhow::Error>(())
+    let probe_ids: Vec<i64> = if let Some(id) = comic_id.filter(|&id| id > 0) {
+        vec![id]
+    } else if let Some(ref domain) = verified_domain {
+        match tokio::time::timeout(
+            Duration::from_secs(4),
+            fetch_weekly_sample_id_from_domain(&client, domain, app_version),
+        )
+        .await
+        {
+            Ok(Ok(live_id)) => vec![live_id],
+            _ => FALLBACK_PROBE_COMIC_IDS.to_vec(),
         }
-        .await;
+    } else {
+        FALLBACK_PROBE_COMIC_IDS.to_vec()
+    };
+    let referer_host = verified_domain.as_deref().unwrap_or(&primary_domain);
+    let image = {
+        let started = Instant::now();
+        let referer = format!("https://{referer_host}");
+        let img_domain = config.get_image_domain();
+        let mut last_err: Option<anyhow::Error> = None;
+        for (idx, id) in probe_ids.iter().copied().enumerate() {
+            let attempt = async {
+                let url = format!("https://{img_domain}/media/albums/{id}_3x4.jpg");
+                let mut response = apply_image_speed_headers(client.get(&url), &referer)
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    anyhow::ensure!(
+                        bytes.len().saturating_add(chunk.len()) <= 4 * 1024 * 1024,
+                        "检查图片超过4MB上限"
+                    );
+                    bytes.extend_from_slice(&chunk);
+                }
+                crate::image_data::validate_image(&bytes)?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            match attempt {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) if idx + 1 < probe_ids.len() && is_http_404_or_410(&err) => {
+                    last_err = Some(err);
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    break;
+                }
+            }
+        }
+        let result = match last_err {
+            None => Ok(()),
+            Some(err) => Err(err),
+        };
         completed(
             "图片下载",
             started,
@@ -639,7 +710,6 @@ pub async fn check(
             "已验证封面图片下载；耗时不代表整章下载速度。",
         )
     };
-    let ((api, verified_domain), image) = tokio::join!(api, image);
     anyhow::ensure!(
         crate::network_state::epoch_is_current(network_epoch),
         "检查期间网络路径已变化（VPN/代理/默认网络切换），请重新检查"

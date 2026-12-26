@@ -7,6 +7,7 @@ import DailyCheckInCard from '../components/DailyCheckInCard.vue'
 import { useStore } from '../store.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { compactNumber, expProgress } from '../utils/dailyCheckIn.ts'
+import { extractAvatarRelativePath, onlineAvatarProxyUrlFor } from '../utils/imageCache.ts'
 import JmIcon from '../components/JmIcon.vue'
 
 const store = useStore()
@@ -14,9 +15,49 @@ const message = useMessage()
 // 模板里通过这个计算属性读取资料，避免 vue-tsc 3 在嵌套分支中丢失非空收窄
 const userProfile = computed(() => store.userProfile)
 const avatarFailed = ref(false)
+const triedAvatarProxyFallback = ref(false)
+const avatarRetryNonce = ref(0)
+const avatarRelPath = computed(() => extractAvatarRelativePath(userProfile.value?.photo))
+const avatarSrc = computed(() => {
+  const raw = userProfile.value?.photo
+  if (!raw) return ''
+  const rel = avatarRelPath.value
+  if (!rel) return raw
+  if (store.shouldProxyOnlineImages || triedAvatarProxyFallback.value) {
+    return onlineAvatarProxyUrlFor(rel, avatarRetryNonce.value)
+  }
+  return `https://${store.imageDomain}/media/users/${rel}`
+})
+
+function handleAvatarError() {
+  if (
+    avatarRelPath.value &&
+    !store.shouldProxyOnlineImages &&
+    !triedAvatarProxyFallback.value &&
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window
+  ) {
+    triedAvatarProxyFallback.value = true
+    return
+  }
+  avatarFailed.value = true
+}
+
 watch(
-  () => userProfile.value?.photo,
+  () => [userProfile.value?.photo, store.imageDomain, store.shouldProxyOnlineImages] as const,
   () => {
+    avatarRetryNonce.value = 0
+    triedAvatarProxyFallback.value = false
+    avatarFailed.value = false
+  },
+)
+
+watch(
+  () => store.coverRetryEpoch,
+  (epoch) => {
+    if (!avatarFailed.value && !triedAvatarProxyFallback.value) return
+    avatarRetryNonce.value = epoch
+    triedAvatarProxyFallback.value = false
     avatarFailed.value = false
   },
 )
@@ -103,17 +144,26 @@ async function onLogin() {
   }
 
   const generation = ++loginGeneration
+  const startEpoch = store.sessionEpoch
+  const rememberChoice = remember.value
   loggingIn.value = true
   store.manualLoginInProgress = true
   cancelledByLeave = false
   try {
     const result = await commands.login(cleanUsername, cleanPassword)
-    // 用户已离开本页（登录被取消）时不要静默落到后台完成并改写配置
+    // 若用户在后端 commit_login 完成瞬间切走了标签页（cancelLogin 晚于会话提交），
+    // 后端全局会话已切到新账号，此时必须同步完成表单收起与记住密码配置写入，防止跨账号凭据错位。
+    const alreadyCommittedToStore =
+      result.status === 'ok' &&
+      result.data.sessionEpoch > startEpoch &&
+      result.data.sessionEpoch === store.sessionEpoch &&
+      store.userProfile?.uid === result.data.profile.uid
     if (
       disposed ||
-      cancelledByLeave ||
-      generation !== loginGeneration ||
-      (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)
+      (!alreadyCommittedToStore &&
+        (cancelledByLeave ||
+          generation !== loginGeneration ||
+          (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)))
     )
       return
     if (result.status === 'error') {
@@ -124,9 +174,11 @@ async function onLogin() {
     const switched = store.applyLoginResult(result.data)
     // 重新登录成功：收起登录表单、回到账号页
     showLoginForm.value = false
-    const route = store.apiDomainPresets.find((preset) => preset.mode === switched)
-    message.success(switched ? `登录成功，已切换至${route?.label ?? switched}` : '登录成功')
-    if (remember.value) {
+    if (!cancelledByLeave) {
+      const route = store.apiDomainPresets.find((preset) => preset.mode === switched)
+      message.success(switched ? `登录成功，已切换至${route?.label ?? switched}` : '登录成功')
+    }
+    if (rememberChoice) {
       store.config.username = cleanUsername
       store.config.password = cleanPassword
       store.config.autoLogin = true
@@ -220,12 +272,12 @@ async function clearUsernameAndPasswordInConfig() {
         <div class="hero-top">
           <div class="hero-avatar" aria-hidden="true">
             <img
-              v-if="userProfile?.photo && !avatarFailed"
-              :src="userProfile.photo"
+              v-if="avatarSrc && !avatarFailed"
+              :src="avatarSrc"
               alt=""
               class="hero-avatar-img"
               referrerpolicy="no-referrer"
-              @error="avatarFailed = true" />
+              @error="handleAvatarError" />
             <JmIcon v-else name="user" :size="26" variant="duotone" class="hero-avatar-fallback" />
           </div>
           <div class="hero-identity">

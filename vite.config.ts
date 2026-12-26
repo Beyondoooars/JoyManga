@@ -23,8 +23,10 @@ export default defineConfig(async ({ command }) => ({
   // 1. prevent vite from obscuring rust errors
   clearScreen: false,
   build: {
-    // Vite 8 默认目标是 Chrome 111；Android 7 的旧 WebView 可能更低，显式降级以保证可运行。
+    // Vite 8 默认目标是 Chrome 111；Android 7~11 的旧出厂 WebView 内核更低（如 Chromium 74~83），
+    // cssTarget 设为 chrome80 可阻止 LightningCSS 将降级块内的 top/right/bottom/left: 0 改写为 inset: 0。
     target: 'chrome87',
+    cssTarget: 'chrome80',
   },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {

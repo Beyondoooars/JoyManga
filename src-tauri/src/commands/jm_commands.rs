@@ -359,7 +359,10 @@ pub async fn get_api_domain_status(
 pub async fn refresh_api_domains_now(
     app: AppHandle,
 ) -> CommandResult<crate::network_check::NetworkProbe> {
-    app.get_jm_client().force_refresh_api_domains().await;
+    app.get_jm_client()
+        .try_force_refresh_api_domains()
+        .await
+        .map_err(|err| CommandError::from("刷新动态线路失败", err))?;
     get_api_domain_status(app).await
 }
 

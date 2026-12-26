@@ -533,4 +533,68 @@ class AndroidStateTest {
         assertEquals("Vol.01.5.cbz", safeFileName("..Vol.01\u0000\u001F.5.CBZ"))
         assertEquals("file", safeFileName("...\u0007\u007F"))
     }
+
+    @Test
+    fun computeEffectiveMeteredProtectsWifiOnlyUnderVpnHandoverAndDisconnects() {
+        // 1. Validated home Wi-Fi + standby cellular under VPN -> NOT metered (false)
+        assertFalse(
+            computeEffectiveMetered(
+                hasActiveNetwork = true,
+                isVpn = true,
+                defaultNotMetered = true,
+                fallbackManagerMetered = false,
+                previousMetered = null,
+                physicals = listOf(
+                    TrackedPhysicalNetwork("wifi", validated = true, notMetered = true),
+                    TrackedPhysicalNetwork("cell", validated = true, notMetered = false),
+                ),
+            ),
+        )
+
+        // 2. Wi-Fi just dropped during VPN handover (physicalNetworks momentarily empty) -> metered (true, fail-closed)
+        assertTrue(
+            computeEffectiveMetered(
+                hasActiveNetwork = true,
+                isVpn = true,
+                defaultNotMetered = true,
+                fallbackManagerMetered = false,
+                previousMetered = false,
+                physicals = emptyList(),
+            ),
+        )
+
+        // 3. Unvalidated captive-portal Wi-Fi + active metered cellular under VPN -> metered (true)
+        assertTrue(
+            computeEffectiveMetered(
+                hasActiveNetwork = true,
+                isVpn = true,
+                defaultNotMetered = true,
+                fallbackManagerMetered = false,
+                previousMetered = false,
+                physicals = listOf(
+                    TrackedPhysicalNetwork("wifi", validated = false, notMetered = true),
+                    TrackedPhysicalNetwork("cell", validated = false, notMetered = false),
+                ),
+            ),
+        )
+
+        // 4. Elevator disconnect (hasActiveNetwork = false) preserves previous metered state instead of falsely unpausing
+        assertTrue(
+            computeEffectiveMetered(
+                hasActiveNetwork = false,
+                isVpn = false,
+                defaultNotMetered = null,
+                fallbackManagerMetered = false,
+                previousMetered = true,
+                physicals = emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun fnv1a64MatchesRustHashNetworkKeyFormat() {
+        val hash = NativeRuntimeBridge.fnv1a64("wifi-1")
+        val formatted = java.lang.String.format(java.util.Locale.ROOT, "nk:%016x", hash)
+        assertEquals("nk:5fa5362be7a8b70a", formatted)
+    }
 }

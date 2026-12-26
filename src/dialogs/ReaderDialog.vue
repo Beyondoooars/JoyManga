@@ -617,6 +617,13 @@ onUnmounted(() => {
   imageErrors.value.clear()
   imageRetryToken.value.clear()
   chapterData.value = null
+  if (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window &&
+    typeof commands.closeReaderArchive === 'function'
+  ) {
+    void Promise.resolve(commands.closeReaderArchive()).catch(() => {})
+  }
 })
 </script>
 

@@ -446,17 +446,21 @@ fn finalize_comic_archive(
                 }
             }
             let archive_path = outcome.path;
-            publish(
-                app,
-                root,
-                ArchiveChange::End {
-                    comic_id,
-                    comic_title,
-                    mode,
-                    archive_path,
-                    run_id,
-                },
-            );
+            // 若存在待原地续跑的下一轮整合（如恢复回执后仍有剩余新章节待并入），
+            // 暂不提前发出 End，避免前端在下一轮扫描完成发出 Start 前过早解除 isArchiving 防护。
+            if !rerun_pending {
+                publish(
+                    app,
+                    root,
+                    ArchiveChange::End {
+                        comic_id,
+                        comic_title,
+                        mode,
+                        archive_path,
+                        run_id,
+                    },
+                );
+            }
         }
         Err(error) => {
             let message = format!("{error:#}");

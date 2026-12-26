@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { getVersion } from '@tauri-apps/api/app'
+import { commands } from '../bindings.ts'
 import { openExternalUrl, REPO_NAME, REPO_OWNER } from '../utils/externalLink.ts'
 import { compareVersions } from '../utils/semver.ts'
 
@@ -79,28 +80,74 @@ export function useAppUpdate() {
         currentVersion.value = await getVersion()
       }
 
-      // 2. 请求 GitHub 官方最新发布 API
-      //    超时保护：网络半挂时 fetch 可能长期不返回，会把 checking 卡住并挡住后续所有检查
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 15_000)
-      let res: Response
-      try {
-        res = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`, {
-          headers: { Accept: 'application/vnd.github.v3+json' },
-          signal: controller.signal,
-        })
-      } finally {
-        clearTimeout(timeout)
+      // 2. 优先经后端 Rust 客户端发起检查更新（严格遵循软件内 SOCKS5/HTTP 代理与 VPN 跳过策略）；
+      //    无 Tauri 运行时或旧模拟夹具未接管该命令时回退浏览器 fetch。
+      let data: Pick<GithubReleaseData, 'tag_name' | 'body' | 'html_url'> & {
+        assets: Array<{ name: string; browser_download_url: string }>
       }
-
-      if (!res.ok) {
-        if (res.status === 404) {
-          throw new Error('未在 GitHub 找到已发布的 Release 版本')
+      if (
+        typeof window !== 'undefined' &&
+        '__TAURI_INTERNALS__' in window &&
+        typeof commands.fetchLatestRelease === 'function'
+      ) {
+        try {
+          const ipcRes = await commands.fetchLatestRelease()
+          if (ipcRes && ipcRes.status === 'error') {
+            throw new Error(ipcRes.error.err_message)
+          }
+          if (ipcRes && ipcRes.status === 'ok' && ipcRes.data && typeof ipcRes.data.tagName === 'string') {
+            data = {
+              tag_name: ipcRes.data.tagName,
+              body: ipcRes.data.body,
+              html_url: ipcRes.data.htmlUrl,
+              assets: ipcRes.data.assets.map((a) => ({
+                name: a.name,
+                browser_download_url: a.browserDownloadUrl,
+              })),
+            }
+          } else {
+            data = await fetchReleaseViaWindow()
+          }
+        } catch (ipcErr) {
+          const msg = ipcErr instanceof Error ? ipcErr.message : String(ipcErr)
+          if (!msg.includes('未模拟此操作')) throw ipcErr
+          data = await fetchReleaseViaWindow()
         }
-        throw new Error(`GitHub 接口响应异常 (HTTP ${res.status})`)
+      } else {
+        data = await fetchReleaseViaWindow()
       }
 
-      const data: GithubReleaseData = await res.json()
+      async function fetchReleaseViaWindow(): Promise<GithubReleaseData> {
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 15_000)
+        let res: Response | undefined
+        let timedOut = false
+        try {
+          res = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`, {
+            headers: { Accept: 'application/vnd.github.v3+json' },
+            signal: controller.signal,
+          })
+        } catch (fetchErr) {
+          if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+            timedOut = true
+          } else {
+            throw fetchErr
+          }
+        } finally {
+          clearTimeout(timeout)
+        }
+        if (timedOut || !res) {
+          throw new Error('检查更新请求超时，请检查网络连接或代理配置')
+        }
+        if (!res.ok) {
+          if (res.status === 404) {
+            throw new Error('未在 GitHub 找到已发布的 Release 版本')
+          }
+          throw new Error(`GitHub 接口响应异常 (HTTP ${res.status})`)
+        }
+        return (await res.json()) as GithubReleaseData
+      }
+
       markChecked(true)
       const tag = (data.tag_name || '').replace(/^v/, '').trim()
       latestVersion.value = tag
@@ -142,7 +189,12 @@ export function useAppUpdate() {
         }
       }
     } catch (err: unknown) {
-      const errStr = err instanceof Error ? err.message : String(err)
+      let errStr = err instanceof Error ? err.message : String(err)
+      if (err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(errStr))) {
+        errStr = '检查更新请求超时，请检查网络连接或代理配置'
+      } else if (/failed to fetch/i.test(errStr)) {
+        errStr = '无法连接更新服务器，请检查网络或代理设置'
+      }
       errorMessage.value = errStr
       markChecked(false)
       // 静默检查失败不打扰用户；手动检查的错误由调用方读取 errorMessage 显示

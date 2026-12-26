@@ -68,8 +68,9 @@ async function downloadComic() {
 
 const categoryLabel = () => props.comicCategorySub.title || props.comicCategory.title || ''
 const triedProxyFallback = ref(false)
+const coverRetryNonce = ref(0)
 const directCoverSrc = computed(() => `https://${store.imageDomain}/media/albums/${props.comicId}_3x4.jpg`)
-const proxyCoverSrc = computed(() => onlineCoverProxyUrlFor(props.comicId))
+const proxyCoverSrc = computed(() => onlineCoverProxyUrlFor(props.comicId, coverRetryNonce.value))
 const coverSrc = computed(() => {
   if (props.comicId > 0 && (store.shouldProxyOnlineImages || triedProxyFallback.value)) {
     return proxyCoverSrc.value
@@ -92,9 +93,20 @@ function handleCoverError() {
 }
 
 watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
+  coverRetryNonce.value = 0
   triedProxyFallback.value = false
   coverFailed.value = false
 })
+
+watch(
+  () => store.coverRetryEpoch,
+  (epoch) => {
+    if (!coverFailed.value && !triedProxyFallback.value) return
+    coverRetryNonce.value = epoch
+    triedProxyFallback.value = false
+    coverFailed.value = false
+  },
+)
 </script>
 
 <template>
@@ -142,13 +154,15 @@ watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
         <button
           type="button"
           class="quick-download"
+          :data-downloaded="isDownloaded || undefined"
+          :data-downloading="downloading || undefined"
           :disabled="downloading || downloadStatus !== false"
           :title="downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : '下载全部章节'"
           :aria-label="
             downloadStatus === null ? '本地下载状态未知' : isDownloaded ? '已入库' : `下载《${comicTitle}》全部章节`
           "
           @click.stop="downloadComic">
-          <JmIcon name="download" :size="17" />
+          <JmIcon :name="isDownloaded ? 'check' : 'download'" :size="isDownloaded ? 15 : 16" />
         </button>
       </div>
     </div>
@@ -287,7 +301,8 @@ watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
 }
 
 .author {
-  max-width: 55%;
+  flex: 0 1 auto;
+  max-width: 64%;
   padding: 0;
   overflow: hidden;
   color: var(--jm-text-3);
@@ -306,10 +321,13 @@ watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
 }
 
 .dot-sep {
+  flex: 0 0 auto;
   opacity: 0.6;
 }
 
 .category {
+  flex: 0 4 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -317,11 +335,11 @@ watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
 
 .quick-download {
   display: grid;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
   margin-left: auto;
-  margin-right: -4px;
+  margin-right: -3px;
   padding: 0;
   color: var(--jm-text-3);
   border: 0;
@@ -345,7 +363,16 @@ watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
 }
 
 .quick-download:disabled {
-  color: var(--jm-accent);
+  color: var(--jm-text-4);
   cursor: default;
+}
+
+.quick-download[data-downloading]:disabled {
+  color: var(--jm-accent);
+}
+
+.quick-download[data-downloaded]:disabled {
+  color: var(--jm-text-4);
+  opacity: 0.65;
 }
 </style>

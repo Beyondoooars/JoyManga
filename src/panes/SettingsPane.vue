@@ -35,10 +35,18 @@ const showStoragePicker = ref(false)
 const showThirdPartyNotices = ref(false)
 // 扁平化五大分类：网络与线路 / 阅读与操控 / 下载与存储 / 浏览与通用 / 数据与关于
 const openPanel = ref<'network' | 'reading' | 'storage' | 'general' | 'data' | null>(null)
+const networkPanelRef = ref<InstanceType<typeof SettingsNetworkPanel> | null>(null)
 let disposed = false
 
 const domainStatus = ref<NetworkProbe>()
 const appVersion = ref('')
+
+function leaveSubPanel() {
+  if (openPanel.value === 'network') {
+    networkPanelRef.value?.flushCleanDraftsOnLeave()
+  }
+  openPanel.value = null
+}
 
 // 返回键：先退弹窗，再退二级面板，最后退出设置页
 useBackHandler(() => {
@@ -51,7 +59,7 @@ useBackHandler(() => {
     return true
   }
   if (openPanel.value !== null) {
-    openPanel.value = null
+    leaveSubPanel()
     return true
   }
   if (store.closeSettings()) return true
@@ -230,7 +238,7 @@ const panelTitle = computed(() => {
 })
 
 function goBack() {
-  if (openPanel.value !== null) openPanel.value = null
+  if (openPanel.value !== null) leaveSubPanel()
   else emit('back')
 }
 
@@ -394,12 +402,17 @@ const generalSummary = computed(() => {
         </section>
       </template>
 
-      <!-- 保留 KeepAlive 期间的激活/失活钩子，避免离开设置页后测速定时器与 VPN 监听漂移 -->
-      <SettingsNetworkPanel v-show="openPanel === 'network'" v-model:domain-status="domainStatus" />
+      <!-- 保留 KeepAlive 期间的激活/失活钩子，并显式传入二级面板可见态以协同草稿归并、测速取消与体积刷新 -->
+      <SettingsNetworkPanel
+        ref="networkPanelRef"
+        v-show="openPanel === 'network'"
+        v-model:domain-status="domainStatus"
+        :panel-active="openPanel === 'network'" />
       <SettingsDataPanel
         v-show="openPanel === 'data'"
         v-model:show-third-party-notices="showThirdPartyNotices"
-        :app-version="appVersion" />
+        :app-version="appVersion"
+        :panel-active="openPanel === 'data'" />
       <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />
     </div>
   </div>

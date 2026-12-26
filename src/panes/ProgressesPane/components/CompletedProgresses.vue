@@ -18,12 +18,27 @@ function clearCompleted() {
   store.clearCompletedProgresses()
 }
 
-function openReader(comicId: number, chapterId: number, comicTitle: string) {
-  if (store.isArchiving(comicId)) {
+function normalizeDirPrefix(dir: string | undefined | null): string {
+  return (dir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function isInCurrentLibrary(comic: Comic): boolean {
+  const currentRoot = normalizeDirPrefix(store.authoritativeConfig?.downloadDir ?? store.config?.downloadDir)
+  const comicDir = normalizeDirPrefix(comic.comicDownloadDir)
+  if (!currentRoot || !comicDir) return true
+  return comicDir === currentRoot || comicDir.startsWith(`${currentRoot}/`)
+}
+
+function openReader(comic: Comic, chapterId: number) {
+  if (!isInCurrentLibrary(comic)) {
+    message.warning('该漫画保存在其他书库目录，请切回对应目录后再打开阅读')
+    return
+  }
+  if (store.isArchiving(comic.id)) {
     message.warning('正在整合 CBZ，完成后即可阅读')
     return
   }
-  store.openReader(comicId, chapterId, comicTitle)
+  store.openReader(comic.id, chapterId, comic.name)
 }
 
 async function showComicDir(comic: Comic) {
@@ -60,8 +75,10 @@ async function showComicDir(comic: Comic) {
                 <button
                   type="button"
                   class="row-action is-brand"
+                  :disabled="!isInCurrentLibrary(comic)"
+                  :title="isInCurrentLibrary(comic) ? undefined : '该漫画保存在其他书库目录'"
                   :aria-label="`阅读 ${comic.name} ${chapterInfo.chapterTitle}`"
-                  @click="openReader(comic.id, chapterInfo.chapterId, comic.name)">
+                  @click="openReader(comic, chapterInfo.chapterId)">
                   <JmIcon name="book-open" :size="17" />
                 </button>
                 <button

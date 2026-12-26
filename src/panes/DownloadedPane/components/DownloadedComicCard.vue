@@ -60,19 +60,44 @@ const props = defineProps<{
   selectionMode: boolean
 }>()
 
-const coverSrc = computed(
-  () =>
-    props.comic.localCoverData ||
-    store.onlineCoverUrl(
-      props.comic.id,
-      `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`,
-      onlineCoverProxyUrlFor(props.comic.id),
-    ),
-)
-
-watch(coverSrc, () => {
-  coverFailed.value = false
+const triedProxyFallback = ref(false)
+const coverSrc = computed(() => {
+  if (props.comic.localCoverData) return props.comic.localCoverData
+  if (props.comic.id > 0 && (store.shouldProxyOnlineImages || triedProxyFallback.value)) {
+    return onlineCoverProxyUrlFor(props.comic.id, store.coverRetryEpoch)
+  }
+  return `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`
 })
+
+function handleCoverError() {
+  if (
+    !props.comic.localCoverData &&
+    props.comic.id > 0 &&
+    !store.shouldProxyOnlineImages &&
+    !triedProxyFallback.value &&
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window
+  ) {
+    triedProxyFallback.value = true
+    return
+  }
+  coverFailed.value = true
+}
+
+watch(
+  () =>
+    [
+      props.comic.localCoverData,
+      props.comic.id,
+      store.imageDomain,
+      store.shouldProxyOnlineImages,
+      store.coverRetryEpoch,
+    ] as const,
+  () => {
+    triedProxyFallback.value = false
+    coverFailed.value = false
+  },
+)
 
 const emit = defineEmits<{
   'toggle-check': [comic: Comic]
@@ -259,7 +284,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
         :draggable="false"
         loading="lazy"
         referrerpolicy="no-referrer"
-        @error="coverFailed = true" />
+        @error="handleCoverError" />
       <span v-else class="tile-placeholder">
         <JmIcon name="image" :size="24" variant="duotone" />
       </span>

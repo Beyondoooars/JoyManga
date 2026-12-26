@@ -15,6 +15,10 @@ static DOWNLOAD_POLICY_CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<(
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
 /// 当前默认网络是否由 VPN 承载。
 static VPN: AtomicBool = AtomicBool::new(false);
+/// Android 是否已收到首份 VPN/网络路径上报（避免冷启动首轮请求在 VPN 已开启时误走未启动的本地手动代理）。
+static VPN_KNOWN: AtomicBool = AtomicBool::new(false);
+static VPN_READY_CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
 /// 平台给出的默认网络标识（Wi-Fi/蜂窝的具体网络）。仅用于识别“换了网络”，
 /// 不写入日志，也不参与代理选择。
 static NETWORK_KEY: RwLock<Option<String>> = RwLock::new(None);
@@ -96,7 +100,23 @@ pub fn is_known() -> bool {
 ///
 /// 变化时调用方要重建 HTTP 客户端：`Config::apply_proxy` 会据此决定是否跳过手动代理。
 pub fn set_vpn(active: bool) -> bool {
-    VPN.swap(active, Ordering::SeqCst) != active
+    let changed = VPN.swap(active, Ordering::SeqCst) != active;
+    if !VPN_KNOWN.swap(true, Ordering::Release) {
+        VPN_READY_CHANGES.send_replace(());
+    }
+    changed
+}
+
+/// Android 冷启动后台发包前等待原生层/WebView 送达首份 VPN 状态（超时兜底不死等）。
+pub async fn wait_for_initial_vpn_snapshot(max_wait: std::time::Duration) {
+    if !cfg!(target_os = "android") || VPN_KNOWN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut rx = VPN_READY_CHANGES.subscribe();
+    if VPN_KNOWN.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = tokio::time::timeout(max_wait, rx.changed()).await;
 }
 
 /// 同时更新 VPN 标志与默认网络标识，返回网络路径是否发生变化。

@@ -1,5 +1,7 @@
 package com.joymanga.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -91,7 +93,7 @@ class MainActivity : TauriActivity() {
         super.onStart()
         val previous = mainActivityState.current
         if (mainActivityState.started(this)) activate(previous)
-        if (mainActivityState.current === this) networkTracker.pushCurrentNetworkState()
+        if (mainActivityState.current === this) networkTracker.forcePushCurrentNetworkState()
     }
 
     override fun onResume() {
@@ -196,6 +198,26 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface fun pickDocuments(id: String, mode: String) = storageHelper.pickDocuments(boundWebView, id, mode)
         @JavascriptInterface fun discardImports(id: String) = storageHelper.discardImports(boundWebView, id)
         @JavascriptInterface fun exportDocuments(id: String, path: String) = storageHelper.exportDocuments(boundWebView, id, path)
+        @JavascriptInterface fun inactiveStagingBytes(): Long = storageHelper.inactiveStagingBytes()
+        @JavascriptInterface fun clearNativeCache() {
+            storageHelper.clearInactiveStaging()
+            runOnUiThread {
+                try {
+                    boundWebView.clearCache(true)
+                } catch (_: RuntimeException) {}
+            }
+        }
+        @JavascriptInterface fun copyText(text: String): Boolean = try {
+            val clipboard = getSystemService(ClipboardManager::class.java)
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("JoyManga", text))
+                true
+            } else {
+                false
+            }
+        } catch (_: RuntimeException) {
+            false
+        }
 
         @JavascriptInterface fun exitApp() { runOnUiThread { moveTaskToBack(true) } }
 

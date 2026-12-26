@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::Context;
 use tauri::{AppHandle, Manager};
@@ -7,7 +7,7 @@ use crate::config::{ApiDomainMode, ConfigStorage};
 use crate::extensions::AppHandleExt;
 
 use super::crypto::decrypt_domain_list_payload;
-use super::{timed_client_builder, JmClient};
+use super::JmClient;
 
 /// 动态更新移动端 API 域名的官方地址（返回 AES 加密的域名列表）
 const API_DOMAIN_UPDATE_URLS: [&str; 3] = [
@@ -23,61 +23,100 @@ const API_DOMAIN_STALE_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 *
 const API_DOMAINS_CACHE_FILE: &str = ".api-domains.json";
 /// 缓存中最多采纳的域名条目数量（防御损坏文件里的超长列表）
 const API_DOMAINS_CACHE_MAX_ENTRIES: usize = 16;
+const MAX_DOMAIN_LIST_PAYLOAD_BYTES: usize = 256 * 1024;
 
 impl JmClient {
     /// 从官方地址动态获取最新的移动端 API 域名列表（10 分钟内只刷新一次）。
     /// 失败时保留已有列表并静默降级为内置预设。
     pub async fn refresh_api_domains(&self) -> Vec<String> {
+        let _refresh_guard = self.domain_refresh_lock.lock().await;
         {
-            let mut last = self.domain_refresh_at.write();
+            let last = self.domain_refresh_at.read();
             let now = std::time::Instant::now();
             if let Some(previous) = *last {
                 if now.duration_since(previous) < API_DOMAIN_REFRESH_INTERVAL {
                     return self.updated_api_domains.read().clone();
                 }
             }
-            *last = Some(now);
         }
+        let _ = self.fetch_and_store_api_domains(false).await;
+        self.updated_api_domains.read().clone()
+    }
 
+    /// 手动强制刷新动态域名池：绕过 10 分钟节流，仅在拉取成功后清空旧冷却与上次成功绑定；
+    /// 全部引导源不可达时返回明确错误并保留既有域名池与健康度记录。
+    pub async fn try_force_refresh_api_domains(&self) -> anyhow::Result<Vec<String>> {
+        let _refresh_guard = self.domain_refresh_lock.lock().await;
+        let domains = self.fetch_and_store_api_domains(true).await?;
+        *self.last_success_domain.write() = None;
+        self.domain_health.clear();
+        Ok(domains)
+    }
+
+    /// 兼容无返回值需要的内部强制刷新调用。
+    #[allow(dead_code)]
+    pub async fn force_refresh_api_domains(&self) -> Vec<String> {
+        match self.try_force_refresh_api_domains().await {
+            Ok(domains) => domains,
+            Err(_) => self.updated_api_domains.read().clone(),
+        }
+    }
+
+    async fn fetch_and_store_api_domains(&self, force: bool) -> anyhow::Result<Vec<String>> {
+        let started_epoch = crate::network_state::network_epoch();
+        if !force {
+            *self.domain_refresh_at.write() = Some(std::time::Instant::now());
+        }
+        let timeout_secs = u64::from(
+            self.app
+                .get_config()
+                .read()
+                .network_timeout_secs
+                .clamp(10, 30),
+        );
         let builder = self.app.get_config().read().apply_proxy_best_effort(
-            timed_client_builder(Duration::from_secs(12)),
+            super::timed_client_builder(std::time::Duration::from_secs(timeout_secs)),
             "JmClient域名更新",
         );
-        let Ok(client) = builder.build() else {
-            return self.updated_api_domains.read().clone();
-        };
+        let client = builder.build().context("创建动态域名刷新客户端失败")?;
 
+        let mut last_error: Option<anyhow::Error> = None;
         for url in API_DOMAIN_UPDATE_URLS {
+            if !crate::network_state::epoch_is_current(started_epoch) {
+                if !force {
+                    *self.domain_refresh_at.write() = None;
+                }
+                anyhow::bail!("刷新动态域名期间网络路径已切换，请重试");
+            }
             match fetch_domain_list(&client, url).await {
                 Ok(domains) if !domains.is_empty() => {
                     tracing::info!(?domains, "已获取最新的API域名列表");
                     *self.updated_api_domains.write() = domains.clone();
-                    let updated_at_unix = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
+                    let updated_at_unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |elapsed| elapsed.as_secs());
                     *self.domain_list_updated_at.write() = Some(updated_at_unix);
+                    if crate::network_state::epoch_is_current(started_epoch) {
+                        *self.domain_refresh_at.write() = Some(std::time::Instant::now());
+                    }
                     save_cached_api_domains(&self.app, &domains, updated_at_unix);
-                    return domains;
+                    return Ok(domains);
                 }
                 Ok(_) => {
                     tracing::warn!(url, "域名更新载荷为空，尝试下一个地址");
+                    last_error = Some(anyhow::anyhow!("域名更新载荷为空"));
                 }
                 Err(error) => {
                     tracing::warn!(url, error = %error, "获取API域名更新失败，尝试下一个地址");
+                    last_error = Some(error);
                 }
             }
         }
         // 全部失败：回滚节流时间戳，网络恢复后的下一次请求会立即重试，而不是再等 10 分钟
         *self.domain_refresh_at.write() = None;
-        self.updated_api_domains.read().clone()
-    }
-
-    /// 手动强制刷新动态域名池：绕过 10 分钟节流，清空历史冷却与上次成功绑定。
-    pub async fn force_refresh_api_domains(&self) -> Vec<String> {
-        *self.domain_refresh_at.write() = None;
-        *self.last_success_domain.write() = None;
-        self.domain_health.clear();
-        self.refresh_api_domains().await
+        Err(last_error
+            .unwrap_or_else(|| anyhow::anyhow!("无法连接任何动态域名引导源"))
+            .context("刷新动态线路池失败，请检查网络连接或代理配置"))
     }
 
     /// 全部候选线路失败后调用：后台静默重新解析域名列表，供后续请求与自动重试使用。
@@ -171,13 +210,14 @@ fn build_api_domain_candidates(
         return vec![current.to_string()];
     }
     let mut list: Vec<String> = Vec::new();
-    let prefer_last_success = last_success.is_some_and(|domain| !domain_health.is_failing(domain));
+    let prefer_last_success = mode != ApiDomainMode::Auto
+        && last_success.is_some_and(|domain| !domain_health.is_failing(domain));
     if prefer_last_success {
         if let Some(last) = last_success {
             push_unique(&mut list, last);
         }
     }
-    // 自动优选模式不强行将任一静态预设钉在动态列表前面，完全交由动态池与健康度/延迟择优；
+    // 自动优选模式不强行将任一静态预设或首次命中的慢线路钉死在首位，完全交由动态池与健康度/延迟升序择优；
     // 用户显式选中某条预设线路（Domain1..5）时，若动态列表为空或该预设仍在动态列表内且未失效，则优先该线路。
     let current_in_updated = updated_domains.iter().any(|domain| domain == current);
     let prefer_current = mode != ApiDomainMode::Auto
@@ -205,10 +245,10 @@ fn build_api_domain_candidates(
             push_unique(&mut list, preset);
         }
     }
-    // 健康度排序：冷却中的线路排到最后，其余快的优先。
-    // 首位在确认为健康的“最近成功线路 / 优先配置线路”时保持不动，只重排其余候选；
-    // 若首位来自动态列表且已进入冷却，则整体重排让健康线路顶上。
-    if (prefer_last_success || prefer_current) && list.len() > 1 {
+    // 健康度排序：冷却中的线路排到最后，已测得延迟的健康线路按延迟升序排列（快者优先）。
+    // 非 Auto 模式下首位在确认为健康的“最近成功线路 / 优先配置线路”时保持不动，只重排其余候选；
+    // Auto 模式下对完整候选表按实时健康度与响应延迟统一排序。
+    if mode != ApiDomainMode::Auto && (prefer_last_success || prefer_current) && list.len() > 1 {
         let mut sorted_tail = list[1..].to_vec();
         domain_health.sort_candidates(&mut sorted_tail);
         list.truncate(1);
@@ -320,7 +360,9 @@ async fn fetch_domain_list(client: &reqwest::Client, url: &str) -> anyhow::Resul
         .await
         .context("请求域名更新地址失败")?;
     anyhow::ensure!(resp.status().is_success(), "HTTP状态码`{}`", resp.status());
-    let text = resp.text().await.context("读取域名更新载荷失败")?;
+    let text = super::read_limited_text_body(resp, MAX_DOMAIN_LIST_PAYLOAD_BYTES, "域名更新载荷")
+        .await
+        .context("读取域名更新载荷失败")?;
     let decrypted = decrypt_domain_list_payload(&text)?;
     let value: serde_json::Value =
         serde_json::from_slice(&decrypted).context("解析域名更新载荷失败")?;
@@ -497,7 +539,7 @@ mod tests {
         let by_latency = build_api_domain_candidates(
             ApiDomainMode::Auto,
             "www.cdnbtd.cc",
-            None,
+            Some("www.cdnutc.cc"),
             &updated,
             &health,
         );

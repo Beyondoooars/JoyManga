@@ -34,6 +34,61 @@ const chapterListRef = useTemplateRef<{ scrollTo: (options: { top: number }) => 
 const checkedIds = ref<number[]>([])
 const downloadingSelected = ref(false)
 const refreshing = ref(false)
+const detailCoverFailed = ref(false)
+const triedDetailCoverProxy = ref(false)
+const detailCoverRetryNonce = ref(0)
+
+const detailCoverSrc = computed(() => {
+  const comic = store.pickedComic
+  if (!comic) return ''
+  if (comic.localCoverData) return comic.localCoverData
+  if (comic.id > 0 && (store.shouldProxyOnlineImages || triedDetailCoverProxy.value)) {
+    return onlineCoverProxyUrlFor(comic.id, detailCoverRetryNonce.value)
+  }
+  return `https://${store.imageDomain}/media/albums/${comic.id}_3x4.jpg`
+})
+
+function handleDetailCoverError() {
+  const comic = store.pickedComic
+  if (
+    comic &&
+    !comic.localCoverData &&
+    comic.id > 0 &&
+    !store.shouldProxyOnlineImages &&
+    !triedDetailCoverProxy.value &&
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window
+  ) {
+    triedDetailCoverProxy.value = true
+    return
+  }
+  detailCoverFailed.value = true
+}
+
+watch(
+  () =>
+    [
+      store.pickedComic?.id,
+      store.pickedComic?.localCoverData,
+      store.imageDomain,
+      store.shouldProxyOnlineImages,
+    ] as const,
+  () => {
+    detailCoverRetryNonce.value = 0
+    triedDetailCoverProxy.value = false
+    detailCoverFailed.value = false
+  },
+)
+
+watch(
+  () => store.coverRetryEpoch,
+  (epoch) => {
+    if (!detailCoverFailed.value && !triedDetailCoverProxy.value) return
+    detailCoverRetryNonce.value = epoch
+    triedDetailCoverProxy.value = false
+    detailCoverFailed.value = false
+  },
+)
 const localDownloadUnknown = computed(() => store.pickedComic?.isDownloaded == null)
 
 const comicDownloaded = computed(() =>
@@ -274,17 +329,15 @@ function isDownloading(state: State) {
       <!-- 作品信息卡 -->
       <section class="comic-meta-card">
         <img
+          v-if="detailCoverSrc && !detailCoverFailed && (store.pickedComic.localCoverData || store.pickedComic.id > 0)"
           class="comic-meta-cover"
-          :src="
-            store.pickedComic.localCoverData ||
-            store.onlineCoverUrl(
-              store.pickedComic.id,
-              `https://${store.imageDomain}/media/albums/${store.pickedComic.id}_3x4.jpg`,
-              onlineCoverProxyUrlFor(store.pickedComic.id),
-            )
-          "
+          :src="detailCoverSrc"
           alt=""
-          referrerpolicy="no-referrer" />
+          referrerpolicy="no-referrer"
+          @error="handleDetailCoverError" />
+        <span v-else class="comic-meta-cover comic-meta-cover-fallback" aria-hidden="true">
+          <JmIcon name="image-broken" :size="24" variant="duotone" />
+        </span>
         <div class="comic-meta-info">
           <h2 class="comic-meta-name">{{ store.pickedComic.name }}</h2>
 
@@ -622,6 +675,13 @@ function isDownloading(state: State) {
   border-radius: var(--jm-r-md);
   box-shadow: var(--jm-shadow-2);
   object-fit: cover;
+}
+
+.comic-meta-cover-fallback {
+  display: grid;
+  color: var(--jm-text-4);
+  place-items: center;
+  background: linear-gradient(145deg, #f4f5f8, #eaecf1);
 }
 
 @supports not (aspect-ratio: 3 / 4) {

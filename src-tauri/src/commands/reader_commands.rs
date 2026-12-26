@@ -40,6 +40,22 @@ pub fn release_handle_for(target: &Path) {
     }
 }
 
+/// 关闭阅读器、切换书库根目录或清空缓存时主动释放当前打开的 CBZ 句柄与导入路径缓存索引。
+pub fn release_all_handles() {
+    if let Some(lock) = ACTIVE_ARCHIVE.get() {
+        lock.lock().take();
+    }
+    if let Some(index_lock) = IMPORTED_CBZ_INDEX.get() {
+        index_lock.lock().take();
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn close_reader_archive() {
+    release_all_handles();
+}
+
 /// 在启动时注册到 atomic_fs：提交方持有替换锁后调用，锁住「释放→改名」窗口。
 pub fn install_commit_hook() {
     crate::atomic_fs::set_pre_commit_hook(release_handle_for);
@@ -61,6 +77,8 @@ static IMPORTED_CBZ_INDEX: OnceLock<Mutex<Option<ImportedCbzIndex>>> = OnceLock:
 pub const IMAGE_SCHEME: &str = "jmimg";
 /// 在线漫画封面代理前缀：开启手动 HTTP/SOCKS5 代理或直连封面失败时，经 Rust 客户端与本地磁盘缓存加载。
 pub const ONLINE_COVER_PREFIX: &str = "__online_cover__/";
+/// 在线用户头像代理前缀：开启手动 HTTP/SOCKS5 代理或直连失败时，经 Rust 客户端代理加载避免直连泄漏。
+pub const ONLINE_AVATAR_PREFIX: &str = "__online_avatar__/";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -444,7 +462,11 @@ pub(crate) mod online_cover_cache {
 
     use crate::disk_cache::DiskCache;
 
-    static CACHE: DiskCache = DiskCache::new(600, 64, "img", false);
+    const MAX_ENTRIES: usize = 800;
+    const PRUNE_EVERY: u32 = 32;
+    const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+    static CACHE: DiskCache = DiskCache::new(MAX_ENTRIES, PRUNE_EVERY, "img", false);
 
     pub fn set_dir(dir: Option<PathBuf>) {
         CACHE.set_dir(dir);
@@ -454,16 +476,60 @@ pub(crate) mod online_cover_cache {
         CACHE.dir()
     }
 
+    fn fnv1a_hash(key: &str) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in key.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    pub fn read_key(cache_key: &str, stamp_id: u64) -> Option<Vec<u8>> {
+        if cache_key.is_empty() {
+            return None;
+        }
+        let (cache_path, bytes) =
+            CACHE.read_raw(Path::new(cache_key), (stamp_id, fnv1a_hash(cache_key)), &[])?;
+        if super::sniffed_mime(&bytes).is_some()
+            && crate::image_data::validate_image(&bytes).is_ok()
+        {
+            DiskCache::touch(&cache_path);
+            Some(bytes)
+        } else {
+            let _ = std::fs::remove_file(&cache_path);
+            None
+        }
+    }
+
+    pub fn write_key(cache_key: &str, stamp_id: u64, bytes: &[u8]) {
+        if cache_key.is_empty() {
+            return;
+        }
+        CACHE.write_raw(
+            Path::new(cache_key),
+            (stamp_id, fnv1a_hash(cache_key)),
+            &[],
+            bytes,
+        );
+        if let Some(cache_dir) = CACHE.dir() {
+            CACHE.prune_with_byte_limit(&cache_dir, MAX_ENTRIES, Some(MAX_TOTAL_BYTES));
+        }
+    }
+
     pub fn read(comic_id: i64) -> Option<Vec<u8>> {
         if comic_id <= 0 {
             return None;
         }
         let key = format!("album-{comic_id}");
         let (cache_path, bytes) = CACHE.read_raw(Path::new(&key), (comic_id as u64, 0), &[])?;
-        if super::sniffed_mime(&bytes).is_some() {
+        if super::sniffed_mime(&bytes).is_some()
+            && crate::image_data::validate_image(&bytes).is_ok()
+        {
             DiskCache::touch(&cache_path);
             Some(bytes)
         } else {
+            let _ = std::fs::remove_file(&cache_path);
             None
         }
     }
@@ -474,6 +540,9 @@ pub(crate) mod online_cover_cache {
         }
         let key = format!("album-{comic_id}");
         CACHE.write_raw(Path::new(&key), (comic_id as u64, 0), &[], bytes);
+        if let Some(cache_dir) = CACHE.dir() {
+            CACHE.prune_with_byte_limit(&cache_dir, MAX_ENTRIES, Some(MAX_TOTAL_BYTES));
+        }
     }
 }
 
@@ -481,10 +550,58 @@ pub fn parse_online_cover_comic_id(request: &tauri::http::Request<Vec<u8>>) -> O
     let url = tauri::Url::parse(&request.uri().to_string()).ok()?;
     let decoded = image_path_from_url(&url).ok()?;
     let id_str = decoded.strip_prefix(ONLINE_COVER_PREFIX)?;
-    id_str.parse::<i64>().ok().filter(|&id| id > 0)
+    let id_part = id_str.split('?').next().unwrap_or(id_str);
+    id_part.parse::<i64>().ok().filter(|&id| id > 0)
 }
 
-pub async fn serve_online_cover(app: &AppHandle, comic_id: i64) -> tauri::http::Response<Vec<u8>> {
+pub fn parse_online_avatar_path(request: &tauri::http::Request<Vec<u8>>) -> Option<String> {
+    let url = tauri::Url::parse(&request.uri().to_string()).ok()?;
+    let decoded = image_path_from_url(&url).ok()?;
+    let raw = decoded.strip_prefix(ONLINE_AVATAR_PREFIX)?;
+    let clean = raw
+        .split('?')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .trim_start_matches('/');
+    if clean.is_empty()
+        || clean.len() > 160
+        || clean.contains("..")
+        || clean.contains("://")
+        || clean.contains('\\')
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+type OnlineAssetCell = std::sync::Arc<tokio::sync::OnceCell<Option<(&'static str, Vec<u8>)>>>;
+
+fn online_asset_inflight_map() -> &'static Mutex<std::collections::HashMap<String, OnlineAssetCell>>
+{
+    static INFLIGHT: OnceLock<Mutex<std::collections::HashMap<String, OnlineAssetCell>>> =
+        OnceLock::new();
+    INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn is_online_cover_404(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::jm_client::ImageHttpStatusError>()
+            .is_some_and(|s| matches!(s.status.as_u16(), 404 | 410))
+    })
+}
+
+async fn serve_online_asset(
+    app: &AppHandle,
+    flight_key: String,
+    media_subpath: String,
+    read_cached: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    write_cached: impl FnOnce(&[u8]) + Send + 'static,
+) -> tauri::http::Response<Vec<u8>> {
     let respond = |status: u16, mime: &str, body: Vec<u8>| {
         let cache_control = if status == 200 {
             "private, max-age=600"
@@ -499,47 +616,150 @@ pub async fn serve_online_cover(app: &AppHandle, comic_id: i64) -> tauri::http::
             .body(body)
             .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
     };
-    if let Some(cached) = online_cover_cache::read(comic_id) {
+
+    if let Ok(Some(cached)) = tauri::async_runtime::spawn_blocking(read_cached).await {
         if let Some(mime) = sniffed_mime(&cached) {
             return respond(200, mime, cached);
         }
     }
-    static ONLINE_COVER_SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    let sem = ONLINE_COVER_SEM.get_or_init(|| tokio::sync::Semaphore::new(6));
-    let Ok(_permit) = sem.acquire().await else {
-        return respond(503, "text/plain; charset=utf-8", b"unavailable".to_vec());
-    };
-    if let Some(cached) = online_cover_cache::read(comic_id) {
-        if let Some(mime) = sniffed_mime(&cached) {
-            return respond(200, mime, cached);
+
+    let (cell, is_leader) = {
+        let mut map = online_asset_inflight_map().lock();
+        if let Some(existing) = map.get(&flight_key) {
+            (existing.clone(), false)
+        } else {
+            let created = std::sync::Arc::new(tokio::sync::OnceCell::new());
+            map.insert(flight_key.clone(), created.clone());
+            (created, true)
         }
+    };
+
+    struct InflightCleanup {
+        key: Option<String>,
     }
-    let domains = {
-        let config = app.get_config();
-        let cfg = config.read();
-        let mut list = vec![cfg.get_image_domain()];
-        if cfg.image_auto_failover {
-            list.extend(cfg.fallback_image_domains().into_iter().take(2));
-        }
-        list
-    };
-    let client = app.get_jm_client();
-    for domain in domains {
-        let url = format!("https://{domain}/media/albums/{comic_id}_3x4.jpg");
-        if let Ok(crate::jm_client::ImageResponse::Downloaded { data, .. }) =
-            client.get_img_data_and_format(&url, None).await
-        {
-            if let Some(mime) = sniffed_mime(&data) {
-                online_cover_cache::write(comic_id, &data);
-                return respond(200, mime, data.to_vec());
+    impl Drop for InflightCleanup {
+        fn drop(&mut self) {
+            if let Some(key) = self.key.take() {
+                online_asset_inflight_map().lock().remove(&key);
             }
         }
     }
-    respond(
-        404,
-        "text/plain; charset=utf-8",
-        b"cover unavailable".to_vec(),
+    let _cleanup = InflightCleanup {
+        key: is_leader.then(|| flight_key.clone()),
+    };
+
+    let app_clone = app.clone();
+    let result = cell
+        .get_or_init(|| async move {
+            static ONLINE_COVER_SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+            let sem = ONLINE_COVER_SEM.get_or_init(|| tokio::sync::Semaphore::new(12));
+            let _permit = sem.acquire().await.ok()?;
+
+            let client = app_clone.get_jm_client();
+            let started_epoch = crate::network_state::network_epoch();
+            let domains = {
+                let config = app_clone.get_config();
+                let cfg = config.read();
+                client
+                    .image_domain_candidates(&cfg)
+                    .into_iter()
+                    .take(3)
+                    .collect::<Vec<_>>()
+            };
+
+            let mut saw_not_found = false;
+            let mut write_fn = Some(write_cached);
+            for domain in domains {
+                let current_epoch = crate::network_state::network_epoch();
+                let active_domain = if current_epoch != started_epoch {
+                    let config = app_clone.get_config();
+                    let cfg = config.read();
+                    cfg.get_image_domain()
+                } else {
+                    domain
+                };
+                let url = format!("https://{active_domain}/{media_subpath}");
+                let req_started = std::time::Instant::now();
+                match client.get_online_cover_bytes(&url).await {
+                    Ok(data) => {
+                        let data_vec = data.to_vec();
+                        let writer = write_fn.take();
+                        let verified = tauri::async_runtime::spawn_blocking(move || {
+                            let mime = sniffed_mime(&data_vec)?;
+                            // 完整解码校验像素与尺寸上限，杜绝半截残缺 JPEG 或像素炸弹永久污染缓存。
+                            crate::image_data::decode_image_limited(&data_vec).ok()?;
+                            if let Some(w) = writer {
+                                w(&data_vec);
+                            }
+                            Some((mime, data_vec))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some((mime, valid_bytes)) = verified {
+                            client.record_image_domain_success(
+                                current_epoch,
+                                &active_domain,
+                                req_started.elapsed(),
+                            );
+                            return Some((mime, valid_bytes));
+                        }
+                        client.record_image_domain_failure(current_epoch, &active_domain);
+                    }
+                    Err(err) => {
+                        if is_online_cover_404(&err) {
+                            if saw_not_found {
+                                break;
+                            }
+                            saw_not_found = true;
+                        } else {
+                            client.record_image_domain_failure(current_epoch, &active_domain);
+                        }
+                    }
+                }
+                if current_epoch != started_epoch {
+                    break;
+                }
+            }
+            None
+        })
+        .await;
+
+    match result {
+        Some((mime, bytes)) => respond(200, mime, bytes.clone()),
+        None => respond(
+            404,
+            "text/plain; charset=utf-8",
+            b"cover unavailable".to_vec(),
+        ),
+    }
+}
+
+pub async fn serve_online_cover(app: &AppHandle, comic_id: i64) -> tauri::http::Response<Vec<u8>> {
+    serve_online_asset(
+        app,
+        format!("album-{comic_id}"),
+        format!("media/albums/{comic_id}_3x4.jpg"),
+        move || online_cover_cache::read(comic_id),
+        move |bytes| online_cover_cache::write(comic_id, bytes),
     )
+    .await
+}
+
+pub async fn serve_online_avatar(
+    app: &AppHandle,
+    avatar_rel_path: String,
+) -> tauri::http::Response<Vec<u8>> {
+    let key_read = format!("avatar-{avatar_rel_path}");
+    let key_write = key_read.clone();
+    serve_online_asset(
+        app,
+        key_read.clone(),
+        format!("media/users/{avatar_rel_path}"),
+        move || online_cover_cache::read_key(&key_read, 0),
+        move |bytes| online_cover_cache::write_key(&key_write, 0, bytes),
+    )
+    .await
 }
 
 /// 判断 CBZ 是否来自「导入」：书库记录里登记过的外部归档。
@@ -1025,5 +1245,37 @@ mod tests {
         let data = chapter_reader_data_from_comic(comic, chapter_id).unwrap();
         assert_eq!(data.total_images, 2);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parse_online_avatar_and_cover_requests_validate_and_reject_traversal() {
+        let build_req = |encoded_path: &str| {
+            tauri::http::Request::builder()
+                .uri(format!("jmimg://localhost/{encoded_path}"))
+                .body(Vec::new())
+                .unwrap()
+        };
+
+        let cover_req = build_req("__online_cover__%2F350234?retry=2");
+        assert_eq!(super::parse_online_cover_comic_id(&cover_req), Some(350234));
+
+        let avatar_req = build_req("__online_avatar__%2Fsub%2F123_avatar.jpg?retry=1");
+        assert_eq!(
+            super::parse_online_avatar_path(&avatar_req).as_deref(),
+            Some("sub/123_avatar.jpg")
+        );
+
+        for invalid in [
+            "__online_avatar__%2F..%2Fsecret.png",
+            "__online_avatar__%2Fhttps%3A%2F%2Fevil.example%2Fa.png",
+            "__online_avatar__%2F",
+            "__online_avatar__%2Fbad%5Cpath.jpg",
+        ] {
+            let req = build_req(invalid);
+            assert!(
+                super::parse_online_avatar_path(&req).is_none(),
+                "expected invalid avatar request to be rejected: {invalid}"
+            );
+        }
     }
 }

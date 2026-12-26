@@ -53,8 +53,28 @@ pub(crate) const IMAGE_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=
 const CANDIDATE_TOTAL_BUDGET: Duration = Duration::from_secs(45);
 const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_COVER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 512;
+
+#[derive(Debug)]
+pub(crate) struct ImageHttpStatusError {
+    pub(crate) status: StatusCode,
+    pub(crate) url: String,
+    pub(crate) snippet: String,
+}
+
+impl std::fmt::Display for ImageHttpStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "下载图片 {} 失败，预料之外的状态码 {}: {}",
+            self.url, self.status, self.snippet
+        )
+    }
+}
+
+impl std::error::Error for ImageHttpStatusError {}
 
 #[derive(Debug)]
 pub(crate) struct ApiFailure {
@@ -294,15 +314,19 @@ pub struct JmClient {
     /// 最近一次因网络路径变化而取消的登录代际（用于区分是换网重试还是用户取消）
     auth_cancel_network_generation: Arc<AtomicU64>,
     img_client: Arc<RwLock<ClientWithMiddleware>>,
+    cover_client: Arc<RwLock<reqwest::Client>>,
     /// 从官方地址动态获取的最新 API 域名（优先于内置预设使用）
     updated_api_domains: Arc<RwLock<Vec<String>>>,
     domain_refresh_at: Arc<RwLock<Option<std::time::Instant>>>,
+    domain_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     /// 动态域名列表最近一次成功获取的 Unix 秒时间戳（启动先取本地缓存，刷新后覆盖）
     domain_list_updated_at: Arc<RwLock<Option<u64>>>,
     /// 最近一次成功的线路（内存态，仅用于优先复用，不写入配置）
     last_success_domain: Arc<RwLock<Option<String>>>,
     /// 各线路的连续失败与延迟记录，用于候选排序（见 domain_health 模块）
     domain_health: Arc<crate::domain_health::DomainHealthStore>,
+    /// 图片 CDN 会话级健康记录：主图片域名持续超时/5xx 时，后续页面自动提拔健康的备用图片 CDN
+    image_domain_health: Arc<crate::domain_health::DomainHealthStore>,
     /// APP 接口版本号（初始化时为内置版本，可从 /setting 更新）
     app_version: Arc<RwLock<String>>,
     /// 串行化 HTTP 客户端重建：保存代理设置与网络变化可能同时触发，
@@ -318,6 +342,7 @@ impl JmClient {
 
         let img_client = create_img_client(&app);
         let img_client = Arc::new(RwLock::new(img_client));
+        let cover_client = Arc::new(RwLock::new(create_cover_client(&app)));
 
         // 启动时先应用本地缓存的动态域名（秒级生效），随后仍会后台请求官方地址刷新覆盖。
         let (cached_api_domains, cached_api_domains_updated_at) = load_cached_api_domains(&app);
@@ -334,11 +359,14 @@ impl JmClient {
             auth_cancel: tokio::sync::watch::channel(0).0,
             auth_cancel_network_generation: Arc::new(AtomicU64::new(0)),
             img_client,
+            cover_client,
             updated_api_domains: Arc::new(RwLock::new(cached_api_domains)),
             domain_refresh_at: Arc::new(RwLock::new(None)),
+            domain_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             domain_list_updated_at: Arc::new(RwLock::new(cached_api_domains_updated_at)),
             last_success_domain: Arc::new(RwLock::new(None)),
             domain_health: Arc::new(crate::domain_health::DomainHealthStore::new()),
+            image_domain_health: Arc::new(crate::domain_health::DomainHealthStore::new()),
             app_version: Arc::new(RwLock::new(APP_VERSION.to_string())),
             reload_lock: Arc::new(Mutex::new(())),
         }
@@ -349,19 +377,61 @@ impl JmClient {
     /// 先推进全局网络代际，再清空旧路径状态。仍在旧路径上进行的请求会在写回
     /// 健康状态前发现代际不符，从而不会把旧网络的结果带回新路径。
     pub fn reload_client_for_network_change(&self, network_changed: bool) {
-        // 三个客户端必须作为一组构建并写入；否则两个并发调用会交错出
+        // 全部客户端必须作为一组构建并写入；否则两个并发调用会交错出
         // 「API 走旧代理、图片走新代理」这类混合状态。
         let _reload_guard = self.reload_lock.lock();
         if network_changed {
             crate::network_state::change_network_path(|| {
                 *self.last_success_domain.write() = None;
                 self.domain_health.clear();
+                self.image_domain_health.clear();
             });
         }
         let (api_client, api_client_without_retry) = create_api_clients(&self.app);
         *self.api_client.write() = api_client;
         *self.api_client_without_retry.write() = api_client_without_retry;
         *self.img_client.write() = create_img_client(&self.app);
+        *self.cover_client.write() = create_cover_client(&self.app);
+    }
+
+    /// 按当前配置与会话健康度生成图片 CDN 尝试序列：
+    /// 主线路未冷却时排第一，备用线路按健康度/延迟排序；若主线路连续故障已进入冷却且启用自动换线，
+    /// 则将健康的备用线路提前，避免整话几十页在死主线上逐页重复罚站。
+    pub(crate) fn image_domain_candidates(&self, config: &Config) -> Vec<String> {
+        let primary = config.get_image_domain();
+        if !config.image_auto_failover {
+            return vec![primary];
+        }
+        let fallbacks = config.fallback_image_domains();
+        if fallbacks.is_empty() {
+            return vec![primary];
+        }
+        let mut list = Vec::with_capacity(1 + fallbacks.len());
+        let primary_failing = self.image_domain_health.is_failing(&primary);
+        if !primary_failing {
+            list.push(primary.clone());
+        }
+        let mut sorted_fallbacks = fallbacks;
+        self.image_domain_health
+            .sort_candidates(&mut sorted_fallbacks);
+        list.extend(sorted_fallbacks);
+        if primary_failing {
+            list.push(primary);
+            self.image_domain_health.sort_candidates(&mut list);
+        }
+        list
+    }
+
+    pub(crate) fn record_image_domain_success(&self, epoch: u64, domain: &str, latency: Duration) {
+        crate::network_state::with_current_epoch(epoch, || {
+            self.image_domain_health.record_success(domain, latency);
+        });
+    }
+
+    pub(crate) fn record_image_domain_failure(&self, epoch: u64, domain: &str) {
+        crate::network_state::with_current_epoch(epoch, || {
+            self.image_domain_health.record_failure(domain);
+        });
     }
 
     /// 只有网络代际未变化时才记入线路健康状态与最近成功线路。
@@ -637,18 +707,39 @@ impl JmClient {
         // 不能写回新路径的线路健康状态。
         let network_epoch = crate::network_state::network_epoch();
         let mut last_error: Option<anyhow::Error> = None;
-        // 总预算：候选线路逐个尝试，单个请求自身有超时，但"全部候选都卡到超时"
-        // 会让用户等 N×timeout（历史上出现过 5 线路 × 18s ≈ 90 秒转圈）。
-        // 这里给整轮一个上限，超时后直接返回当前错误，由前端提示重试。
-        let budget = tokio::time::Instant::now() + CANDIDATE_TOTAL_BUDGET;
+        // 总预算随用户设置的单请求超时动态扩展（保证即使设为 35s~60s 弱网档，也至少有预算轮换尝试 3 条候选线路）。
+        let timeout_secs = u64::from(
+            self.app
+                .get_config()
+                .read()
+                .network_timeout_secs
+                .clamp(5, 60),
+        );
+        let total_budget = Duration::from_secs(
+            (timeout_secs.saturating_mul(3)).max(CANDIDATE_TOTAL_BUDGET.as_secs()),
+        );
+        let per_attempt_cap = Duration::from_secs(timeout_secs.saturating_add(6));
+        let budget = tokio::time::Instant::now() + total_budget;
         for candidate in candidates {
-            if tokio::time::Instant::now() >= budget {
+            let now = tokio::time::Instant::now();
+            if now >= budget {
                 tracing::warn!(retry, "候选线路尝试超过总预算，提前返回");
                 break;
             }
             let started = std::time::Instant::now();
             let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            match attempt(candidate.clone(), ts).await {
+            let attempt_deadline = (now + per_attempt_cap).min(budget);
+            let attempt_res =
+                match tokio::time::timeout_at(attempt_deadline, attempt(candidate.clone(), ts))
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err(anyhow::Error::from(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "候选线路请求超时，请检查网络或线路后重试",
+                    ))),
+                };
+            match attempt_res {
                 Ok(value) => {
                     self.record_success_if_current(network_epoch, &candidate, started.elapsed());
                     return Ok(value);
@@ -792,8 +883,11 @@ impl JmClient {
             return Err(self.cancelled_login_error(generation));
         }
         let config = self.app.get_config().read().clone();
+        let single_login_secs = u64::from(config.network_timeout_secs.clamp(8, 35));
+        let outer_login_timeout =
+            Duration::from_secs((single_login_secs.saturating_mul(3)).max(45));
         let result = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, username, password, generation, None)) => {
+            result = tokio::time::timeout(outer_login_timeout, self.login_candidates(&config, username, password, generation, None)) => {
                 result.map_err(|_| anyhow!("登录整体超时，请在设置 → 网络中检查线路或代理"))?
             },
             _ = cancellation.wait_for(|&cancel_gen| cancel_gen > generation) => {
@@ -837,11 +931,7 @@ impl JmClient {
         {
             let config = self.app.get_config();
             let current = config.read();
-            let settings_unchanged = current.get_api_domain() == base.get_api_domain()
-                && current.proxy_mode == base.proxy_mode
-                && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port;
-            if !settings_unchanged {
+            if !login_network_settings_unchanged(&current, base) {
                 return Err(crate::errors::login_settings_changed());
             }
         }
@@ -1012,13 +1102,7 @@ impl JmClient {
         let config = self.app.get_config();
         {
             let current = config.read();
-            let settings_unchanged = current.api_domain_mode == base.api_domain_mode
-                && current.get_api_domain() == base.get_api_domain()
-                && current.proxy_mode == base.proxy_mode
-                && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port
-                && current.bypass_proxy_when_vpn == base.bypass_proxy_when_vpn;
-            if !settings_unchanged {
+            if !login_network_settings_unchanged(&current, base) {
                 return Err(crate::errors::login_settings_changed());
             }
         }
@@ -1033,13 +1117,7 @@ impl JmClient {
                 return Err(self.cancelled_login_error(generation));
             }
             let current = config.read().clone();
-            let network_unchanged = current.api_domain_mode == base.api_domain_mode
-                && current.get_api_domain() == base.get_api_domain()
-                && current.proxy_mode == base.proxy_mode
-                && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port
-                && current.bypass_proxy_when_vpn == base.bypass_proxy_when_vpn;
-            if !network_unchanged {
+            if !login_network_settings_unchanged(&current, base) {
                 return Err(crate::errors::login_settings_changed());
             }
             self.session.read().validate_login(refresh, &profile.uid)?;
@@ -1064,11 +1142,7 @@ impl JmClient {
         })
         .ok_or_else(|| {
             let current = config.read();
-            let settings_unchanged = current.get_api_domain() == base.get_api_domain()
-                && current.proxy_mode == base.proxy_mode
-                && current.proxy_host == base.proxy_host
-                && current.proxy_port == base.proxy_port;
-            if !settings_unchanged {
+            if !login_network_settings_unchanged(&current, base) {
                 crate::errors::login_settings_changed()
             } else {
                 let current_generation = self.auth_generation.load(Ordering::SeqCst);
@@ -1525,7 +1599,8 @@ impl JmClient {
             // 没有匹配的强 ETag 时重新请求完整图片。
             response = build_request().send().await.map_err(image_request_error)?;
         }
-        let (mut data, mut etag) = decode_image_response(response, &url).await?;
+        let (mut data, mut etag) =
+            decode_image_response(response, &url, MAX_IMAGE_RESPONSE_BYTES).await?;
 
         if data.is_empty() {
             // 上游偶发返回空缓存。带时间戳重新请求，不复用不同 URL 的 ETag。
@@ -1535,13 +1610,40 @@ impl JmClient {
                 .send()
                 .await
                 .map_err(image_request_error)?;
-            (data, _) = decode_image_response(response, &url).await?;
+            (data, _) = decode_image_response(response, &url, MAX_IMAGE_RESPONSE_BYTES).await?;
             etag = None;
         }
 
         let format = image::guess_format(&data)
             .context("无法从图片数据中猜测出图片格式，可能图片数据不完整或已损坏")?;
         Ok(ImageResponse::Downloaded { data, format, etag })
+    }
+
+    /// 供 `jmimg://` 在线封面与头像协议使用的快速下载入口：
+    /// 使用独立短超时的 `cover_client`（无同域名退避死磕重试），并严格限制响应体不超过 4 MB。
+    pub(crate) async fn get_online_cover_bytes(&self, url: &str) -> anyhow::Result<Bytes> {
+        let parsed_url = Url::parse(url)?;
+        let primary_domain = {
+            let config = self.app.get_config();
+            let config = config.read();
+            self.primary_api_domain(&config)
+        };
+        let referer = format!("https://{primary_domain}");
+        let client = self.cover_client.read().clone();
+        let response = client
+            .get(parsed_url.clone())
+            .header("user-agent", IMAGE_USER_AGENT)
+            .header("accept", IMAGE_ACCEPT)
+            .header("x-requested-with", IMAGE_REQUESTED_WITH)
+            .header("accept-language", IMAGE_ACCEPT_LANGUAGE)
+            .header("referer", referer)
+            .send()
+            .await
+            .context("在线封面请求失败")?;
+        let (data, _) =
+            decode_image_response(response, &parsed_url, MAX_COVER_RESPONSE_BYTES).await?;
+        anyhow::ensure!(!data.is_empty(), "在线封面响应为空");
+        Ok(data)
     }
 }
 
@@ -1581,22 +1683,28 @@ fn confirms_cached_image(response: &reqwest::Response, url: &Url, expected: Opti
 async fn decode_image_response(
     response: reqwest::Response,
     url: &Url,
+    max_bytes: usize,
 ) -> anyhow::Result<(Bytes, Option<String>)> {
     let status = response.status();
     if status != StatusCode::OK {
         let text =
             read_limited_text_body(response, MAX_ERROR_RESPONSE_BYTES, "图片错误响应体").await?;
-        let text: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
-        return Err(anyhow!(
-            "下载图片 {url} 失败，预料之外的状态码 {status}: {text}"
-        ));
+        let snippet: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        return Err(anyhow::Error::new(ImageHttpStatusError {
+            status,
+            url: url.to_string(),
+            snippet,
+        }));
     }
     let etag = if response.url() == url {
         strong_etag(response.headers()).map(str::to_owned)
     } else {
         None
     };
-    Ok((read_limited_image_body(response).await?, etag))
+    Ok((
+        read_limited_body(response, max_bytes, "图片响应体").await?,
+        etag,
+    ))
 }
 
 fn image_request_error(error: reqwest_middleware::Error) -> anyhow::Error {
@@ -1668,13 +1776,28 @@ async fn read_limited_text_body(
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-async fn read_limited_image_body(http_resp: reqwest::Response) -> anyhow::Result<Bytes> {
-    read_limited_body(http_resp, MAX_IMAGE_RESPONSE_BYTES, "图片响应体").await
+fn login_network_settings_unchanged(current: &Config, base: &Config) -> bool {
+    current.api_domain_mode == base.api_domain_mode
+        && current.get_api_domain() == base.get_api_domain()
+        && current.proxy_mode == base.proxy_mode
+        && current.proxy_host == base.proxy_host
+        && current.proxy_port == base.proxy_port
+        && current.bypass_proxy_when_vpn == base.bypass_proxy_when_vpn
+}
+
+fn https_only_redirect_policy(max_hops: usize) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= max_hops || attempt.url().scheme() != "https" {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 pub(super) fn timed_client_builder(total_timeout: Duration) -> reqwest::ClientBuilder {
     let connect_secs = (total_timeout.as_secs() / 2).clamp(4, 15);
-    let read_secs = total_timeout.as_secs().saturating_add(10).clamp(15, 45);
+    let read_secs = total_timeout.as_secs().clamp(5, 45);
     crate::tls::client_builder()
         .connect_timeout(Duration::from_secs(connect_secs))
         .read_timeout(Duration::from_secs(read_secs))
@@ -1715,21 +1838,42 @@ fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
 }
 
 pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
-    let builder = timed_client_builder(Duration::from_secs(120))
-        // 默认 4/8 并发下不需要每个域名保留 100 条空闲连接。
-        // VPN 切换由 set_network_vpn 重建客户端，避免复用旧路径的连接。
+    let config = app.get_config();
+    let cfg = config.read();
+    let timeout_secs = u64::from(cfg.network_timeout_secs.clamp(5, 60));
+    let connect_secs = (timeout_secs / 2).clamp(5, 15);
+    let read_idle_secs = timeout_secs.clamp(15, 60);
+    // 章节大图靠单次 chunk 空闲 read_timeout 检测死连接，不用 120s 总挂钟超时掐断弱网稳定传输的大体积长条图；
+    // 也不在同域名上叠加中间件盲重试，将重试机会直接让给 image_download 的跨备用 CDN 容灾换线。
+    let builder = crate::tls::client_builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(read_idle_secs))
+        .timeout(Duration::from_secs(600))
+        .redirect(https_only_redirect_policy(3))
         .pool_max_idle_per_host(16)
         .tcp_nodelay(true);
-    let builder = app
-        .get_config()
-        .read()
-        .apply_proxy_best_effort(builder, "JmClient图片");
+    let builder = cfg.apply_proxy_best_effort(builder, "JmClient图片");
 
-    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(2);
+    reqwest_middleware::ClientBuilder::new(builder.build().unwrap()).build()
+}
 
-    reqwest_middleware::ClientBuilder::new(builder.build().unwrap())
-        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
+pub fn create_cover_client(app: &AppHandle) -> reqwest::Client {
+    let config = app.get_config();
+    let cfg = config.read();
+    let timeout_secs = u64::from(cfg.network_timeout_secs.clamp(5, 60));
+    let connect_secs = (timeout_secs / 4).clamp(3, 6);
+    let read_secs = (timeout_secs / 2).clamp(5, 10);
+    let total_secs = timeout_secs.clamp(6, 12);
+    let builder = crate::tls::client_builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(read_secs))
+        .timeout(Duration::from_secs(total_secs))
+        .redirect(https_only_redirect_policy(3))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true);
+    cfg.apply_proxy_best_effort(builder, "JmClient在线封面")
         .build()
+        .unwrap()
 }
 
 /// 头像地址：接口通常只返回文件名（如 `u/xxx.jpg`），补全为图片域名下的完整地址；

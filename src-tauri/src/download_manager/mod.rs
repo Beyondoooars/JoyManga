@@ -164,21 +164,54 @@ impl DownloadManager {
         })
     }
 
-    /// 在“没有任何下载任务且没有归档整合进行中”时执行清理类操作
-    /// （切换书库目录、清空任务等），避免与整合的合并/删除文件交叉。
+    /// 在“没有任何活跃/封包中下载任务且没有归档整合进行中”时执行清理类操作
+    /// （恢复备份、重置设置等），自动卸载仅在内存中等待唤醒的纯 `Paused` 协程（队列快照仍保留），
+    /// 避免暂停任务阻塞整个运行期的备份恢复与设置重置。
     pub fn with_idle_downloads<T>(
         &self,
         action: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let tasks = self.download_tasks.write();
-        anyhow::ensure!(tasks.is_empty(), "仍有下载任务运行，请等待完成或取消后重试");
+        let mut tasks = self.download_tasks.write();
+        anyhow::ensure!(
+            !has_tasks_blocking_root_change(&tasks),
+            "仍有下载或封包任务正在运行，请暂停或等待完成后重试"
+        );
         if let Some(state) = self
             .app
             .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
         {
             anyhow::ensure!(!state.is_any_running(), "正在整理 CBZ，请稍候再试");
         }
+        tasks.retain(|_, task| !task.evict_if_idle_paused());
+        anyhow::ensure!(tasks.is_empty(), "仍有下载任务运行，请等待完成或取消后重试");
         action()
+    }
+
+    /// 切换书库目录后卸载不属于新根目录的纯 `Paused` 内存驻留协程（其持久化条目留在 `DownloadQueue`，切回原目录时自动恢复）。
+    pub fn evict_foreign_paused_tasks(&self, current_root: &Path) {
+        let mut tasks = self.download_tasks.write();
+        tasks.retain(|_, task| {
+            if task.settings.ensure_current_root(current_root).is_ok() {
+                true
+            } else {
+                !task.evict_if_idle_paused()
+            }
+        });
+    }
+
+    /// 正在运行、排队等待或处于封包提交阶段的活跃下载任务数（供 Android 前台服务在锁屏 WebView 冻结时自检收敛）。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn active_running_or_pending_count(&self) -> usize {
+        let tasks = self.download_tasks.read();
+        tasks
+            .values()
+            .filter(|task| {
+                is_task_state_blocking_finalize(
+                    *task.state_sender.borrow(),
+                    task.archiving_started.load(Ordering::Acquire),
+                )
+            })
+            .count()
     }
 
     pub fn restore_pending(&self) -> anyhow::Result<()> {
@@ -475,13 +508,25 @@ impl DownloadManager {
         let comic = Arc::new(comic);
         let mut seen = std::collections::HashSet::new();
         for &chapter_id in chapter_ids {
-            if !seen.insert(chapter_id)
-                || tasks.get(&chapter_id).is_some_and(|task| {
-                    matches!(*task.state_sender.borrow(), Pending | Downloading | Paused)
-                })
-            {
+            if !seen.insert(chapter_id) {
                 result.skipped += 1;
                 continue;
+            }
+            if let Some(existing_task) = tasks.get(&chapter_id) {
+                if matches!(
+                    *existing_task.state_sender.borrow(),
+                    Pending | Downloading | Paused
+                ) {
+                    if existing_task.settings == settings {
+                        result.skipped += 1;
+                    } else {
+                        result.failed.push((
+                            chapter_id,
+                            "任务属于另一书库，请切回原目录或先取消原任务".to_owned(),
+                        ));
+                    }
+                    continue;
+                }
             }
             if self.queue.foreign_unfinished(chapter_id, &settings) {
                 result.failed.push((
@@ -654,25 +699,54 @@ impl DownloadManager {
         crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
-            let tasks = self.download_tasks.write();
-            let Some(task) = tasks.get(&chapter_id) else {
-                let settings = DownloadSettings::from(&*self.app.get_config().read());
-                anyhow::ensure!(
-                    !self.queue.foreign_unfinished(chapter_id, &settings),
-                    "任务属于另一书库，请切回原目录后继续"
-                );
-                return Err(anyhow!("未找到章节ID为`{chapter_id}`的下载任务"));
-            };
-            task.settings
-                .ensure_current_root(&self.app.get_config().read().download_dir)?;
-            if let Some(state) = self
-                .app
-                .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
-            {
-                state.ensure_download_allowed(task.comic.id)?;
+            let mut tasks = self.download_tasks.write();
+            let settings = DownloadSettings::from(&*self.app.get_config().read());
+            if let Some(task) = tasks.get(&chapter_id) {
+                task.settings.ensure_current_root(&settings.download_dir)?;
+                if let Some(state) = self
+                    .app
+                    .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
+                {
+                    state.ensure_download_allowed(task.comic.id)?;
+                }
+                task.change_state(DownloadTaskState::Pending, &[DownloadTaskState::Paused]);
+                return Ok(());
             }
-            task.change_state(DownloadTaskState::Pending, &[DownloadTaskState::Paused]);
-            Ok(())
+            anyhow::ensure!(
+                !self.queue.foreign_unfinished(chapter_id, &settings),
+                "任务属于另一书库，请切回原目录后继续"
+            );
+            // 若此前因维护操作卸载过同目录的纯 Paused 内存任务，直接从持久化队列原身份重建唤醒。
+            if let Some(entry) = self.queue.entries().into_iter().find(|entry| {
+                entry.snapshot.chapter_info.chapter_id == chapter_id
+                    && entry.settings == settings
+                    && entry.snapshot.state == DownloadTaskState::Paused
+            }) {
+                if let Some(state) = self
+                    .app
+                    .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
+                {
+                    state.ensure_download_allowed(entry.snapshot.comic.id)?;
+                }
+                let task_id =
+                    uuid::Uuid::parse_str(&entry.snapshot.task_id).context("下载任务标识无效")?;
+                let mut book = (*entry.snapshot.comic).clone();
+                book.apply_download_dir(&settings)?;
+                let mut task =
+                    DownloadTask::new(self.app.clone(), Arc::new(book), chapter_id, settings)?;
+                task.task_id = task_id;
+                task.downloaded_img_count
+                    .store(entry.snapshot.downloaded_img_count, Ordering::Relaxed);
+                task.total_img_count
+                    .store(entry.snapshot.total_img_count, Ordering::Relaxed);
+                task.attempts
+                    .store(entry.snapshot.attempts.max(1), Ordering::Relaxed);
+                tasks.insert(chapter_id, task.clone());
+                drop(tasks);
+                tauri::async_runtime::spawn(task.process());
+                return Ok(());
+            }
+            Err(anyhow!("未找到章节ID为`{chapter_id}`的下载任务"))
         })
     }
 
@@ -768,6 +842,15 @@ impl DownloadManager {
             let _ = DownloadSpeedEvent { speed }.emit(&self.app);
         }
     }
+}
+
+pub(crate) fn has_tasks_blocking_root_change(tasks: &HashMap<i64, DownloadTask>) -> bool {
+    tasks.values().any(|task| {
+        is_task_state_blocking_finalize(
+            *task.state_sender.borrow(),
+            task.archiving_started.load(Ordering::Acquire),
+        )
+    })
 }
 
 fn is_task_state_blocking_finalize(state: DownloadTaskState, archiving_started: bool) -> bool {

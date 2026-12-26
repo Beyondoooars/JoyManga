@@ -74,6 +74,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             clear_logs,
             clear_cache,
             get_cache_size,
+            fetch_latest_release,
             reset_app_state,
             backup_app_data,
             restore_app_data,
@@ -105,6 +106,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             validate_download_dir,
             get_chapter_reader_data,
             get_reader_image_error,
+            close_reader_archive,
             set_network_metered,
             set_network_vpn,
             import_local_comics,
@@ -186,6 +188,14 @@ pub fn run() {
                             commands::reader_commands::serve_online_cover(&app, comic_id).await,
                         );
                     });
+                } else if let Some(avatar_path) =
+                    commands::reader_commands::parse_online_avatar_path(&request)
+                {
+                    tauri::async_runtime::spawn(async move {
+                        responder.respond(
+                            commands::reader_commands::serve_online_avatar(&app, avatar_path).await,
+                        );
+                    });
                 } else {
                     tauri::async_runtime::spawn_blocking(move || {
                         responder.respond(commands::reader_commands::serve_image(&app, request));
@@ -258,9 +268,14 @@ pub fn run() {
             let jm_client = JmClient::new(app.handle().clone());
             app.manage(jm_client);
 
-            // 启动后后台刷新最新 API 域名与 APP 接口版本号（失败静默，不阻塞启动）
+            // 启动后后台刷新最新 API 域名与 APP 接口版本号（失败静默，不阻塞启动）；
+            // Android 下先等待首份原生 VPN 状态上报（1.5s 超时兜底），避免开启系统 VPN 时首轮刷新误撞未启动的手动代理。
             let jm_client_for_refresh = app.state::<JmClient>().inner().clone();
             tauri::async_runtime::spawn(async move {
+                crate::network_state::wait_for_initial_vpn_snapshot(
+                    std::time::Duration::from_millis(1500),
+                )
+                .await;
                 jm_client_for_refresh.refresh_api_domains().await;
                 jm_client_for_refresh.refresh_app_version().await;
             });
@@ -268,6 +283,7 @@ pub fn run() {
             logger::init(app.handle())?;
             let download_manager = DownloadManager::new(app.handle().clone())?;
             app.manage(download_manager);
+            commands::screen_commands::register_global_app_handle(app.handle());
             app.state::<DownloadManager>().restore_pending()?;
 
             let window_config = app.config().app.windows.first().context("缺少主窗口配置")?;

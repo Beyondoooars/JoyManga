@@ -147,6 +147,11 @@ fn remove_library_comic_blocking(
     )
     .map_err(|err| CommandError::from("移除漫画失败", err))?;
     manager.queue.settle_archived(removal.root(), comic_id);
+    if delete_files {
+        manager
+            .queue
+            .remove_completed_for_comic(removal.root(), comic_id);
+    }
     tracing::info!(comic_id, delete_files, "移除书库记录成功");
     Ok(())
 }

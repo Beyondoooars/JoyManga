@@ -39,13 +39,11 @@ export function createNavigation(closeComicDetail: () => void) {
     return true
   }
 
-  /** 打开设置页，并记住来处以便返回键回到原页面。 */
+  /** 打开设置页，并记住来处以便返回键与顶部返回按钮回到刚离开的页面（如「我的」）。 */
   const settingsReturnTab = ref<CurrentTabName>('search')
   function openSettings() {
     if (currentTabName.value !== 'settings') {
-      // 从「我的」进设置时，来处记成「我的」的来处：返回键应先回到看设置前的页面，
-      // 而不是把用户送回「我的」再按一次才能离开。
-      settingsReturnTab.value = currentTabName.value === 'account' ? accountReturnTab.value : currentTabName.value
+      settingsReturnTab.value = currentTabName.value
     }
     closeComicDetail()
     currentTabName.value = 'settings'

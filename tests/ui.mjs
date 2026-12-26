@@ -22,10 +22,10 @@ window.fetch = (input, init) => {
     return Promise.resolve(
       new Response(
         JSON.stringify({
-          tag_name: 'v0.3.18',
-          name: 'v0.3.18',
+          tag_name: 'v0.3.32',
+          name: 'v0.3.32',
           body: '',
-          html_url: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.3.18',
+          html_url: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.3.32',
           assets: [],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -449,7 +449,15 @@ window.__uiFixtureInvoke = async (command, args) => {
     }
     return removed
   }
-  if (command === 'plugin:app|version') return '0.3.18'
+  if (command === 'plugin:app|version') return '0.3.32'
+  if (command === 'fetch_latest_release')
+    return {
+      tagName: 'v0.3.32',
+      body: '',
+      htmlUrl: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.3.32',
+      assets: [],
+    }
+  if (command === 'close_reader_archive') return null
   if (command === 'get_config') return structuredClone(config)
   if (command === 'initialize_android_storage') {
     const previousRoot = config.downloadDir
@@ -646,7 +654,15 @@ window.__uiFixtureInvoke = async (command, args) => {
           searchQuery: keyword,
           total: comics.length,
           hasMore: false,
-          content: comics.map((comic, index) => toItem(comic, index, '')),
+          content: comics
+            .map((comic, index) => toItem(comic, index, ''))
+            .filter(
+              (item) =>
+                !keyword ||
+                !comics.some((c) => c.name.includes(keyword)) ||
+                item.name.includes(keyword) ||
+                item.author.includes(keyword),
+            ),
         },
       },
       originalError: null,

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crate::disk_cache::{source_stamp, DiskCache};
 
-/// 缓存目录上限（个）。缩略图约 10~20 KB，500 张不到 10 MB。
-const MAX_ENTRIES: usize = 500;
+/// 缓存目录上限（个）。缩略图约 10~20 KB，4000 张约 50~70 MB，
+/// 避免书库超过 500 本时在 1 小时 touch 节流窗口内发生顺序扫描级联淘汰雪崩。
+const MAX_ENTRIES: usize = 4000;
 /// 每写这么多次才扫一遍目录做清理（同 page_size 的 sizes_cache），避免首次扫描书库时
 /// 每写一张缩略图就全目录扫描一次，退化为 O(N²)。
 const PRUNE_EVERY: u32 = 64;

@@ -469,3 +469,36 @@ test('hidden unknown count reflects language filtering', async () => {
   assert.equal(session.hiddenUnknownCount, 1)
   assert.equal(session.visibleCount, 1)
 })
+
+test('retryFailedStreams revives a stream interrupted mid-pagination after network recovery', async () => {
+  let failPage2 = true
+  const fetcher = async (request) => {
+    const page = request.originalPage ?? 1
+    if (page === 2 && failPage2) {
+      return {
+        original: { kind: 'error', message: '弱网暂时断流' },
+        converted: null,
+        convertedKeyword: null,
+        warnings: [],
+      }
+    }
+    return {
+      original: resultPage(range((page - 1) * 80 + 1, page * 80), page < 2, 160),
+      converted: null,
+      convertedKeyword: null,
+      warnings: [],
+    }
+  }
+  const session = new SearchSession({ keyword: '漫画', sort: 'Latest', fetcher })
+
+  await session.ensureVisible(80)
+  await session.ensureVisible(160)
+  assert.equal(session.visibleCount, 80)
+  assert.equal(session.hasRecoverableFailure, true)
+
+  failPage2 = false
+  assert.equal(session.retryFailedStreams(), true)
+  assert.equal(session.hasRecoverableFailure, false)
+  await session.ensureVisible(160)
+  assert.equal(session.visibleCount, 160)
+})
