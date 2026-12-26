@@ -34,8 +34,12 @@ function needsWindowsShell(program) {
   return process.platform === 'win32' && !/\.(exe|com)$/i.test(program)
 }
 
+function quoteForCmd(program) {
+  return needsWindowsShell(program) && /\s/.test(program) && !program.startsWith('"') ? `"${program}"` : program
+}
+
 function runOutput(program, args, options = {}) {
-  return execFileSync(program, args, {
+  return execFileSync(quoteForCmd(program), args, {
     cwd: root,
     encoding: 'utf8',
     shell: needsWindowsShell(program),
@@ -45,7 +49,7 @@ function runOutput(program, args, options = {}) {
 }
 
 function runInherit(program, args, options = {}) {
-  execFileSync(program, args, {
+  execFileSync(quoteForCmd(program), args, {
     cwd: root,
     shell: needsWindowsShell(program),
     stdio: 'inherit',
@@ -246,7 +250,15 @@ function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
 
   if (!testMode) {
     const { certSha256 } = requireReleaseSigningCredentials(root, process.env)
-    const signature = runOutput(tool('apksigner'), ['verify', '--print-certs', apkPath])
+    const apksignerJar = path.join(buildToolsDir, 'lib', 'apksigner.jar')
+    const javaBin = process.env.JAVA_HOME
+      ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
+      : process.platform === 'win32'
+        ? 'java.exe'
+        : 'java'
+    const signature = existsSync(apksignerJar)
+      ? runOutput(javaBin, ['-jar', apksignerJar, 'verify', '--print-certs', apkPath])
+      : runOutput(tool('apksigner'), ['verify', '--print-certs', apkPath])
     const actual = signature.match(/Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)/i)?.[1]?.replace(/:/g, '').toLowerCase()
     if (!actual || actual !== certSha256) {
       throw new Error('APK 签名证书 SHA-256 摘要与 ANDROID_CERT_SHA256 不符')
