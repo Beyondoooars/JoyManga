@@ -54,12 +54,13 @@ function runInherit(program, args, options = {}) {
 }
 
 function git(args, options = {}) {
-  return execFileSync('git', args, {
+  const out = execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     ...options,
-  }).trim()
+  })
+  return (out ?? '').trim()
 }
 
 function isAncestor(older, newer) {
