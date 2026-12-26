@@ -22,7 +22,11 @@
 
 # Tauri & JNI ProGuard rules
 -keep class app.tauri.** { *; }
--keep class com.joymanga.app.** { *; }
+-keep class com.joymanga.app.MainActivity { public <init>(); }
+-keep class com.joymanga.app.DownloadService { public <init>(); }
+-keep class com.joymanga.app.MainActivity$AndroidBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }
