@@ -15,6 +15,8 @@ export interface IconDef {
   tint?: readonly IconShape[]
   /** 填充图形是否覆盖整个图标；只有覆盖时才能用实心 */
   solid?: boolean
+  /** 带内部镂空或多部件图标的专用实心图形（优先于 solid + tint） */
+  solidShapes?: readonly IconShape[]
 }
 
 const defs = {
@@ -174,7 +176,41 @@ const defs = {
         },
       },
     ],
-    solid: false,
+    solid: true,
+    solidShapes: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '1.85',
+          y: '2.25',
+          width: '2.15',
+          height: '11.5',
+          rx: '0.85',
+          fill: 'currentColor',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: '5.05',
+          y: '2.25',
+          width: '2.15',
+          height: '11.5',
+          rx: '0.85',
+          fill: 'currentColor',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M8.769 3.276 L10.233 2.849 C10.657 2.725 11.1 2.968 11.225 3.392 L13.775 12.106 C13.899 12.531 13.656 12.975 13.231 13.099 L11.767 13.526 C11.343 13.65 10.9 13.407 10.775 12.983 L8.225 4.269 C8.101 3.844 8.344 3.4 8.769 3.276 Z',
+          fill: 'currentColor',
+          stroke: 'none',
+        },
+      },
+    ],
   },
   check: {
     shapes: [{ tag: 'path', attrs: { d: 'M2.75 8.5 L6.25 12 L13.25 4.5' } }],
@@ -298,7 +334,18 @@ const defs = {
         attrs: { cx: '8', cy: '8', r: '6', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
       },
     ],
-    solid: false,
+    solid: true,
+    solidShapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M8 2 A6 6 0 1 0 8 14 A6 6 0 1 0 8 2 Z M10.25 6.32 L9.12 8.95 C9.06 9.08 8.95 9.19 8.82 9.25 L6.19 10.38 C5.8 10.55 5.42 10.17 5.59 9.78 L6.72 7.15 C6.78 7.02 6.89 6.91 7.02 6.85 L9.65 5.72 C10.04 5.55 10.42 5.93 10.25 6.32 Z',
+          fill: 'currentColor',
+          'fill-rule': 'evenodd',
+          stroke: 'none',
+        },
+      },
+    ],
   },
   copy: {
     shapes: [
@@ -634,6 +681,69 @@ const defs = {
     ],
     solid: false,
   },
+  'layout-grid': {
+    shapes: [
+      { tag: 'rect', attrs: { x: '2.25', y: '2.25', width: '4.5', height: '4.5', rx: '1.1' } },
+      { tag: 'rect', attrs: { x: '9.25', y: '2.25', width: '4.5', height: '4.5', rx: '1.1' } },
+      { tag: 'rect', attrs: { x: '2.25', y: '9.25', width: '4.5', height: '4.5', rx: '1.1' } },
+      { tag: 'rect', attrs: { x: '9.25', y: '9.25', width: '4.5', height: '4.5', rx: '1.1' } },
+    ],
+    tint: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '2.25',
+          y: '2.25',
+          width: '4.5',
+          height: '4.5',
+          rx: '1.1',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: '9.25',
+          y: '2.25',
+          width: '4.5',
+          height: '4.5',
+          rx: '1.1',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: '2.25',
+          y: '9.25',
+          width: '4.5',
+          height: '4.5',
+          rx: '1.1',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: '9.25',
+          y: '9.25',
+          width: '4.5',
+          height: '4.5',
+          rx: '1.1',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: true,
+  },
   list: {
     shapes: [
       { tag: 'circle', attrs: { cx: '2.75', cy: '3.75', r: '0.55', fill: 'currentColor', stroke: 'none' } },
@@ -674,6 +784,14 @@ const defs = {
       { tag: 'path', attrs: { d: 'M10 2.25 L12.75 2.25 C13.302 2.25 13.75 2.698 13.75 3.25 L13.75 6' } },
       { tag: 'path', attrs: { d: 'M13.75 10 L13.75 12.75 C13.75 13.302 13.302 13.75 12.75 13.75 L10 13.75' } },
       { tag: 'path', attrs: { d: 'M6 13.75 L3.25 13.75 C2.698 13.75 2.25 13.302 2.25 12.75 L2.25 10' } },
+    ],
+  },
+  minimize: {
+    shapes: [
+      { tag: 'path', attrs: { d: 'M2.25 5.75 L4.75 5.75 C5.302 5.75 5.75 5.302 5.75 4.75 L5.75 2.25' } },
+      { tag: 'path', attrs: { d: 'M13.75 5.75 L11.25 5.75 C10.698 5.75 10.25 5.302 10.25 4.75 L10.25 2.25' } },
+      { tag: 'path', attrs: { d: 'M13.75 10.25 L11.25 10.25 C10.698 10.25 10.25 10.698 10.25 11.25 L10.25 13.75' } },
+      { tag: 'path', attrs: { d: 'M2.25 10.25 L4.75 10.25 C5.302 10.25 5.75 10.698 5.75 11.25 L5.75 13.75' } },
     ],
   },
   more: {
@@ -760,6 +878,19 @@ const defs = {
       { tag: 'path', attrs: { d: 'M13.75 8 A5.75 5.75 0 1 1 8 2.25 C9.6 2.25 11.1 2.9 12.25 4 L13.75 5.5' } },
       { tag: 'path', attrs: { d: 'M13.75 2.25 L13.75 5.5 L10.5 5.5' } },
     ],
+  },
+  search: {
+    shapes: [
+      { tag: 'circle', attrs: { cx: '7.25', cy: '7.25', r: '4.75' } },
+      { tag: 'line', attrs: { x1: '10.65', y1: '10.65', x2: '13.75', y2: '13.75' } },
+    ],
+    tint: [
+      {
+        tag: 'circle',
+        attrs: { cx: '7.25', cy: '7.25', r: '4.75', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
+      },
+    ],
+    solid: false,
   },
   settings: {
     shapes: [
@@ -922,6 +1053,18 @@ const defs = {
       { tag: 'path', attrs: { d: 'M5.56 10.75 A3 3 0 0 1 10.44 10.75' } },
       { tag: 'circle', attrs: { cx: '8', cy: '12.5', r: '0.55', fill: 'currentColor', stroke: 'none' } },
     ],
+    tint: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M2.05 5.75 A9 9 0 0 1 13.95 5.75 L8 12.5 Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.18',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
   },
 } as const satisfies Record<string, IconDef>
 

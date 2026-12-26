@@ -1,30 +1,49 @@
 /* ==========================================================================
-   JoyManga 设计系统 v3
-   精炼品牌方向：保留 #FB7299 粉 + #00AEEC 蓝，收敛为一套严格的设计令牌。
-   粉 = 选中态 / 主操作；蓝 = 下载与信息；其余交互尽量用中性色。
+   JoyManga 设计系统 v4
+   统一色彩、主题、字体（Google Sans + 微软雅黑/系统无衬线中文）、动效与组件原语。
+   粉 (#FB7299) = 选中态 / 主操作；青蓝 (#00AEEC) = 下载与信息；沉浸式阅读器统一深色色板。
    ========================================================================== */
 
+@font-face {
+  font-family: 'Google Sans';
+  src: url('./assets/fonts/GoogleSans-Latin-Variable.ttf') format('truetype');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  /* --- 品牌 --- */
+  /* --- 品牌粉（主操作 / 选中态） --- */
   --jm-brand: #fb7299;
   --jm-brand-hover: #ff8cb0;
   --jm-brand-press: #e45b84;
+  --jm-brand-text-deep: #d9557f;
   --jm-brand-soft: #fff0f5;
   --jm-brand-tint: rgba(251, 114, 153, 0.12);
+  --jm-brand-border: rgba(251, 114, 153, 0.32);
   --jm-brand-ring: rgba(251, 114, 153, 0.36);
+
+  /* --- 强调蓝（下载 / 传输 / 信息态） --- */
   --jm-accent: #00aeec;
+  --jm-accent-hover: #33bdec;
+  --jm-accent-press: #009cd3;
   --jm-accent-deep: #0e84b4;
   --jm-accent-soft: rgba(0, 174, 236, 0.1);
-  --jm-coin: #d99a00;
+  --jm-accent-border: rgba(0, 174, 236, 0.3);
+  --jm-accent-shadow: 0 6px 18px rgba(0, 174, 236, 0.28);
 
-  /* --- 语义色 --- */
+  /* --- 状态语义色 --- */
+  --jm-coin: #d99a00;
   --jm-success: #1f9d63;
+  --jm-success-soft: rgba(31, 157, 99, 0.12);
   --jm-warning: #d98300;
   --jm-warning-soft: rgba(217, 131, 0, 0.12);
+  --jm-warning-border: rgba(217, 131, 0, 0.28);
   --jm-danger: #de3b3b;
   --jm-danger-soft: rgba(222, 59, 59, 0.1);
+  --jm-danger-border: rgba(222, 59, 59, 0.28);
 
-  /* --- 表面与文字 --- */
+  /* --- 浅色主站表面与文字 --- */
   --jm-bg: #f5f6f8;
   --jm-surface: #ffffff;
   --jm-sunken: #f1f2f4;
@@ -34,45 +53,65 @@
   --jm-text-2: #565c66;
   --jm-text-3: #8a9099;
   --jm-text-4: #b3b8c0;
+  --jm-backdrop: rgba(15, 17, 21, 0.48);
 
-  /* --- 圆角 --- */
+  /* --- 沉浸式阅读器统一深色表面 --- */
+  --jm-reader-bg: #141518;
+  --jm-reader-bar: rgba(20, 21, 24, 0.92);
+  --jm-reader-surface: #1e2025;
+  --jm-reader-elevated: #282b32;
+  --jm-reader-hover: rgba(255, 255, 255, 0.08);
+  --jm-reader-line: rgba(255, 255, 255, 0.1);
+  --jm-reader-line-strong: rgba(255, 255, 255, 0.18);
+  --jm-reader-text: #eceef2;
+  --jm-reader-text-2: #9ba1ab;
+  --jm-reader-text-3: #686e78;
+
+  /* --- 圆角体系 --- */
   --jm-r-xs: 6px;
-  --jm-r-sm: 9px;
+  --jm-r-sm: 10px;
   --jm-r-md: 12px;
   --jm-r-lg: 16px;
   --jm-r-xl: 20px;
   --jm-r-pill: 999px;
 
-  /* --- 阴影 --- */
+  /* --- 阴影层级 --- */
   --jm-shadow-1: 0 1px 2px rgba(23, 24, 28, 0.05);
   --jm-shadow-2: 0 6px 20px rgba(23, 24, 28, 0.07);
+  --jm-shadow-dock: 0 -4px 18px rgba(23, 24, 28, 0.06);
+  --jm-shadow-modal: 0 16px 48px rgba(15, 17, 21, 0.16);
   --jm-shadow-brand: 0 8px 20px rgba(251, 114, 153, 0.24);
 
-  /* --- 字号 --- */
+  /* --- 字体与标准字阶 --- */
+  --jm-font-sans:
+    'Google Sans', 'Microsoft YaHei', '微软雅黑', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans CJK SC',
+    'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --jm-font-mono: 'Google Sans', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --jm-fs-lg: 20px;
   --jm-fs-title: 17px;
+  --jm-fs-md: 15.5px;
   --jm-fs-body: 14px;
   --jm-fs-sm: 12.5px;
-  --jm-fs-xs: 11px;
+  --jm-fs-xs: 11.5px;
+  --jm-fs-2xs: 10.5px;
 
-  /* --- 布局 --- */
+  /* --- 动效时长与曲线 --- */
+  --jm-dur-fast: 140ms;
+  --jm-dur-base: 220ms;
+  --jm-dur-slow: 280ms;
+  --jm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --jm-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* --- 布局与安全区 --- */
   --jm-gutter: 16px;
   --jm-header-h: 52px;
   --jm-nav-h: 58px;
-
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   color: var(--jm-text);
   background: var(--jm-bg);
-  font-family:
-    'Noto Sans SC',
-    'PingFang SC',
-    'Microsoft YaHei',
-    Inter,
-    'SF Pro Display',
-    system-ui,
-    -apple-system,
-    sans-serif;
+  font-family: var(--jm-font-sans);
   font-size: var(--jm-fs-body);
   line-height: 1.5;
   font-synthesis: none;
@@ -122,6 +161,10 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
+.jm-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -144,7 +187,7 @@ a:focus-visible,
 
 ::-webkit-scrollbar-thumb {
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--jm-r-pill);
   background: var(--jm-line-strong);
   background-clip: padding-box;
 }
@@ -156,7 +199,7 @@ a:focus-visible,
 
 ::selection {
   color: var(--jm-text);
-  background: rgba(251, 114, 153, 0.26);
+  background: rgba(251, 114, 153, 0.24);
 }
 
 /* ==========================================================================
@@ -178,7 +221,7 @@ a:focus-visible,
   white-space: nowrap;
 }
 
-/* 图标按钮：视觉 40，触控 44 */
+/* 图标按钮：视觉 40，触控设备 44 */
 .jm-icon-btn {
   display: inline-flex;
   width: 40px;
@@ -193,9 +236,9 @@ a:focus-visible,
   background: transparent;
   cursor: pointer;
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    transform 120ms ease;
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .jm-icon-btn:hover:not(:disabled) {
@@ -203,8 +246,9 @@ a:focus-visible,
   background: var(--jm-brand-soft);
 }
 
-.jm-icon-btn:active {
-  transform: scale(0.94);
+.jm-icon-btn:active:not(:disabled) {
+  transform: scale(0.93);
+  background: var(--jm-brand-tint);
 }
 
 .jm-icon-btn:disabled {
@@ -233,22 +277,23 @@ a:focus-visible,
   background: var(--jm-surface);
   font-size: var(--jm-fs-body);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    transform 120ms ease,
-    opacity 160ms ease;
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    opacity var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.jm-btn:hover {
+.jm-btn:hover:not(:disabled) {
   border-color: var(--jm-line-strong);
   background: var(--jm-sunken);
 }
 
-.jm-btn:active {
-  transform: scale(0.98);
+.jm-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .jm-btn.is-primary {
@@ -258,16 +303,25 @@ a:focus-visible,
   box-shadow: var(--jm-shadow-brand);
 }
 
-.jm-btn.is-primary:hover {
+.jm-btn.is-primary:hover:not(:disabled) {
   border-color: var(--jm-brand-hover);
   background: var(--jm-brand-hover);
 }
 
+.jm-btn.is-primary:active:not(:disabled) {
+  border-color: var(--jm-brand-press);
+  background: var(--jm-brand-press);
+}
+
 .jm-btn.is-ghost {
-  color: var(--jm-brand);
+  color: var(--jm-brand-text-deep);
   border-color: transparent;
   background: var(--jm-brand-soft);
   box-shadow: none;
+}
+
+.jm-btn.is-ghost:hover:not(:disabled) {
+  background: var(--jm-brand-tint);
 }
 
 .jm-btn:disabled {
@@ -278,13 +332,27 @@ a:focus-visible,
 
 /* 文本链接按钮 */
 .jm-link {
-  padding: 4px 2px;
+  padding: 6px 4px;
   color: var(--jm-text-2);
   border: 0;
+  border-radius: var(--jm-r-xs);
   background: none;
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    opacity var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.jm-link:hover {
+  color: var(--jm-brand);
+}
+
+.jm-link:active {
+  transform: scale(0.96);
+  opacity: 0.78;
 }
 
 /* 封面网格：手机上 3 列，平板自动加列 */
@@ -299,6 +367,64 @@ a:focus-visible,
     grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
     gap: 20px 14px;
   }
+}
+
+/* 统一分页条 */
+.jm-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 16px 20px;
+}
+
+.jm-pager-btn {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  color: var(--jm-text);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-surface);
+  cursor: pointer;
+  place-items: center;
+  transition:
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.jm-pager-btn:hover:not(:disabled) {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
+}
+
+.jm-pager-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.jm-pager-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .jm-pager-btn {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+.jm-pager-info {
+  min-width: 72px;
+  color: var(--jm-text-2);
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 /* 空状态 */
@@ -320,12 +446,14 @@ a:focus-visible,
   margin-bottom: 16px;
   color: var(--jm-brand);
   place-items: center;
-  border-radius: 20px;
+  border: 1px solid var(--jm-brand-tint);
+  border-radius: var(--jm-r-xl);
   background: var(--jm-brand-soft);
 }
 
 .jm-empty-icon.is-muted {
   color: var(--jm-text-3);
+  border-color: var(--jm-line);
   background: var(--jm-sunken);
 }
 
@@ -353,12 +481,35 @@ a:focus-visible,
   margin-top: 18px;
 }
 
-/* 骨架屏 */
+/* 骨架屏（GPU 合成层流光，避免每帧 background-position 重绘） */
 .jm-skeleton {
+  position: relative;
+  overflow: hidden;
   border-radius: var(--jm-r-md);
-  background: linear-gradient(90deg, #eff1f4 25%, #f7f8fa 37%, #eff1f4 63%);
-  background-size: 400% 100%;
-  animation: jm-shimmer 1.4s ease infinite;
+  background: #edf0f4;
+}
+
+.jm-skeleton::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: jm-shimmer 1.35s var(--jm-ease-in-out) infinite;
+}
+
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skeleton-cover {
+  aspect-ratio: 3 / 4;
+  border-radius: var(--jm-r-md);
 }
 
 @supports not (aspect-ratio: 3 / 4) {
@@ -368,19 +519,27 @@ a:focus-visible,
   }
 }
 
+.skeleton-line {
+  width: 86%;
+  height: 12px;
+  border-radius: var(--jm-r-xs);
+}
+
+.skeleton-line.short {
+  width: 56%;
+  height: 11px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .jm-skeleton {
-    background: #eff1f4;
+  .jm-skeleton::after {
+    display: none;
     animation: none;
   }
 }
 
 @keyframes jm-shimmer {
-  0% {
-    background-position: 100% 50%;
-  }
   100% {
-    background-position: 0 50%;
+    transform: translateX(100%);
   }
 }
 
@@ -392,4 +551,81 @@ a:focus-visible,
 
 .jm-spin {
   animation: jm-spin 0.9s linear infinite;
+}
+
+/* ==========================================================================
+   全局合成层 <Transition> 规范（仅动 opacity 与 transform）
+   ========================================================================== */
+
+/* 1. 通用淡入淡出（遮罩、启动屏） */
+.jm-fade-enter-active,
+.jm-fade-leave-active {
+  transition: opacity var(--jm-dur-base) var(--jm-ease-out);
+}
+.jm-fade-enter-from,
+.jm-fade-leave-to {
+  opacity: 0;
+}
+
+/* 2. 页面 / 标签 / 二级面板切换（微位移 + 淡入） */
+.jm-view-enter-active {
+  transition:
+    opacity var(--jm-dur-base) var(--jm-ease-out),
+    transform var(--jm-dur-base) var(--jm-ease-out);
+}
+.jm-view-leave-active {
+  transition: opacity 120ms var(--jm-ease-in-out);
+}
+.jm-view-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.jm-view-leave-to {
+  opacity: 0;
+}
+
+/* 3. 底部抽屉 / 多选底栏（底部滑入） */
+.jm-sheet-enter-active,
+.jm-sheet-leave-active {
+  transition:
+    opacity var(--jm-dur-slow) var(--jm-ease-out),
+    transform var(--jm-dur-slow) var(--jm-ease-out);
+}
+.jm-sheet-enter-from,
+.jm-sheet-leave-to {
+  opacity: 0;
+  transform: translateY(24px);
+}
+
+/* 4. 悬浮菜单 / 阅读器子面板（轻缩放淡入） */
+.jm-pop-enter-active,
+.jm-pop-leave-active {
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out);
+}
+.jm-pop-enter-from,
+.jm-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+}
+
+/* 5. 阅读器顶部与底部 HUD 悬浮栏 */
+.jm-hud-top-enter-active,
+.jm-hud-top-leave-active,
+.jm-hud-bottom-enter-active,
+.jm-hud-bottom-leave-active {
+  transition:
+    opacity 180ms var(--jm-ease-out),
+    transform 180ms var(--jm-ease-out);
+}
+.jm-hud-top-enter-from,
+.jm-hud-top-leave-to {
+  opacity: 0;
+  transform: translateY(-100%);
+}
+.jm-hud-bottom-enter-from,
+.jm-hud-bottom-leave-to {
+  opacity: 0;
+  transform: translateY(100%);
 }

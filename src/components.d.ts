@@ -17,6 +17,7 @@ declare module 'vue' {
     FavoriteButton: typeof import('./components/FavoriteButton.vue')['default']
     FavoriteUpdates: typeof import('./components/FavoriteUpdates.vue')['default']
     FloatLabelInput: typeof import('./components/FloatLabelInput.vue')['default']
+    JmBrandLogo: typeof import('./components/JmBrandLogo.vue')['default']
     JmIcon: typeof import('./components/JmIcon.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
     NAvatar: typeof import('naive-ui')['NAvatar']
