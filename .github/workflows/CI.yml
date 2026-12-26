@@ -1,7 +1,7 @@
 name: ci
 
-# main 推送的检查放在 Android Build 里，作为打包前的门禁（失败就不发版）；
-# 这里只负责 PR。两处共用 checks.yml，检查标准与本地 `pnpm check` 一致。
+# PR 只读代码检查；标准与本地 `pnpm check` 及 Android target 检查一致。
+# APK 编译、签名与 GitHub Release 发布统一在维护者本机执行。
 on:
   pull_request:
 

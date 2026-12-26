@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { parseEnv } from 'node:util'
 
-const { NDK_VERSION } = parseEnv(readFileSync(new URL('./android-toolchain.properties', import.meta.url), 'utf8'))
+const { NDK_VERSION, BUILD_TOOLS_VERSION, MIN_SDK } = parseEnv(
+  readFileSync(new URL('./android-toolchain.properties', import.meta.url), 'utf8'),
+)
 
 export function resolveAndroidToolchain(env = process.env) {
   const { platform } = process
@@ -27,7 +29,17 @@ export function resolveAndroidToolchain(env = process.env) {
     throw new Error(`Android NDK 版本与 ${NDK_VERSION} 不符，请检查 ${ndk}/source.properties`)
   }
 
+  const llvmBin = path.join(ndk, 'toolchains', 'llvm', 'prebuilt', host, 'bin')
+  const cmdExt = platform === 'win32' ? '.cmd' : ''
+  const exeExt = platform === 'win32' ? '.exe' : ''
+  const api = MIN_SDK || '24'
+  const clang = path.join(llvmBin, `aarch64-linux-android${api}-clang${cmdExt}`)
+  const clangxx = path.join(llvmBin, `aarch64-linux-android${api}-clang++${cmdExt}`)
+
   return {
+    sdk,
+    ndk,
+    buildToolsDir: path.join(sdk, 'build-tools', BUILD_TOOLS_VERSION),
     env: {
       ...env,
       ANDROID_HOME: sdk,
@@ -35,7 +47,12 @@ export function resolveAndroidToolchain(env = process.env) {
       NDK_HOME: ndk,
       ANDROID_NDK_HOME: ndk,
       ANDROID_NDK_ROOT: ndk,
+      CC_aarch64_linux_android: clang,
+      CXX_aarch64_linux_android: clangxx,
+      AR_aarch64_linux_android: path.join(llvmBin, `llvm-ar${exeExt}`),
+      RANLIB_aarch64_linux_android: path.join(llvmBin, `llvm-ranlib${exeExt}`),
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: clang,
     },
-    llvmStrip: path.join(ndk, 'toolchains', 'llvm', 'prebuilt', host, 'bin', platform === 'win32' ? 'llvm-strip.exe' : 'llvm-strip'),
+    llvmStrip: path.join(llvmBin, `llvm-strip${exeExt}`),
   }
 }

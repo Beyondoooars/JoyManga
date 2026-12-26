@@ -90,7 +90,7 @@ test('checkForUpdates selects arm64 apk and ignores pre-release older than curre
       json: async () => ({
         tag_name: 'v0.4.0',
         name: 'v0.4.0',
-        body: `修复问题\n\n<!-- JoyManga Android ${'a'.repeat(40)} 123 sha256:${'b'.repeat(64)} -->`,
+        body: `修复问题\n\n<!-- JoyManga Android ${'a'.repeat(40)} 1798274800000 sha256:${'b'.repeat(64)} -->`,
         html_url: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.4.0',
         assets: [
           { name: 'joymanga-universal.apk', browser_download_url: 'https://example.invalid/univ.apk', size: 10 },

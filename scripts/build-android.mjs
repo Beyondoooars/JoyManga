@@ -2,12 +2,14 @@ import { copyFile, mkdir, realpath, lstat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveAndroidToolchain } from './android-toolchain.mjs'
+import { loadReleaseEnv } from './release-env.mjs'
 import { createRun } from './run-command.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const compact = process.argv.includes('--test')
 const debug = compact || process.argv.includes('--debug')
 if (process.argv.slice(2).some((arg) => !['--debug', '--release', '--test'].includes(arg))) throw new Error('仅支持 --debug / --release / --test')
+if (!debug) loadReleaseEnv(root)
 const { env, llvmStrip } = resolveAndroidToolchain()
 console.log(`Android NDK: ${env.NDK_HOME}`)
 if (compact) {

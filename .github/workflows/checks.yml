@@ -1,8 +1,6 @@
 name: checks
 
-# 可复用的检查集合：PR 由 CI.yml 调用，main / 分支推送与手动打包由 Android Build
-# 在打包前调用。两处共用同一份定义，避免 PR、发版前的检查标准漂移。
-# 本地对应命令是 `pnpm check`（见 package.json 与 .githooks/pre-push）。
+# 可复用的只读代码检查集合：PR 由 CI.yml 调用，本地打包与发版前也执行同等门禁。
 on:
   workflow_call:
     inputs:
@@ -11,7 +9,6 @@ on:
         type: boolean
         default: true
 
-# 检查只读代码，不需要写权限；调用方（Android Build）的写权限不会被它继承使用。
 permissions:
   contents: read
 
@@ -50,9 +47,6 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-targets
 
-  # 桌面 clippy 不会编译 `#[cfg(target_os = "android")]` 分支。v0.3.11 后的清理
-  # 删掉了只有 Android 分支调用的函数，PR 检查全绿，main 的 Android Build 才报 E0425。
-  # 这里用与打包相同的 NDK 和 target 做一次 cargo check，让此类错误在 PR 阶段暴露。
   rust-android:
     if: ${{ inputs['android-check'] }}
     runs-on: ubuntu-latest
@@ -69,7 +63,24 @@ jobs:
           java-version: '17'
 
       - name: Setup Android NDK
-        run: bash ../scripts/setup-android-ci.sh
+        run: |
+          set -euo pipefail
+          source ../scripts/android-toolchain.properties
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "ndk;$NDK_VERSION"
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$toolchain/aarch64-linux-android${MIN_SDK}-clang"
+          {
+            echo "NDK_HOME=$ndk"
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "CC_aarch64_linux_android=$clang"
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "RANLIB_aarch64_linux_android=$toolchain/llvm-ranlib"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$clang"
+          } >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:

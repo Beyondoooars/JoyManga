@@ -7,11 +7,21 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies & build outputs
 node_modules
 dist
 dist-ssr
 src-tauri/target/
+dist-apk/
+release-notes.md
+
+# Local environment & signing credentials (never commit)
 *.local
+/.env
+/.env.*
+!/.env.release.example
+*.keystore
+*.jks
 
 # Editor directories and files
 .vscode/*
@@ -24,40 +34,13 @@ src-tauri/target/
 *.sln
 *.sw?
 
-# Auto-generated declaration files
+# Auto-generated files & unused platform assets
 src/components.d.ts
-
-# Distribution binaries
-dist-apk/
-# CI 生成的发布说明（每次构建现算，不入库）
-release-notes.md
+src-tauri/icons/ios/
 __pycache__/
 *.pyc
-docs/handoffs/
 
-# 内部文档（调研、审查、迁移记录）保留在本地，不进入公开仓库
-.internal-docs/
-
-# 运行时派生数据（书库封面缩略图缓存）
+# Runtime & temporary task caches
 .covers/
-
-# 本机环境采集 / 验证输出
 /cache/
-env-report.txt
-verify-report*.txt
-
-# 签名证书与临时脚本文档
-*.keystore
-*.jks
-
-# 本机一次性调试脚本与草稿（不随公开仓库分发）
-/clean-github-creds.bat
-/env-check.bat
-/verify-all.bat
-/新建 文本文档.txt
-
-# `pnpm gen:icons` 会同时生成 iOS 图标，本应用只发布 Android，不纳入仓库
-src-tauri/icons/ios/
-
-# 官方 APP 逆向分析产物（80MB，仅本地参考，不入库）
-.analysis/
+/agent_cache/

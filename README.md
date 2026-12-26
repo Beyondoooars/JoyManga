@@ -61,7 +61,7 @@
 ### Android 专项支持
 
 - **默认公共存储目录**：优先使用系统公共目录 `Download/JoyManga`（在权限允许的系统版本下），卸载重装不会删除已下载的漫画；也支持随时切换回应用专用目录。
-- **16 KB 页对齐与固化签名**：构建针对 `arm64-v8a` 启用 NDK `29.0.14206865` 16 KB 页对齐；官方发布包使用固定证书签名，CI 在构建时读取签名材料。新版可覆盖安装在同签名旧版上。
+- **16 KB 页对齐与固化签名**：构建针对 `arm64-v8a` 启用 NDK `29.0.14206865` 16 KB 页对齐；官方发布包使用固定证书在本机完成签名与校验，新版可直接覆盖安装在同签名旧版上。
 - **版本更新检查**：定期或手动检查 GitHub Releases 新版本，发现新版后一键跳转系统浏览器下载安装。
 
 ---
@@ -115,53 +115,50 @@
 
 ## 本地开发与构建
 
-维护者请从[项目协作指南](AGENTS.md)进入；模块归属、IPC、数据恢复路径、技术栈取舍与验收方法见[项目架构与开发指南](docs/designs/项目架构与开发指南1203.md)。
+维护者请从[项目协作指南](AGENTS.md)进入；模块归属、IPC、数据恢复路径、技术栈取舍与验收方法见[项目架构与开发指南](docs/designs/项目架构与开发指南1226.md)。
 
 ### 环境要求
 
-- **Node.js**：`26.13.1`（项目与 CI 共用 `package.json` 的运行时声明）与 **pnpm** `11.16.0`
-- **Rust**：稳定版工具链（`rustc` / `cargo`）
-- **Android 构建依赖**：Java 17、Android SDK 平台 35 与 36、Android NDK `29.0.14206865`（需 16 KB 页对齐支持）
+- **Node.js**：`26.13.1`（与 `package.json` 的运行时声明一致）与 **pnpm** `11.16.0`
+- **Rust**：稳定版工具链（`rustc` / `cargo`）及 `aarch64-linux-android` target
+- **Android 构建依赖**：Java 17、Android SDK 平台 35 与 Build-Tools `35.0.0`、Android NDK `29.0.14206865`（16 KB 页对齐）
 
 ### 常用命令
 
 ```bash
-# 1. 克隆仓库并安装前端依赖
-git clone https://github.com/Beyondoooars/JoyManga.git
-cd JoyManga
+# 1. 安装前端锁定依赖与启用本地 pre-push 钩子
 pnpm install --frozen-lockfile
+pnpm setup:hooks
 
 # 2. 启动前端开发服务器（支持在浏览器访问 /tests/ui.html 查看离线模拟界面）
 pnpm dev
 
-# 3. 运行与 GitHub Actions 一致的全量检查
-#    (eslint + node --test + vue-tsc && vite build + cargo fmt + cargo clippy + cargo test)
+# 3. 运行全量静态检查与单元测试
+#    (prettier + eslint + node --test + vue-tsc && vite build + cargo fmt + cargo clippy + cargo test)
 pnpm check
 
-# 4. 启用本地 pre-push 钩子（推送 main 前自动运行上面检查）
-pnpm setup:hooks
-
-# 5. 生成前后端 TypeScript 绑定（修改 Rust IPC 命令/事件后执行）
+# 4. 生成前后端 TypeScript 绑定（修改 Rust IPC 命令/事件后执行）
 pnpm gen:bindings
 
-# 6. 构建 Android arm64-v8a APK（Release / 轻量体积 Debug 测试包）
-pnpm build:android
-pnpm build:android:test
+# 5. 一键本地检查 + 编译打包 + APK 签名与 16 KB 对齐核验（产物输出至 dist-apk/）
+pnpm pack:local          # 正式签名 Release APK（需配置 .env.release.local）
+pnpm pack:local:test     # 调试签名小体积测试 APK（无需正式签名密码）
+
+# 6. 按需推送 main 代码到 GitHub 或一键执行版本迭代与 GitHub Release 发布
+pnpm push:main
+pnpm release:local -- patch   # 支持 patch（默认）/ minor / major / X.Y.Z / --dry-run
 ```
 
-### 自动打包与发布流程
+### 本地打包与版本发布流程
 
-每次向 `main` 分支推送代码时，GitHub Actions（[android-build.yml](.github/workflows/android-build.yml)）会执行以下流程：
+仓库采用单一 `main` 主干工作流，APK 编译、签名、校验与发布全部在维护者本机执行；GitHub Actions 仅保留只读代码检查，不产生机器人提交或云端构建产物。
 
-1. **前置检查**：先运行前端（`eslint`、`pnpm test`、`pnpm build`）与 Rust（`fmt`、`clippy`、`cargo test`）全部门禁，任意失败立即中止。
-2. **版本递增**：默认按 patch 自动递增版本并同步写入 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 与 `README.md` 版本徽章。若需升级 minor 或 major，可在提交说明末尾加一行 `Release-Bump: minor`（或 `major`），或在 Actions 面板手动运行 **Android Build** 并指定版本号。
-3. **签名构建与发布**：编译 `arm64-v8a` APK，运行 Android 状态测试，校验签名、版本、ABI、APK 与原生库的 16 KB 对齐。通过后同时写回版本提交和标签，由 `Beyondoooars` 将 APK 上传至草稿，经摘要核验后公开 Release。附件显示 `joymanga-arm64-v8a.apk`，发布说明末尾的隐藏注释记录源码提交、工作流运行编号和 APK 摘要。若主分支已前进，旧构建跳过。若版本已写回、发布中断，可在 Actions 重跑原工作流以完成同一版本。
-
-正式发布使用仓库 Actions secret `RELEASE_PUBLISH_TOKEN`。在 `Beyondoooars` 账号下创建仅授权 `Beyondoooars/JoyManga` 的细粒度令牌，赋予 Contents 读写权限，并在到期前轮换。可手动运行 **Android Build** 并勾选 `publisher_check_only`，核对维护者身份和 Git 推送通道。正式构建打包前也执行同一检查，写入之前再次核对账号。
-
-构建产物包含 APK、SHA-256、构建来源和发布说明。发布说明以较低版本的最近主线发布为起点。旧标签保留原始发布提交，改写历史后由相同文件树和提交说明定位主线上的对应提交。候选构建上传工作流产物供验收。
-
-> 版本号提交会自动推回 `origin/main`，因此本地下一次推送前需要先执行 `git pull --rebase`；也可使用 `pnpm bump <patch|minor|major|X.Y.Z>` 在本地同步版本号。
+1. **配置本机私密凭据（仅需一次）**：将正式签名证书置于已被 Git 忽略的 `src-tauri/gen/android/app/release.keystore`；将 `.env.release.example` 复制为 `.env.release.local`（同样被 Git 忽略，脚本内置防跟踪门禁），填入 `KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`、`ANDROID_CERT_SHA256` 与 `Beyondoooars` 账号下的细粒度令牌 `GH_TOKEN`（仅授权 `Beyondoooars/JoyManga` 的 Contents 读写权限）。执行 `pnpm release:check` 可秒级验证证书密码、指纹与 GitHub 发布身份。
+2. **版本迭代规范**：版本号遵循 `MAJOR.MINOR.PATCH` 语义化设计（`patch` 用于日常修复与细节优化，`minor` 用于新增功能，`major` 用于重大架构升级；次版本号与修订号均小于 1000），Android `versionCode` 按 `major * 1_000_000 + minor * 1_000 + patch` 严格单调映射。版本升级自动同步 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`tauri.properties` 与本文件徽章。
+3. **日常本地打包验收**：每次更新完代码后执行 `pnpm pack:local`（或 `pnpm pack:local:test`），自动串联 `pnpm check`、`aarch64-linux-android` 目标检查、APK 编译、Kotlin 单元测试及签名/包名/ABI/16 KB ZIP 与 ELF 段对齐校验，合格产物输出至 `dist-apk/`。
+4. **代码推送与 Release 自动发布**：
+   - 仅同步代码到 GitHub：执行 `pnpm push:main`。
+   - 发布正式新版本：先可用 `pnpm release:local -- patch --dry-run` 预览版本计划与自动生成的说明；确认无误后执行 `pnpm release:local -- patch`（或 `minor` / `major` / `X.Y.Z`）。脚本先在本地创建 `Beyondoooars` 归属的版本提交并完成签名 APK 构建与全套验包（若失败自动回滚本地未推送的版本提交），通过后原子推送 `main` 与 `vX.Y.Z` 标签，自动提取两版之间的提交生成**分类更新简介与 Commit 记录清单**，将 `joymanga-arm64-v8a.apk` 上传至 Release 草稿并核验远端 SHA-256 摘要后公开为 Latest Release。上传若因网络中断，可执行 `pnpm release:local -- retry` 幂等续传完成同一版本。
 
 ---
 

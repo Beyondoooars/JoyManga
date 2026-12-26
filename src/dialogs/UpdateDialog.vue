@@ -15,13 +15,13 @@ const {
   ignoreCurrentUpdate,
 } = useAppUpdate()
 
-// Release 正文由 scripts/release-notes.mjs 生成，是「### 新功能 / * 条目」的纯列表。
-// 这里把 markdown 记号（`###`、`*`、`**`）转成纯文本；同时兼容旧版本正文里的
-// 打包说明、对比链接与 `by @xxx in #1`，用户在旧版应用里看到的历史说明也不会露出记号。
-const notes = computed(() =>
-  releaseNotes.value
-    .split('\n')
-    .map((line) => line.trim())
+// Release 正文由 scripts/release-notes.mjs 生成，包含分类更新简介与「### 提交记录」哈希明细。
+// 手机端弹窗仅展示分类更新简介，过滤面向仓库溯源的提交记录段、Full Changelog 与旧版固定套话。
+const notes = computed(() => {
+  const rawLines = releaseNotes.value.split('\n').map((line) => line.trim())
+  const commitHeadingIndex = rawLines.findIndex((line) => /^#{1,6}\s*提交记录\s*$/.test(line))
+  const summaryLines = commitHeadingIndex >= 0 ? rawLines.slice(0, commitHeadingIndex) : rawLines
+  return summaryLines
     .filter((line) => !/^自动编译并校验签名的 Android 安装包已就绪。?$/.test(line))
     .filter((line) => !/^(\*\*)?Full Changelog(\*\*)?:/.test(line))
     .filter((line, index) => !(index === 0 && /^#{1,6}\s*JoyManga\s+v/i.test(line)))
@@ -34,8 +34,8 @@ const notes = computed(() =>
     )
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim(),
-)
+    .trim()
+})
 
 let unregisterBack: (() => void) | undefined
 

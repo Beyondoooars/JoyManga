@@ -1,6 +1,6 @@
 # JoyManga 项目协作指南
 
-JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1203.md)。
+JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1226.md)。
 
 ## 找到修改入口
 
@@ -19,10 +19,10 @@ JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [RE
 - 单话 CBZ、整本 CBZ、散图、导入记录及阅读进度均有现存用户。涉及其格式时，分别验证旧数据读取、重复执行和中断后的恢复。测试使用独立样本。
 - 配置、队列、书库目录和 WebView 阅读状态分别管理。备份、诊断与日志外发须经过各自的导出入口。提交前检查暂存区中的构建文件、签名材料和本机记录。
 
-## 检查与发布
+## 检查、本地打包与发布
 
 1. 安装锁定依赖 `pnpm install --frozen-lockfile`。运行改动所涉测试，再运行 `pnpm check`。Rust 条件编译和 Kotlin 桥接变更还须验证 Android 目标及 APK。
 2. IPC 的命令、事件或返回结构变动后执行 `pnpm gen:bindings`，检查生成差异并运行对应的前端行为测试。测试导入时同时覆盖新文件、重复打开及损坏文件。
-3. 对 Android 运行结果记录版本、ABI、WebView、页大小和测试入口。检查候选 APK 的包名、签名、版本、ABI、ZIP 对齐和每个原生库的 ELF 对齐。
-4. 用户委托实施代码改动时，默认交付到正式 Release。同步相关文档，提交本次改动并推送开发分支，核对远端提交后创建或复用 PR。需要同签名候选 APK 时，可在开发分支手动运行 Android Build，或使用 `agent/**`、`milestone/**` 分支工作流。
-5. 最终提交通过 PR 公共检查和相应验收后，自动合入 `main`。跟踪主分支发布工作流至完成，核对标签、版本提交、Release 作者和附件上传者，下载正式 APK 核验签名与 SHA-256，再回报发布链接。用户明确限定为只读审阅、指定阶段或暂缓发布时，按当次指示执行。
+3. 每次更新代码后，直接在本地完成打包与校验（已配置 `.env.release.local` 正式签名凭据时执行 `pnpm pack:local`，未配置正式签名密码时执行 `pnpm pack:local:test`），核验候选 APK 的包名、签名、版本、`arm64-v8a` ABI、16 KB ZIP 对齐和每个原生库的 16 KB ELF 对齐。对 Android 运行结果记录版本、ABI、WebView、页大小和测试入口。
+4. 仓库采用单一 `main` 主干工作流，不在本地或远端保留冗余开发分支，也不使用云端 Android 构建。代码修改并完成本地检查与打包验收后，默认仅在本地 `main` 提交，**未经用户明确指令不自动推送 GitHub、不自动发布 Release**。
+5. 当用户明确要求推送代码时，执行 `pnpm push:main` 推送至 `origin/main`；当用户明确要求发布新版本时，按 [README](README.md#本地打包与版本发布流程) 执行 `pnpm release:local -- <patch|minor|major|X.Y.Z>`，在本地完成版本递增、签名编译验包、自动生成更新简介与 Commit 记录、原子推送 `main` 与标签并公开 GitHub Release。核对版本提交、标签、Release 作者与附件上传者（均为 `Beyondoooars`）及 APK SHA-256 后回报发布链接；不得改写或覆盖历史标签与已发布 Release。
