@@ -71,8 +71,8 @@ function togglePanel(next: NonNullable<typeof panel.value>) {
 
 const bookViewerOptions: Array<{ value: BookViewer | 'default'; label: string }> = [
   { value: 'default', label: '跟随全局' },
-  { value: 'RightToLeft', label: '单页 · 右往左' },
-  { value: 'LeftToRight', label: '单页 · 左往右' },
+  { value: 'RightToLeft', label: '右往左' },
+  { value: 'LeftToRight', label: '左往右' },
   { value: 'Scroll', label: '上下滚动' },
 ]
 
@@ -680,13 +680,13 @@ onUnmounted(() => {
       </div>
       <aside v-if="panel === 'bookmarks'" class="reader-bookmarks">
         <div class="bookmark-heading">
-          本书书签
-          <span>{{ comicBookmarks.length }} 个</span>
+          书签
+          <span v-if="comicBookmarks.length">{{ comicBookmarks.length }}</span>
         </div>
-        <p v-if="!comicBookmarks.length">点击顶部书签按钮保存当前页。</p>
+        <p v-if="!comicBookmarks.length">暂无书签</p>
         <div v-for="bookmark in comicBookmarks" :key="bookmark.id" class="bookmark-row">
           <button type="button" @click="jumpToBookmark(bookmark)">
-            {{ bookmark.chapterTitle }} · 第 {{ bookmark.page }} 页
+            {{ bookmark.chapterTitle }} · P{{ bookmark.page }}
           </button>
           <button
             type="button"
@@ -699,7 +699,7 @@ onUnmounted(() => {
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
         <div class="setting-block">
-          <span class="setting-label">本书阅读方式</span>
+          <span class="setting-label">阅读方式</span>
           <div class="setting-grid" role="group" aria-label="本书阅读方式">
             <button
               v-for="opt in bookViewerOptions"
@@ -732,7 +732,6 @@ onUnmounted(() => {
       <main class="reader-body">
         <div v-if="loading" class="reader-loading">
           <n-spin size="large" />
-          <span class="reader-loading-text">正在载入章节内容...</span>
         </div>
 
         <div v-else-if="error" class="reader-error">
@@ -759,9 +758,9 @@ onUnmounted(() => {
               :class="{ 'page-sized': scrollPageStyles[index] !== undefined }"
               class="scroll-page">
               <div v-if="imageErrors.has(path)" class="image-skeleton image-error">
-                <span>第 {{ index + 1 }} 页读取失败</span>
+                <span>P{{ index + 1 }} 读取失败</span>
                 <small>{{ imageErrors.get(path) }}</small>
-                <n-button size="small" @click.stop="retryImage(path)">重新读取</n-button>
+                <n-button size="small" @click.stop="retryImage(path)">重试</n-button>
               </div>
               <img
                 v-else-if="isScrollPageMounted(index + 1)"
@@ -772,7 +771,7 @@ onUnmounted(() => {
                 @error="onScrollPageImageError(index + 1, path)"
                 :draggable="false" />
               <div v-else class="scroll-page-placeholder" aria-hidden="true">
-                <span>第 {{ index + 1 }} 页</span>
+                <span>{{ index + 1 }}</span>
               </div>
             </div>
           </div>
@@ -809,9 +808,9 @@ onUnmounted(() => {
                 "
                 @dblclick.stop="onViewerDoubleClick">
                 <div v-if="currentImagePath && imageErrors.has(currentImagePath)" class="image-skeleton image-error">
-                  <span>第 {{ currentPage }} 页读取失败</span>
+                  <span>P{{ currentPage }} 读取失败</span>
                   <small>{{ imageErrors.get(currentImagePath) }}</small>
-                  <n-button size="small" @click.stop="retryImage(currentImagePath)">重新读取</n-button>
+                  <n-button size="small" @click.stop="retryImage(currentImagePath)">重试</n-button>
                 </div>
                 <img
                   v-else-if="currentImagePath"
@@ -822,7 +821,7 @@ onUnmounted(() => {
                   @error="markImageError(currentImagePath)"
                   :draggable="false" />
                 <div v-else class="image-skeleton">
-                  <span>第 {{ currentPage }} 页 正在加载...</span>
+                  <span>{{ currentPage }}</span>
                 </div>
               </div>
             </div>
@@ -856,7 +855,7 @@ onUnmounted(() => {
               :max="chapterData.totalImages"
               :step="1"
               :tooltip="true"
-              :format-tooltip="(val: number) => `第 ${val} / ${chapterData?.totalImages || 0} 页`"
+              :format-tooltip="(val: number) => `${val} / ${chapterData?.totalImages || 0}`"
               class="page-slider"
               @update-value="onSliderUpdate" />
             <button

@@ -15,8 +15,8 @@ const message = useMessage()
 const emit = defineEmits<{ (e: 'open-login'): void }>()
 
 const sortOptions: Array<{ label: string; value: FavoriteSort }> = [
-  { label: '收藏时间', value: 'FavoriteTime' },
-  { label: '更新时间', value: 'UpdateTime' },
+  { label: '按收藏', value: 'FavoriteTime' },
+  { label: '按更新', value: 'UpdateTime' },
 ]
 
 const sortSelected = ref<FavoriteSort>('FavoriteTime')
@@ -199,20 +199,18 @@ function pickFolder(folderId: number) {
   <div class="favorite-page">
     <!-- 未登录 -->
     <div v-if="store.userProfile === undefined" class="jm-empty favorite-guest">
-      <div class="jm-empty-icon"><JmIcon name="heart" :size="29" variant="duotone" /></div>
-      <strong>登录后查看收藏</strong>
-      <p>登录即可同步你在 JM 的收藏夹，收藏状态会自动保持同步。</p>
+      <div class="jm-empty-icon"><JmIcon name="heart" :size="28" variant="duotone" /></div>
+      <strong>登录后同步收藏</strong>
       <div class="jm-empty-actions">
         <button type="button" class="jm-btn is-primary" @click="emit('open-login')">
           <JmIcon name="log-in" :size="17" />
-          立即登录
+          登录
         </button>
       </div>
-      <span class="guest-note">账号信息只保存在本机</span>
     </div>
 
     <template v-else>
-      <!-- 工具栏：收藏夹 + 排序 + 同步 -->
+      <!-- 工具栏：收藏夹（含总数） + 同步 -->
       <div class="favorite-toolbar">
         <button
           type="button"
@@ -220,9 +218,15 @@ function pickFolder(folderId: number) {
           :aria-expanded="folderMenuOpen"
           :aria-label="`收藏夹：${activeFolderLabel}`"
           @click="folderMenuOpen = !folderMenuOpen">
-          <JmIcon name="folder" :size="17" variant="duotone" />
+          <JmIcon name="folder" :size="17" variant="duotone" class="folder-icon" />
           <span class="jm-truncate">{{ activeFolderLabel }}</span>
-          <span v-if="folders.length > 0" class="folder-count">{{ folders.length }}</span>
+          <span v-if="store.getFavoriteResult" class="folder-count">{{ store.getFavoriteResult.total }}</span>
+          <JmIcon
+            v-if="folders.length > 0"
+            name="chevron-down"
+            :size="14"
+            class="folder-chevron"
+            :class="{ 'is-open': folderMenuOpen }" />
         </button>
         <button
           type="button"
@@ -309,20 +313,15 @@ function pickFolder(folderId: number) {
           v-else-if="store.getFavoriteResult && store.getFavoriteResult.list.length === 0 && pageSelected <= 1"
           class="jm-empty">
           <div class="jm-empty-icon is-muted"><JmIcon name="heart" :size="28" variant="duotone" /></div>
-          <strong>这里还没有收藏</strong>
-          <p>在漫画详情页点收藏，或到 JM 添加收藏后回来同步。</p>
+          <strong>暂无收藏</strong>
           <div class="jm-empty-actions">
             <button type="button" class="jm-btn is-ghost" :disabled="loading || syncing" @click="syncFavoriteFolder">
-              同步收藏夹
+              同步
             </button>
           </div>
         </div>
 
         <template v-else-if="store.getFavoriteResult">
-          <div class="result-head">
-            <strong>{{ activeFolderLabel }}</strong>
-            <span>{{ store.getFavoriteResult.total }} 部</span>
-          </div>
           <div class="cover-grid">
             <ComicCard
               v-for="comic in store.getFavoriteResult.list"
@@ -382,13 +381,8 @@ function pickFolder(folderId: number) {
 }
 
 .favorite-guest {
+  padding-top: calc(40px + var(--safe-top));
   background: var(--jm-surface);
-}
-
-.guest-note {
-  margin-top: 14px;
-  color: var(--jm-text-4);
-  font-size: var(--jm-fs-xs);
 }
 
 .favorite-toolbar {
@@ -396,7 +390,7 @@ function pickFolder(folderId: number) {
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
-  padding: 10px var(--jm-gutter) 8px;
+  padding: calc(10px + var(--safe-top)) var(--jm-gutter) 8px;
   background: var(--jm-surface);
 }
 
@@ -431,20 +425,30 @@ function pickFolder(folderId: number) {
   background: var(--jm-sunken);
 }
 
-.folder-trigger svg {
+.folder-icon {
   flex: 0 0 auto;
   color: var(--jm-brand);
 }
 
 .folder-count {
   margin-left: auto;
-  padding: 2px 7px;
-  color: var(--jm-text-3);
+  padding: 2px 8px;
+  color: var(--jm-brand);
   border-radius: var(--jm-r-pill);
-  background: var(--jm-sunken);
+  background: var(--jm-brand-soft);
   font-size: var(--jm-fs-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.folder-chevron {
+  flex: 0 0 auto;
+  color: var(--jm-text-3);
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.folder-chevron.is-open {
+  transform: rotate(180deg);
 }
 
 .folder-sheet {
@@ -513,14 +517,15 @@ function pickFolder(folderId: number) {
 }
 
 .sort-chip {
-  height: 34px;
-  padding: 0 13px;
+  height: 32px;
+  padding: 0 11px;
   color: var(--jm-text-2);
   border: 1px solid transparent;
   border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     color var(--jm-dur-fast) var(--jm-ease-out),
@@ -546,31 +551,6 @@ function pickFolder(folderId: number) {
 .favorite-scroll {
   background: var(--jm-bg);
   padding-bottom: 24px;
-}
-
-.result-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 12px var(--jm-gutter) 0;
-}
-
-.result-head strong {
-  overflow: hidden;
-  max-width: 70%;
-  color: var(--jm-text);
-  font-size: var(--jm-fs-title);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.result-head span {
-  color: var(--jm-brand);
-  font-size: var(--jm-fs-sm);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
 }
 
 .cover-grid {

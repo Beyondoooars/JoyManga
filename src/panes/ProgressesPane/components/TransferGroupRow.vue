@@ -44,7 +44,7 @@ function showFailures() {
         <JmIcon name="chevron-right" :size="15" class="group-chevron" :class="{ 'is-open': !!open }" />
         <span class="group-copy">
           <strong>{{ group.title }}</strong>
-          <small>队列中 {{ group.completed }}/{{ group.total }} 话完成</small>
+          <small>{{ completedTab ? `${group.completed} 话` : `${group.completed} / ${group.total} 话` }}</small>
         </span>
       </button>
       <button
@@ -53,7 +53,7 @@ function showFailures() {
         class="group-failures"
         :aria-label="`查看《${group.title}》失败的 ${group.failed} 话`"
         @click="showFailures">
-        {{ group.failed }} 话失败
+        {{ group.failed }} 失败
       </button>
     </div>
     <div v-if="open" class="group-chapters">
@@ -63,7 +63,7 @@ function showFailures() {
         type="button"
         class="group-more"
         @click="visibleLimit += GROUP_PAGE_STEP">
-        展开更多章节（剩余 {{ entries.length - visibleEntries.length }} 话）
+        展开剩余 {{ entries.length - visibleEntries.length }} 话
       </button>
     </div>
   </section>

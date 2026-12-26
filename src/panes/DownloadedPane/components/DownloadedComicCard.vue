@@ -36,8 +36,8 @@ const archiveStageLabels: Record<ArchiveStage, string> = {
 const archivingLabel = computed(() => {
   const info = archivingInfo.value
   if (!info) return ''
-  if (info.total <= 0) return '整合中'
-  return `整合中 ${Math.min(100, Math.round((info.current / info.total) * 100))}%`
+  if (info.total <= 0) return '整理中'
+  return `整理 ${Math.min(100, Math.round((info.current / info.total) * 100))}%`
 })
 
 const archivingTitle = computed(() => {
@@ -261,7 +261,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
 
       <span v-if="comic.id < 0" class="tile-origin">导入</span>
       <span v-if="archiving" class="tile-archiving" :title="archivingTitle">{{ archivingLabel }}</span>
-      <span v-else-if="archiveFailure" class="tile-archiving is-failed" :title="archiveFailureTitle">整合失败</span>
+      <span v-else-if="archiveFailure" class="tile-archiving is-failed" :title="archiveFailureTitle">整理失败</span>
 
       <span v-if="progress" class="tile-progress" aria-hidden="true">
         <span :style="{ width: `${percent}%` }"></span>

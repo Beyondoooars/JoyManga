@@ -283,21 +283,24 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   <div class="transfer-scroll">
     <div v-if="uncompletedProgresses.length === 0" class="jm-empty transfer-empty">
       <div class="jm-empty-icon is-muted"><JmIcon name="inbox" :size="28" variant="duotone" /></div>
-      <strong>队列空空如也</strong>
-      <p>在漫画详情页勾选章节，就会出现在这里。</p>
+      <strong>暂无下载任务</strong>
     </div>
 
     <template v-else>
       <div class="transfer-toolbar">
         <template v-if="selectionMode">
-          <button type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="clearSelection">
+          <button
+            type="button"
+            class="batch-btn is-neutral"
+            aria-label="退出选择"
+            :disabled="batchOperating"
+            @click="clearSelection">
             <JmIcon name="close" :size="13" />
-            退出
           </button>
-          <span class="sel-count">已选 {{ selectedIds.size }} 个</span>
+          <span class="sel-count">已选 {{ selectedIds.size }}</span>
           <button type="button" class="batch-btn is-neutral" :disabled="batchOperating" @click="toggleSelectAll">
             <JmIcon name="checks" :size="13" />
-            {{ allSelected ? '取消全选' : '全选' }}
+            {{ allSelected ? '取消' : '全选' }}
           </button>
           <button type="button" class="batch-btn is-accent" :disabled="batchOperating" @click="resumeSelected">
             <JmIcon name="play" :size="13" />
@@ -320,7 +323,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             :disabled="batchOperating"
             @click="pauseAll">
             <JmIcon name="pause" :size="13" />
-            全部暂停
+            暂停
           </button>
           <button
             v-if="hasPausedTasks && !onlyFailed"
@@ -329,7 +332,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             :disabled="batchOperating"
             @click="resumeAll">
             <JmIcon name="play" :size="13" />
-            全部继续
+            继续
           </button>
           <button
             v-if="hasFailedTasks"
@@ -346,7 +349,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             class="batch-btn"
             :aria-pressed="onlyFailed"
             @click="onlyFailed = !onlyFailed">
-            {{ onlyFailed ? '显示全部' : '只看失败' }}
+            {{ onlyFailed ? '全部' : '只看失败' }}
           </button>
           <button
             v-if="!onlyFailed"
@@ -422,21 +425,21 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 
               <div v-if="state === 'Failed'" class="task-error" @dblclick.stop @mousedown.stop @pointerdown.stop>
                 <div v-if="failure" class="task-failure-meta">{{ describeFailure(failure) }}</div>
-                <div role="status">{{ failure?.message || errorMessage || '下载失败，请重试或查看日志' }}</div>
+                <div role="status">{{ failure?.message || errorMessage || '下载失败' }}</div>
                 <div class="task-error-actions">
                   <button
                     type="button"
                     class="tiny-btn"
                     :disabled="pendingActions.has(chapterId)"
                     @click.stop="handleProgressDoubleClick(state, chapterId)">
-                    {{ pendingActions.has(chapterId) ? '正在重试…' : '重试 / 补全' }}
+                    {{ pendingActions.has(chapterId) ? '重试中…' : '重试' }}
                   </button>
                   <button
                     type="button"
                     class="tiny-btn is-ghost"
                     :disabled="pendingActions.has(chapterId)"
                     @click.stop="removeFailedTask(chapterId)">
-                    移除任务
+                    移除
                   </button>
                 </div>
               </div>

@@ -76,8 +76,7 @@ onBeforeUnmount(() => {
     <header class="explorer-header">
       <div class="explorer-title">
         <JmIcon name="layout-grid" :size="15" variant="duotone" />
-        <strong>本章页面</strong>
-        <span>共 {{ paths.length }} 页</span>
+        <strong>{{ page }} / {{ paths.length }}</strong>
       </div>
       <button type="button" class="explorer-close" aria-label="关闭页面预览" @click="emit('close')">
         <JmIcon name="close" :size="17" aria-hidden="true" />
@@ -101,7 +100,7 @@ onBeforeUnmount(() => {
               alt=""
               decoding="async"
               @error="failed.add(item.number)" />
-            <span v-else class="no-preview">无预览</span>
+            <span v-else class="no-preview">—</span>
             <span class="page-number">{{ item.number }}</span>
           </button>
         </div>

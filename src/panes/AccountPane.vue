@@ -39,6 +39,7 @@ onActivated(() => {
 const username = ref<string>(store.config?.username ?? '')
 const password = ref<string>(store.config?.password ?? '')
 const remember = ref<boolean>(username.value !== '' && password.value !== '')
+const hasSavedCredentials = computed(() => Boolean(store.config?.username || store.config?.password))
 const loggingIn = ref(false)
 const loggingOut = ref(false)
 // 会话失效或用户主动重新登录时，改显示登录表单
@@ -234,7 +235,7 @@ async function clearUsernameAndPasswordInConfig() {
                 {{ userProfile?.level_name || `Lv.${userProfile?.level}` }}
               </span>
             </div>
-            <span class="hero-uid">UID {{ userProfile?.uid }} · 云端已同步</span>
+            <span class="hero-uid">UID {{ userProfile?.uid }}</span>
           </div>
           <button type="button" class="hero-settings" aria-label="打开设置" @click="store.openSettings()">
             <JmIcon name="settings" :size="19" variant="duotone" />
@@ -255,7 +256,7 @@ async function clearUsernameAndPasswordInConfig() {
               <JmIcon name="trending-up" :size="15" class="stat-exp" />
               {{ exp.current }}
             </span>
-            <span class="stat-label">经验{{ exp.target > 0 ? ` / ${exp.target}` : '' }}</span>
+            <span class="stat-label">经验</span>
           </div>
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
@@ -263,7 +264,7 @@ async function clearUsernameAndPasswordInConfig() {
               <JmIcon name="heart" :size="15" variant="duotone" class="stat-heart" />
               {{ compactNumber(userProfile?.album_favorites ?? 0) }}
             </span>
-            <span class="stat-label">云端收藏</span>
+            <span class="stat-label">收藏</span>
           </div>
         </div>
 
@@ -271,8 +272,8 @@ async function clearUsernameAndPasswordInConfig() {
           class="exp-track"
           role="progressbar"
           :aria-valuenow="exp.percent"
-          aria-valuemin="0"
-          aria-valuemax="100"
+          :aria-valuemin="0"
+          :aria-valuemax="100"
           aria-label="等级经验">
           <span class="exp-fill" :style="{ width: `${exp.percent}%` }"></span>
         </div>
@@ -283,19 +284,17 @@ async function clearUsernameAndPasswordInConfig() {
       <button type="button" class="logout-row" :disabled="loggingIn || loggingOut" @click="handleLogout">
         <JmIcon name="log-out" :size="18" />
         <span>退出登录</span>
-        <span class="logout-note">同时清除记住的账密</span>
       </button>
     </template>
 
-    <!-- 未登录：欢迎卡 + 登录表单 + 本地入口 -->
+    <!-- 未登录：精简表单 + 设置入口 -->
     <template v-else>
       <section class="guest-hero">
         <span class="guest-mark" aria-hidden="true">
           <JmIcon name="user" :size="26" variant="duotone" />
         </span>
-        <strong>登录 JoyManga</strong>
-        <p>登录后同步云端收藏，在「发现」里一键收藏喜欢的漫画。</p>
-        <p v-if="userProfile !== undefined" class="relogin-tip">当前会话已失效，重新登录后可继续使用在线收藏。</p>
+        <strong>账号登录</strong>
+        <p v-if="userProfile !== undefined" class="relogin-tip">登录已过期，请重新登录</p>
       </section>
 
       <section class="login-card">
@@ -304,23 +303,23 @@ async function clearUsernameAndPasswordInConfig() {
           <FloatLabelInput label="密码" v-model:value="password" type="password" @keydown.enter="onLogin" />
         </div>
         <div class="login-options">
-          <n-tooltip>
-            账号与密码加密保存在本机，换设备后需重新登录
-            <template #trigger>
-              <n-checkbox v-model:checked="remember">记住我</n-checkbox>
-            </template>
-          </n-tooltip>
-          <button type="button" class="clear-cred-btn" @click="clearUsernameAndPasswordInConfig">清除保存的账密</button>
+          <n-checkbox v-model:checked="remember">记住密码</n-checkbox>
+          <button
+            v-if="hasSavedCredentials"
+            type="button"
+            class="clear-cred-btn"
+            @click="clearUsernameAndPasswordInConfig">
+            清除已存
+          </button>
         </div>
         <n-button type="primary" class="submit-login-btn" :loading="loggingIn" :disabled="loggingIn" @click="onLogin">
           <template #icon><JmIcon name="log-in" :size="18" /></template>
-          立即登录
+          登录
         </n-button>
-        <n-button v-if="loggingIn" size="small" quaternary @click="cancelLogin">取消登录</n-button>
+        <n-button v-if="loggingIn" size="small" quaternary @click="cancelLogin">取消</n-button>
         <n-button v-if="userProfile !== undefined" size="small" quaternary @click="showLoginForm = false">
-          返回我的
+          返回
         </n-button>
-        <p class="privacy-note">账号信息只保存在本机；退出登录会一并清除记住的账密。</p>
       </section>
 
       <button type="button" class="settings-row" @click="openSettings">
@@ -337,6 +336,7 @@ async function clearUsernameAndPasswordInConfig() {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding-top: var(--safe-top);
   padding-bottom: 28px;
   background: var(--jm-bg);
 }
@@ -582,13 +582,6 @@ async function clearUsernameAndPasswordInConfig() {
   cursor: wait;
 }
 
-.logout-note {
-  margin-left: auto;
-  color: var(--jm-text-4);
-  font-size: var(--jm-fs-2xs);
-  font-weight: 500;
-}
-
 .row-chevron {
   margin-left: auto;
   color: var(--jm-text-4);
@@ -684,13 +677,5 @@ async function clearUsernameAndPasswordInConfig() {
   box-shadow: 0 4px 14px rgba(251, 114, 153, 0.3);
   font-size: 15px;
   font-weight: 700;
-}
-
-.privacy-note {
-  margin: 0;
-  color: var(--jm-text-4);
-  font-size: 10.5px;
-  line-height: 1.5;
-  text-align: center;
 }
 </style>

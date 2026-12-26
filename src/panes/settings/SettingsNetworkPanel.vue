@@ -308,7 +308,7 @@ async function checkNetwork() {
     <section class="group">
       <div class="row">
         <span>域名自动更新</span>
-        <span class="row-value">{{ domainStatus ? domainStatus.message : '正在读取…' }}</span>
+        <span class="row-value">{{ domainStatus ? domainStatus.message : '自动' }}</span>
       </div>
       <button
         type="button"
@@ -317,7 +317,6 @@ async function checkNetwork() {
         @click="manualNetwork = !manualNetwork">
         <div class="nav-copy">
           <strong>手动设置线路</strong>
-          <span>加载异常时更换</span>
         </div>
         <JmIcon
           name="chevron-right"
@@ -328,26 +327,19 @@ async function checkNetwork() {
       </button>
       <div v-if="manualNetwork" class="field-stack">
         <div class="speed-test">
-          <div class="row-copy">
-            <strong>图片线路测速</strong>
-            <span>
-              每条线路先预热连接，再并发下载同一封面 {{ speedReport?.sampleRequests ?? 4 }} 次并统计实际吞吐。
-              连接或断开 VPN 后重新测速，不保证 VPN 一定提速。
-            </span>
-          </div>
-          <n-button secondary :loading="speedTesting" @click="testImageSpeed">测速全部图片线路</n-button>
+          <strong>图片测速</strong>
+          <n-button secondary size="small" :loading="speedTesting" @click="testImageSpeed">测速全部图片线路</n-button>
         </div>
         <n-alert v-if="speedError" type="error" :show-icon="false">{{ speedError }}</n-alert>
         <div v-if="speedReport" class="speed-results">
-          <p class="note">
-            {{ speedReport.vpnActive ? '测速时已识别到系统 VPN' : '测速时未识别到系统 VPN' }}；以下为本次实际结果。
-          </p>
+          <p class="note">{{ speedReport.vpnActive ? 'VPN 已开启' : '直连' }} · 本次实际结果</p>
           <div v-for="result in speedReport.results" :key="result.mode" class="speed-result">
             <span>{{ result.label }} · {{ result.domain }}</span>
             <strong v-if="result.bytesPerSecond != null">
               {{ formatSpeed(result.bytesPerSecond) }} · {{ result.elapsedMs }} ms
-              <template v-if="result.successfulSamples != null">
-                · {{ result.successfulSamples }}/{{ speedReport.sampleRequests }} 次成功
+              <template
+                v-if="result.successfulSamples != null && result.successfulSamples < speedReport.sampleRequests">
+                · {{ result.successfulSamples }}/{{ speedReport.sampleRequests }}
               </template>
             </strong>
             <span v-else class="speed-error">{{ result.error }}</span>
@@ -362,20 +354,20 @@ async function checkNetwork() {
           </n-button>
         </div>
         <div class="field">
-          <label class="field-label">漫画信息</label>
+          <label class="field-label">接口线路</label>
           <n-select v-model:value="store.config.apiDomainMode" :options="apiOptions" />
           <n-input
             v-if="store.config.apiDomainMode === 'Custom'"
             v-model:value="store.config.customApiDomain"
-            placeholder="服务器域名，不含 https://" />
+            placeholder="域名（不含 https://）" />
         </div>
         <div class="field">
-          <label class="field-label">图片下载</label>
+          <label class="field-label">图片线路</label>
           <n-select v-model:value="store.config.imageDomainMode" :options="imageOptions" />
           <n-input
             v-if="store.config.imageDomainMode === 'Custom'"
             v-model:value="store.config.customImageDomain"
-            placeholder="图片服务器域名，不含 https://" />
+            placeholder="域名（不含 https://）" />
         </div>
         <n-button secondary :loading="checking" @click="checkNetwork">
           <template #icon><JmIcon name="refresh" :size="16" aria-hidden="true" /></template>
@@ -391,11 +383,11 @@ async function checkNetwork() {
             <div>
               <strong>{{ probe.label }}</strong>
               <span>
-                {{ probe.state === 'Passed' ? '正常' : probe.state === 'Skipped' ? '未检查' : '连接异常' }}
+                {{ probe.state === 'Passed' ? '正常' : probe.state === 'Skipped' ? '跳过' : '异常' }}
                 <template v-if="probe.elapsedMs !== null">· {{ probe.elapsedMs }} ms</template>
               </span>
             </div>
-            <p>{{ probe.message }}</p>
+            <p v-if="probe.state === 'Failed'">{{ probe.message }}</p>
           </div>
         </div>
       </div>
@@ -432,12 +424,7 @@ async function checkNetwork() {
             <n-input-number v-model:value="proxyPort" :min="1" :max="65535" :precision="0" :show-button="false" />
           </div>
         </div>
-        <p class="note">
-          VPN 由系统接管流量。检测到系统 VPN
-          时，应用会暂时忽略这里的手动代理直连，避免继续连接本机代理端口导致无法联网。开 VPN
-          后仍连不上时，先用「跟随系统」或「直接连接」判断是不是线路本身的问题；设置 → 数据 → 导出诊断包
-          会记录当时是否识别到 VPN、用的是哪条线路。
-        </p>
+        <p v-if="proxyMode === 'Custom'" class="note">开启系统 VPN 时自动优先走 VPN</p>
       </div>
     </section>
   </div>
@@ -452,19 +439,26 @@ async function checkNetwork() {
   gap: 8px;
 }
 
-.speed-test,
-.speed-result {
+.speed-test {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 8px 0;
+  padding: 6px 4px;
+}
+
+.speed-test strong {
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
 }
 
 .speed-result {
+  display: flex;
   flex-direction: row;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 8px 0;
+  gap: 10px;
+  padding: 8px 4px;
   border-bottom: 1px solid var(--jm-line);
   font-size: var(--jm-fs-xs);
 }

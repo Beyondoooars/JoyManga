@@ -76,7 +76,7 @@ onMounted(() => {
 })
 
 const readingDirectionOptions = [
-  { label: '从右往左（日漫）', value: 'RightToLeft' },
+  { label: '从右往左', value: 'RightToLeft' },
   { label: '从左往右', value: 'LeftToRight' },
 ]
 const readingDirection = computed({
@@ -188,10 +188,7 @@ const readingSummary = computed(() => {
 
 <template>
   <div v-if="store.config" class="settings-page">
-    <PageHeader
-      :title="panelTitle"
-      :subtitle="openPanel === null ? '调整下载、网络与阅读习惯' : undefined"
-      @back="goBack" />
+    <PageHeader :title="panelTitle" @back="goBack" />
 
     <div class="settings-scroll">
       <!-- 一级：分类列表 -->
@@ -209,7 +206,7 @@ const readingSummary = computed(() => {
             <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>网络</strong>
-              <span>{{ domainStatus ? domainStatus.message : '正在读取线路状态…' }}</span>
+              <span>{{ domainStatus ? domainStatus.message : '自动' }}</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
@@ -228,7 +225,6 @@ const readingSummary = computed(() => {
             <span class="row-icon is-neutral"><JmIcon name="database" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>数据</strong>
-              <span>备份、缓存与诊断包</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
@@ -236,7 +232,7 @@ const readingSummary = computed(() => {
             <span class="row-icon is-neutral"><JmIcon name="info" :size="19" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>关于</strong>
-              <span>{{ appVersion ? 'v' + appVersion : 'JoyManga' }}</span>
+              <span v-if="appVersion">v{{ appVersion }}</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
@@ -250,35 +246,25 @@ const readingSummary = computed(() => {
             <PathField v-model:value="store.config.downloadDir" label="漫画书库" />
             <n-button secondary size="small" block @click="showStoragePicker = true">更改位置</n-button>
           </div>
-          <p v-if="isAndroid" class="note">公共下载书库（Download/JoyManga）卸载后保留；应用专用书库会随卸载清理。</p>
           <div v-if="isAndroid" class="row">
             <div class="row-copy">
               <strong>仅 Wi-Fi 下载</strong>
-              <span>移动数据下自动暂停下载</span>
             </div>
             <n-switch v-model:value="downloadOnlyWifi" aria-label="仅 Wi-Fi 下载" />
           </div>
           <div class="field">
-            <label class="field-label">章节并发数</label>
-            <n-slider
-              v-model:value="chapterConcurrency"
-              :min="1"
-              :max="10"
-              :step="1"
-              :marks="{ 1: '1', 2: '2', 10: '10' }" />
-            <span class="field-hint">同时下载几话。新配置默认 2；网络不稳定时调低更稳。</span>
+            <div class="field-head">
+              <label class="field-label">同时下载章节</label>
+              <span class="field-val">{{ chapterConcurrency }}</span>
+            </div>
+            <n-slider v-model:value="chapterConcurrency" :min="1" :max="10" :step="1" />
           </div>
           <div class="field">
-            <label class="field-label">单话图片并发数</label>
-            <n-slider
-              v-model:value="imgConcurrency"
-              :min="1"
-              :max="50"
-              :step="1"
-              :marks="{ 1: '1', 8: '8', 50: '50' }" />
-            <span class="field-hint">
-              同一话内同时下载几张图。所有章节共用此总上限；新配置默认 8，网络易超时时调低。
-            </span>
+            <div class="field-head">
+              <label class="field-label">单话并发图片</label>
+              <span class="field-val">{{ imgConcurrency }}</span>
+            </div>
+            <n-slider v-model:value="imgConcurrency" :min="1" :max="50" :step="1" />
           </div>
           <StorageLocationDialog v-model:show="showStoragePicker" @select="chooseDownloadDir" />
         </section>
@@ -294,16 +280,14 @@ const readingSummary = computed(() => {
           <div v-if="readingMode === 'Paginated'" class="field">
             <label class="field-label">翻页方向</label>
             <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
-            <span class="field-hint">点击左侧上一页、右侧下一页；滑动翻页跟随此方向。</span>
           </div>
           <div class="row">
-            <div class="row-copy"><strong>阅读时屏幕常亮</strong></div>
+            <div class="row-copy"><strong>屏幕常亮</strong></div>
             <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
           </div>
           <div v-if="isAndroid" class="row">
             <div class="row-copy">
               <strong>音量键翻页</strong>
-              <span>音量减为下一页</span>
             </div>
             <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
           </div>
@@ -314,24 +298,20 @@ const readingSummary = computed(() => {
       <template v-else-if="openPanel === 'about'">
         <section class="group">
           <div class="brand-row">
-            <JmBrandLogo :size="44" class="brand-mark" />
+            <JmBrandLogo :size="42" class="brand-mark" />
             <div class="brand-copy">
               <strong>JoyManga</strong>
-              <span>下载 · 归档 · 阅读</span>
+              <span v-if="appVersion" class="jm-tabular">v{{ appVersion }}</span>
             </div>
-          </div>
-          <div class="row">
-            <span>当前版本</span>
-            <span class="row-value jm-tabular">{{ appVersion ? 'v' + appVersion : '—' }}</span>
           </div>
           <div class="row">
             <span>版本更新</span>
             <div class="update-cell">
-              <span v-if="updateHasUpdate" class="update-new">发现新版 v{{ updateLatestVersion }}</span>
+              <span v-if="updateHasUpdate" class="update-new">v{{ updateLatestVersion }}</span>
               <span v-else-if="updateError" class="update-error">{{ updateError }}</span>
               <span v-else-if="!updateChecking && updateLatestVersion" class="update-ok">已是最新</span>
               <n-button v-if="updateHasUpdate" type="primary" size="small" @click="showUpdateDialog = true">
-                查看新版
+                查看
               </n-button>
               <n-button size="small" secondary :loading="updateChecking" @click="checkForUpdates(false)">
                 检查更新
@@ -341,7 +321,6 @@ const readingSummary = computed(() => {
           <button type="button" class="nav-row inner" @click="showThirdPartyNotices = true">
             <div class="nav-copy">
               <strong>开源许可</strong>
-              <span>第三方组件与许可证全文</span>
             </div>
             <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
           </button>
@@ -400,10 +379,18 @@ const readingSummary = computed(() => {
   background: var(--jm-sunken);
 }
 
-.field-hint {
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-  line-height: 1.5;
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-val {
+  color: var(--jm-brand);
+  font-size: var(--jm-fs-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .brand-row {

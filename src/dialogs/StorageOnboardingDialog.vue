@@ -100,7 +100,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
       <header class="onboarding-header">
         <h2 id="onboarding-title">
           <JmIcon name="folder-open" :size="19" variant="duotone" aria-hidden="true" />
-          选择漫画保存位置
+          选择保存位置
         </h2>
         <button class="onboarding-close" type="button" aria-label="关闭存储位置引导" @click="show = false">
           <JmIcon name="close" :size="18" aria-hidden="true" />
@@ -113,14 +113,14 @@ onBeforeUnmount(clearAuthorizationWatcher)
             公共下载（推荐）
           </h3>
           <p>
-            漫画存到
+            保存在
             <strong>Download/JoyManga</strong>
-            ：文件管理器直接可见，卸载应用不会删除漫画文件，方便备份。需要授予「所有文件访问」权限。
+            ，卸载不丢失（需授权）
           </p>
         </div>
         <div class="onboarding-option">
-          <h3>应用专用目录</h3>
-          <p>无需任何权限，但文件管理器不可见，卸载应用时会一并清空；需要长期保留时再导出到系统下载。</p>
+          <h3>应用目录</h3>
+          <p>无需权限，卸载应用时一并清除</p>
         </div>
       </div>
       <footer class="onboarding-footer">
@@ -129,16 +129,16 @@ onBeforeUnmount(clearAuthorizationWatcher)
           type="primary"
           :loading="initializing"
           @click="authorizePublicDownloads">
-          授权并使用公共下载
+          使用公共下载
         </n-button>
         <n-button
           :type="publicStorageAvailable ? 'default' : 'primary'"
           :secondary="publicStorageAvailable"
           :loading="initializing"
           @click="useAppStorage">
-          使用应用专用目录
+          使用应用目录
         </n-button>
-        <button class="onboarding-skip" type="button" :disabled="initializing" @click="show = false">暂时跳过</button>
+        <button class="onboarding-skip" type="button" :disabled="initializing" @click="show = false">跳过</button>
       </footer>
     </section>
   </n-modal>

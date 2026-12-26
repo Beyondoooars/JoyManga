@@ -99,6 +99,8 @@ const chapterInfos = computed<(ChapterInfo & { state: State })[]>(() => {
   })
 })
 
+const downloadedChapterCount = computed(() => chapterInfos.value.filter((c) => c.isDownloaded).length)
+
 /** 可手动勾选章节：未下载、未在下载中（允许失败章节重新勾选下载） */
 const selectableChapterIds = computed(() =>
   chapterInfos.value
@@ -237,6 +239,11 @@ async function copyComicDownloadDir() {
   await copyPathWithToast(comicDownloadDir, message, '已复制下载目录到剪贴板')
 }
 
+async function copyComicId() {
+  if (!store.pickedComic) return
+  await copyPathWithToast(`JM${store.pickedComic.id}`, message, '已复制 JM 号')
+}
+
 function isDownloading(state: State) {
   return state === 'Pending' || state === 'Downloading' || state === 'Paused'
 }
@@ -247,20 +254,20 @@ function isDownloading(state: State) {
     <div v-if="store.pickedComic === undefined" class="jm-empty empty-chapter">
       <div class="jm-empty-icon is-muted"><JmIcon name="book-open" :size="28" variant="duotone" /></div>
       <strong>未选择漫画</strong>
-      <p>从发现、收藏或书库选择一部漫画即可查看章节。</p>
       <div class="jm-empty-actions">
-        <button type="button" class="jm-btn is-primary" @click="handleBack">返回发现</button>
+        <button type="button" class="jm-btn is-primary" @click="handleBack">返回</button>
       </div>
     </div>
 
     <template v-else>
-      <!-- 独立紧凑顶栏：避免返回钮压在作品封面和标题之上 -->
+      <!-- 独立紧凑顶栏：只放返回与 JM 编号，不与下方卡片重复书名 -->
       <header class="chapter-topbar">
-        <button type="button" class="chapter-back-btn" title="返回列表" aria-label="返回列表" @click="handleBack">
+        <button type="button" class="chapter-back-btn" title="返回" aria-label="返回列表" @click="handleBack">
           <JmIcon name="arrow-left" :size="20" />
         </button>
-        <span class="chapter-topbar-title jm-truncate">{{ store.pickedComic.name }}</span>
-        <span class="comic-id-pill">JM{{ store.pickedComic.id }}</span>
+        <button type="button" class="comic-id-pill" title="复制 JM 号" @click="copyComicId">
+          JM{{ store.pickedComic.id }}
+        </button>
       </header>
 
       <!-- 作品信息卡 -->
@@ -274,9 +281,7 @@ function isDownloading(state: State) {
           alt=""
           referrerpolicy="no-referrer" />
         <div class="comic-meta-info">
-          <div class="comic-name-row">
-            <h2 class="comic-meta-name">{{ store.pickedComic.name }}</h2>
-          </div>
+          <h2 class="comic-meta-name">{{ store.pickedComic.name }}</h2>
 
           <div class="meta-tags">
             <button
@@ -304,21 +309,15 @@ function isDownloading(state: State) {
           </div>
 
           <div class="meta-stats-row">
-            <span class="stats-item">
+            <span v-if="!localDownloadUnknown && downloadedChapterCount > 0" class="stats-item">
+              已下载
+              <strong>{{ downloadedChapterCount }}</strong>
+              / {{ chapterInfos.length }} 话
+            </span>
+            <span v-else class="stats-item">
               共
               <strong>{{ chapterInfos.length }}</strong>
               话
-            </span>
-            <span class="dot-divider" aria-hidden="true">·</span>
-            <span v-if="localDownloadUnknown" class="stats-item">本地下载状态未知</span>
-            <span v-else class="stats-item">
-              已下载
-              <strong>{{ chapterInfos.filter((c) => c.isDownloaded).length }}</strong>
-            </span>
-            <span class="dot-divider" aria-hidden="true">·</span>
-            <span class="stats-item is-brand">
-              已选
-              <strong>{{ checkedIds.length }}</strong>
             </span>
             <n-tag
               v-if="store.isArchiving(store.pickedComic.id)"
@@ -326,7 +325,7 @@ function isDownloading(state: State) {
               size="small"
               round
               class="archiving-tag">
-              正在整合 CBZ…
+              整理中…
             </n-tag>
             <n-tag
               v-else-if="archiveFailure"
@@ -335,7 +334,7 @@ function isDownloading(state: State) {
               round
               class="archiving-tag"
               :title="archiveFailure.message">
-              整合失败 · {{ failureKindLabels[archiveFailure.kind] }}
+              整理失败 · {{ failureKindLabels[archiveFailure.kind] }}
             </n-tag>
           </div>
         </div>
@@ -344,19 +343,14 @@ function isDownloading(state: State) {
       <!-- 章节列表：虚拟滚动，几百话的漫画也只渲染可视区域 -->
       <section class="chapters-section">
         <header class="chapters-head">
-          <div class="chapters-title">
-            <strong>章节</strong>
-            <span>{{ chapterInfos.length }} 话</span>
-          </div>
-          <div class="chapters-tools">
-            <button
-              v-if="!localDownloadUnknown"
-              type="button"
-              class="select-all-chip"
-              @click="toggleSelectAllUndownloaded">
-              {{ allUndownloadedSelected ? '取消全选' : '全选未下载' }}
-            </button>
-          </div>
+          <strong class="chapters-heading">目录</strong>
+          <button
+            v-if="!localDownloadUnknown && selectableChapterIds.length > 0"
+            type="button"
+            class="select-all-chip"
+            @click="toggleSelectAllUndownloaded">
+            {{ allUndownloadedSelected ? '取消全选' : '全选' }}
+          </button>
         </header>
 
         <div class="selection-container">
@@ -375,7 +369,9 @@ function isDownloading(state: State) {
                   :disabled="store.isArchiving(store.pickedComic.id)"
                   @click="openChapterReader(item.chapterId)">
                   <span class="chapter-name">{{ item.chapterTitle }}</span>
-                  <span class="chapter-state is-done">已下载</span>
+                  <span class="chapter-state is-done" aria-label="已下载">
+                    <JmIcon name="check" :size="13" />
+                  </span>
                 </button>
                 <n-checkbox
                   v-else
@@ -387,7 +383,7 @@ function isDownloading(state: State) {
                   }">
                   <span class="chapter-name">{{ item.chapterTitle }}</span>
                   <span v-if="isDownloading(item.state)" class="chapter-state is-active">
-                    {{ item.state === 'Downloading' ? '下载中' : item.state === 'Paused' ? '已暂停' : '排队中' }}
+                    {{ item.state === 'Downloading' ? '下载中' : item.state === 'Paused' ? '暂停' : '排队' }}
                   </span>
                   <span v-else-if="item.state === 'Failed'" class="chapter-state is-failed">失败</span>
                 </n-checkbox>
@@ -432,7 +428,7 @@ function isDownloading(state: State) {
           :disabled="downloadingSelected"
           @click="downloadChapters">
           <JmIcon name="download" :size="18" />
-          <span>{{ downloadingSelected ? '正在加入…' : `下载勾选 (${checkedIds.length})` }}</span>
+          <span>{{ downloadingSelected ? '加入中…' : `下载 (${checkedIds.length})` }}</span>
         </button>
         <button
           v-else-if="hasDownloadedChapter"
@@ -449,7 +445,7 @@ function isDownloading(state: State) {
           class="dock-cta-btn is-download"
           @click="toggleSelectAllUndownloaded">
           <JmIcon name="download" :size="18" />
-          <span>选择章节下载</span>
+          <span>全选下载</span>
         </button>
       </nav>
     </template>
@@ -473,9 +469,10 @@ function isDownloading(state: State) {
 /* 独立紧凑顶栏：不遮挡下方封面卡片 */
 .chapter-topbar {
   display: flex;
-  min-height: 52px;
+  min-height: 50px;
   flex: 0 0 auto;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   padding: calc(6px + var(--safe-top)) var(--jm-gutter) 6px;
   border-bottom: 1px solid var(--jm-line);
@@ -518,17 +515,9 @@ function isDownloading(state: State) {
   }
 }
 
-.chapter-topbar-title {
-  min-width: 0;
-  flex: 1;
-  color: var(--jm-text);
-  font-size: var(--jm-fs-body);
-  font-weight: 700;
-}
-
 .comic-id-pill {
   flex: 0 0 auto;
-  padding: 2px 8px;
+  padding: 4px 10px;
   color: var(--jm-brand-text-deep);
   border: 1px solid var(--jm-brand-tint);
   border-radius: var(--jm-r-pill);
@@ -536,13 +525,15 @@ function isDownloading(state: State) {
   font-size: var(--jm-fs-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.comic-name-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+.comic-id-pill:active {
+  background: var(--jm-brand-tint);
+  transform: scale(0.95);
 }
 
 /* 底部常驻悬浮下载/阅读操作坞 */
@@ -704,14 +695,6 @@ function isDownloading(state: State) {
   font-variant-numeric: tabular-nums;
 }
 
-.stats-item.is-brand strong {
-  color: var(--jm-brand);
-}
-
-.dot-divider {
-  color: var(--jm-text-4);
-}
-
 .archiving-tag {
   margin-left: 2px;
 }
@@ -739,28 +722,10 @@ function isDownloading(state: State) {
   padding: 0 4px 10px;
 }
 
-.chapters-title {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-}
-
-.chapters-title strong {
+.chapters-heading {
   color: var(--jm-text);
   font-size: var(--jm-fs-body);
   font-weight: 700;
-}
-
-.chapters-title span {
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.chapters-tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .select-all-chip {
@@ -861,8 +826,13 @@ function isDownloading(state: State) {
 }
 
 .chapter-state.is-done {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
   color: var(--jm-accent-deep);
-  background: var(--jm-accent-soft);
+  background: transparent;
 }
 
 .chapter-state.is-active {

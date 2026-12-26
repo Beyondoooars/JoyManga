@@ -91,9 +91,6 @@ watch(coverSrc, () => {
       <span v-if="isDownloaded" class="downloaded-mark" title="已入库">
         <JmIcon name="check" :size="13" />
       </span>
-      <span v-else-if="downloadStatus === null" class="downloaded-mark is-unknown" title="本地下载状态未知">
-        本地状态未知
-      </span>
 
       <FavoriteButton
         class="cover-favorite"
@@ -116,8 +113,7 @@ watch(coverSrc, () => {
           @click.stop="store.searchKeyword(comicAuthor)">
           {{ comicAuthor }}
         </button>
-        <span v-else class="author is-muted">佚名</span>
-        <span v-if="categoryLabel()" class="dot-sep" aria-hidden="true">·</span>
+        <span v-if="comicAuthor && categoryLabel()" class="dot-sep" aria-hidden="true">·</span>
         <span v-if="categoryLabel()" class="category">{{ categoryLabel() }}</span>
         <button
           type="button"
@@ -220,14 +216,6 @@ watch(coverSrc, () => {
   pointer-events: none;
 }
 
-.downloaded-mark.is-unknown {
-  width: auto;
-  padding: 0 7px;
-  font-size: var(--jm-fs-2xs);
-  font-weight: 600;
-  background: rgba(23, 24, 28, 0.76);
-}
-
 .cover-favorite {
   position: absolute;
   top: 6px;
@@ -289,12 +277,8 @@ watch(coverSrc, () => {
   cursor: pointer;
 }
 
-.author:not(.is-muted):active {
+.author:active {
   color: var(--jm-brand);
-}
-
-.author.is-muted {
-  cursor: default;
 }
 
 .dot-sep {

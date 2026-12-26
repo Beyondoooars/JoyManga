@@ -28,9 +28,9 @@ const view = ref<DiscoverView>('weekly')
 
 const sortOptions: Array<{ label: string; value: SearchSort }> = [
   { label: '最新', value: 'Latest' },
-  { label: '最多点击', value: 'View' },
-  { label: '最多图片', value: 'Picture' },
-  { label: '最多爱心', value: 'Like' },
+  { label: '点击', value: 'View' },
+  { label: '页数', value: 'Picture' },
+  { label: '喜欢', value: 'Like' },
 ]
 
 const searchInput = ref<string>(store.searchResult?.searchQuery ?? '')
@@ -88,10 +88,6 @@ const resultWarnings = computed(() => {
   sessionVersion()
   return activeSession?.warningsList ?? []
 })
-const hiddenUnknownCount = computed(() => {
-  sessionVersion()
-  return activeSession?.hiddenUnknownCount ?? 0
-})
 const exactTotal = computed(() => {
   sessionVersion()
   return activeSession?.exactTotal ?? null
@@ -111,13 +107,10 @@ const contentTagOptions = computed(() => {
 })
 const resultSummary = computed(() => {
   if (activeSession === null) return ''
-  if (isFiltering.value) return `已筛选 ${visibleCount.value} 部`
+  if (isFiltering.value) return `${visibleCount.value} 部`
   if (exactTotal.value !== null) return `${exactTotal.value} 部`
-  return isExhausted.value ? `共 ${visibleCount.value} 部` : `至少 ${visibleCount.value} 部`
+  return isExhausted.value ? `${visibleCount.value} 部` : `${visibleCount.value}+ 部`
 })
-const pageIsPartial = computed(
-  () => pageItems.value.length > 0 && pageItems.value.length < SEARCH_PAGE_SIZE && hasNextPage.value,
-)
 
 const SEARCH_HISTORY_KEY = 'joymanga_search_history'
 const searchHistory = ref<string[]>([])
@@ -425,7 +418,7 @@ function selectContentTag(id: string) {
 }
 
 const contentTagSelectOptions = computed(() => [
-  { label: '所有标签', value: '' },
+  { label: '全部标签', value: '' },
   ...contentTagOptions.value.map((tag) => ({ label: tag.label, value: tag.id })),
 ])
 
@@ -452,8 +445,8 @@ function goToPage(page: number) {
           type="search"
           inputmode="search"
           enterkeyhint="search"
-          placeholder="搜索漫画、作者或 JM 编号"
-          aria-label="搜索漫画、作者或 JM 编号"
+          placeholder="搜索漫画、作者、JM 号"
+          aria-label="搜索漫画、作者、JM 号"
           @focus="historyOpen = true"
           @blur="historyOpen = false"
           @keydown.enter="!$event.isComposing && startSearch(searchInput, sortSelected)" />
@@ -469,10 +462,7 @@ function goToPage(page: number) {
 
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
         <div class="history-head">
-          <span>
-            <JmIcon name="history" :size="14" />
-            最近搜索
-          </span>
+          <span>最近</span>
           <button type="button" class="jm-link" @mousedown.prevent @click="clearHistory">清空</button>
         </div>
         <div class="history-chips">
@@ -500,29 +490,27 @@ function goToPage(page: number) {
       <!-- 搜索结果 -->
       <template v-else>
         <div v-if="currentSession === null" class="jm-empty">
-          <div class="jm-empty-icon"><JmIcon name="sparkle" :size="28" variant="duotone" /></div>
-          <strong>找到下一部想看的漫画</strong>
-          <p>输入标题、作者，或直接粘贴 JM 编号。</p>
+          <div class="jm-empty-icon"><JmIcon name="search" :size="26" variant="duotone" /></div>
+          <strong>输入关键词或 JM 号</strong>
         </div>
 
         <template v-else>
           <div v-if="visibleCount > 0 || isFiltering || resultWarnings.length > 0" class="result-head">
-            <div class="result-copy">
-              <strong>「{{ committedKeyword }}」</strong>
-              <span role="status">{{ resultSummary }}</span>
+            <div class="sort-bar">
+              <div class="sort-row">
+                <button
+                  v-for="option in sortOptions"
+                  :key="option.value"
+                  type="button"
+                  class="sort-chip"
+                  :class="{ 'is-active': sortSelected === option.value }"
+                  @click="changeSort(option.value)">
+                  {{ option.label }}
+                </button>
+              </div>
+              <span v-if="resultSummary" class="result-count" role="status">{{ resultSummary }}</span>
             </div>
-            <div class="sort-row">
-              <button
-                v-for="option in sortOptions"
-                :key="option.value"
-                type="button"
-                class="sort-chip"
-                :class="{ 'is-active': sortSelected === option.value }"
-                @click="changeSort(option.value)">
-                {{ option.label }}
-              </button>
-            </div>
-            <div class="filter-row" role="group" aria-label="语言筛选（本地判断）">
+            <div class="filter-row" role="group" aria-label="筛选条件">
               <button
                 v-for="option in languageFilters"
                 :key="option.value"
@@ -533,9 +521,6 @@ function goToPage(page: number) {
                 @click="changeFilters(option.value, contentTag)">
                 {{ option.label }}
               </button>
-              <span class="filter-hint">本地判断</span>
-            </div>
-            <div v-if="contentTagOptions.length > 0 || isFiltering" class="filter-row">
               <n-popselect
                 v-if="contentTagOptions.length > 0"
                 :value="contentTag?.id ?? ''"
@@ -548,17 +533,13 @@ function goToPage(page: number) {
                   type="button"
                   class="tag-select-pill"
                   :class="{ 'is-active': !!contentTag }"
-                  title="来自已加载结果的分类与标题标记"
                   aria-label="选择内容标签">
-                  <span class="jm-truncate">{{ contentTag ? `标签 · ${contentTag.label}` : '内容标签 · 全部' }}</span>
+                  <span class="jm-truncate">{{ contentTag ? contentTag.label : '标签' }}</span>
                   <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
                 </button>
               </n-popselect>
-              <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">清除筛选</button>
+              <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">重置</button>
             </div>
-            <p v-if="currentSession.streamCount > 1" class="result-warning">
-              已合并「{{ committedKeyword }}」与「{{ currentSession.convertedKeywordValue }}」两种写法
-            </p>
             <p v-for="warning in resultWarnings" :key="warning" class="result-warning">{{ warning }}</p>
           </div>
 
@@ -599,11 +580,8 @@ function goToPage(page: number) {
 
             <div v-else-if="isFiltering" class="jm-empty">
               <div class="jm-empty-icon is-muted"><JmIcon name="filter" :size="28" variant="duotone" /></div>
-              <strong v-if="isExhausted">没有符合「{{ filterLabel }}」的作品</strong>
-              <strong v-else>本页暂无符合「{{ filterLabel }}」的作品</strong>
-              <p v-if="isExhausted">「{{ committedKeyword }}」的搜索结果已到末尾，可以清除筛选查看全部。</p>
-              <p v-else>筛选只作用于已加载的结果，可以继续加载下一页。</p>
-              <p v-if="hiddenUnknownCount > 0">另有 {{ hiddenUnknownCount }} 部语言未识别，已隐藏。</p>
+              <strong v-if="isExhausted">无「{{ filterLabel }}」结果</strong>
+              <strong v-else>本页无「{{ filterLabel }}」结果</strong>
               <div class="jm-empty-actions">
                 <button v-if="!isExhausted" type="button" class="jm-btn is-primary" @click="goToPage(searchPage + 1)">
                   继续加载
@@ -614,11 +592,8 @@ function goToPage(page: number) {
 
             <div v-else class="jm-empty">
               <div class="jm-empty-icon is-muted"><JmIcon name="search" :size="28" variant="duotone" /></div>
-              <strong>没有匹配的结果</strong>
-              <p>「{{ committedKeyword }}」没有找到漫画，试试更短的关键词或换个说法。</p>
+              <strong>无匹配结果</strong>
             </div>
-
-            <p v-if="pageIsPartial && isFiltering" class="page-hint">可继续加载更多匹配的作品</p>
 
             <nav v-if="hasNextPage || searchPage > 1" class="jm-pager" aria-label="搜索结果分页">
               <button
@@ -631,7 +606,7 @@ function goToPage(page: number) {
               </button>
               <span class="jm-pager-info">
                 <template v-if="isExhausted">{{ searchPage }} / {{ pageCount }}</template>
-                <template v-else>第 {{ searchPage }} 页</template>
+                <template v-else>{{ searchPage }}</template>
               </span>
               <button
                 type="button"
@@ -662,7 +637,7 @@ function goToPage(page: number) {
   position: relative;
   z-index: 12;
   flex: 0 0 auto;
-  padding: 10px var(--jm-gutter) 8px;
+  padding: calc(10px + var(--safe-top)) var(--jm-gutter) 8px;
   background: var(--jm-surface);
 }
 
@@ -847,38 +822,30 @@ function goToPage(page: number) {
 .result-head {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px var(--jm-gutter) 12px;
+  gap: 8px;
+  padding: 8px var(--jm-gutter) 10px;
   border-bottom: 1px solid var(--jm-line);
   background: var(--jm-surface);
 }
 
-.result-copy {
+.sort-bar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.result-copy strong {
-  overflow: hidden;
-  max-width: 70%;
-  color: var(--jm-text);
-  font-size: var(--jm-fs-title);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.result-copy span {
-  color: var(--jm-brand);
-  font-size: var(--jm-fs-sm);
-  font-weight: 700;
+.result-count {
+  flex: 0 0 auto;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .sort-row {
   display: flex;
+  min-width: 0;
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -889,14 +856,14 @@ function goToPage(page: number) {
 }
 
 .sort-chip {
-  height: 32px;
+  height: 30px;
   flex: 0 0 auto;
-  padding: 0 13px;
+  padding: 0 11px;
   color: var(--jm-text-2);
   border: 1px solid transparent;
   border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -918,29 +885,30 @@ function goToPage(page: number) {
 
 .filter-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.filter-hint {
-  margin-left: 2px;
-  color: var(--jm-text-4);
-  font-size: var(--jm-fs-2xs);
+.filter-row::-webkit-scrollbar {
+  display: none;
 }
 
 .tag-select-pill {
   display: inline-flex;
-  height: 32px;
-  max-width: min(64vw, 16rem);
+  height: 30px;
+  flex: 0 0 auto;
+  max-width: min(46vw, 12rem);
   align-items: center;
-  gap: 5px;
-  padding: 0 11px 0 12px;
+  gap: 4px;
+  padding: 0 10px 0 11px;
   color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -976,13 +944,6 @@ function goToPage(page: number) {
   color: var(--jm-text-3);
   font-size: var(--jm-fs-xs);
   line-height: 1.5;
-}
-
-.page-hint {
-  padding: 0 var(--jm-gutter) 6px;
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-  text-align: center;
 }
 
 .cover-grid {

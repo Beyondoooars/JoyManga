@@ -149,7 +149,7 @@ async function createFolder() {
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <section class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
       <header class="storage-header">
-        <h2 id="storage-title">选择漫画保存位置</h2>
+        <h2 id="storage-title">选择保存目录</h2>
         <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false">
           <JmIcon name="close" :size="18" aria-hidden="true" />
         </button>
@@ -171,7 +171,7 @@ async function createFolder() {
           <n-input
             v-model:value="manualPath"
             aria-label="手动输入目录路径"
-            placeholder="粘贴绝对路径，如 /storage/emulated/0/Download"
+            placeholder="输入或粘贴路径"
             :disabled="loading || selecting || folderCreating"
             @keyup.enter="navigate(manualPath)" />
           <n-button
@@ -194,7 +194,7 @@ async function createFolder() {
             </button>
           </li>
         </ul>
-        <p v-else-if="!loading" class="storage-empty">此目录下没有子文件夹</p>
+        <p v-else-if="!loading" class="storage-empty">无子文件夹</p>
       </div>
       <footer class="storage-footer">
         <div v-if="folderInputShowing" class="storage-create">

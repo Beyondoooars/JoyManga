@@ -357,7 +357,7 @@ function confirmDeleteComics(selected: Comic[]) {
     title: `删除 ${comics.length} 本漫画`,
     content: () =>
       h('div', [
-        h('p', '仅删除库存记录，阅读进度与书签会同步清理。'),
+        h('p', '移除书库记录、阅读进度与书签'),
         h(
           NCheckbox,
           {
@@ -369,7 +369,7 @@ function confirmDeleteComics(selected: Comic[]) {
           { default: () => '同时删除本地文件' },
         ),
         deleteFiles.value
-          ? h('p', { style: 'color: var(--jm-danger); font-weight: 600; margin: 8px 0 0' }, '本地文件删除后无法恢复')
+          ? h('p', { style: 'color: var(--jm-danger); font-weight: 600; margin: 8px 0 0' }, '删除后不可恢复')
           : null,
       ]),
     positiveText: '删除',
@@ -410,10 +410,6 @@ function confirmDeleteComics(selected: Comic[]) {
   })
 }
 
-function openTransfers() {
-  store.openTransfers()
-}
-
 const pendingCount = computed(() => {
   let count = 0
   for (const progress of store.progresses.values()) {
@@ -447,6 +443,16 @@ const pendingCount = computed(() => {
           @click="store.downloadedSubTab = 'transfers'">
           传输
           <span v-if="pendingCount > 0" class="segment-badge">{{ pendingCount }}</span>
+          <span
+            v-if="
+              store.activeDownloadCount > 0 &&
+              store.downloadSpeed &&
+              !store.downloadSpeed.startsWith('0.00') &&
+              store.downloadedSubTab !== 'transfers'
+            "
+            class="segment-speed">
+            {{ store.downloadSpeed }}
+          </span>
         </button>
       </div>
       <button
@@ -467,21 +473,6 @@ const pendingCount = computed(() => {
     </div>
 
     <template v-else>
-      <!-- 正在下载提示条 -->
-      <button v-if="store.activeDownloadCount > 0" type="button" class="live-strip" @click="openTransfers">
-        <span class="live-dot" aria-hidden="true"></span>
-        <span class="live-copy">
-          正在下载
-          <strong>{{ store.activeDownloadCount }}</strong>
-          个章节
-          <em v-if="store.downloadSpeed">{{ store.downloadSpeed }}</em>
-        </span>
-        <span class="live-more">
-          <span>查看</span>
-          <JmIcon name="chevron-right" :size="14" aria-hidden="true" />
-        </span>
-      </button>
-
       <div v-if="libraryProblem && currentPageComics.length > 0" class="inline-warning" role="status">
         <JmIcon name="alert-circle" :size="17" variant="duotone" aria-hidden="true" />
         <div>{{ libraryProblem }}</div>
@@ -509,7 +500,7 @@ const pendingCount = computed(() => {
             v-model="searchQuery"
             class="search-input"
             type="search"
-            placeholder="搜索书名、作者或 JM 号"
+            placeholder="搜索书库"
             aria-label="搜索书库" />
           <button v-if="searchQuery" type="button" class="search-clear" aria-label="清空搜索" @click="searchQuery = ''">
             <JmIcon name="close" :size="14" />
@@ -580,22 +571,21 @@ const pendingCount = computed(() => {
 
       <!-- 选择模式工具条：移动端大拇指热区，极简批量删除 -->
       <div v-if="selectionMode" class="selection-bar">
-        <button type="button" class="sel-btn" @click="clearSelection">
+        <button type="button" class="sel-close" aria-label="退出选择" title="退出选择" @click="clearSelection">
           <JmIcon name="close" :size="16" />
-          退出
         </button>
-        <span class="sel-count">已选 {{ checkedIds.size }} 本</span>
+        <span class="sel-count">已选 {{ checkedIds.size }}</span>
         <button
           type="button"
           class="sel-icon"
           :aria-label="allChecked ? '取消全选' : '全选'"
           :title="allChecked ? '取消全选' : '全选'"
           @click="toggleSelectAll">
-          {{ allChecked ? '取消全选' : '全选' }}
+          {{ allChecked ? '取消' : '全选' }}
         </button>
         <button type="button" class="sel-icon is-danger" title="删除所选漫画" @click="deleteDownloadedComics">
-          <JmIcon name="trash" :size="17" />
-          删除 ({{ checkedIds.size }})
+          <JmIcon name="trash" :size="16" />
+          删除
         </button>
       </div>
 
@@ -613,19 +603,17 @@ const pendingCount = computed(() => {
           <div class="jm-empty-icon is-muted">
             <JmIcon name="archive" :size="28" variant="duotone" />
           </div>
-          <strong v-if="store.libraryRefreshError && !store.downloadedComicsLoaded">暂时无法读取书库</strong>
-          <strong v-else-if="searchQuery.trim()">没有匹配「{{ searchQuery.trim() }}」的漫画</strong>
-          <strong v-else-if="libraryFilter !== 'all'">这个筛选下还没有漫画</strong>
-          <strong v-else>书库还是空的</strong>
+          <strong v-if="store.libraryRefreshError && !store.downloadedComicsLoaded">无法读取书库</strong>
+          <strong v-else-if="searchQuery.trim()">无匹配漫画</strong>
+          <strong v-else-if="libraryFilter !== 'all'">暂无漫画</strong>
+          <strong v-else>书库为空</strong>
           <p v-if="libraryProblem">{{ libraryProblem }}</p>
-          <p v-else-if="searchQuery.trim()">试试更短的关键词，或清空搜索框。</p>
-          <template v-else-if="diagnosis">
+          <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
             <p>{{ diagnosis.message }}</p>
             <ul v-if="diagnosis.skipped.length" class="diagnosis-list">
               <li v-for="item in diagnosis.skipped" :key="item">{{ item }}</li>
             </ul>
           </template>
-          <p v-else>从「发现」下载漫画，或导入本地的 CBZ 文件。</p>
           <div class="jm-empty-actions">
             <template v-if="libraryProblem">
               <button
@@ -715,7 +703,7 @@ const pendingCount = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px var(--jm-gutter) 8px;
+  padding: calc(10px + var(--safe-top)) var(--jm-gutter) 8px;
   background: var(--jm-surface);
 }
 
@@ -783,87 +771,18 @@ const pendingCount = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.segment-speed {
+  color: var(--jm-accent-deep);
+  font-family: var(--jm-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .transfers-wrap {
   min-height: 0;
   flex: 1;
   overflow: hidden;
-}
-
-/* 下载中提示条 */
-.live-strip {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  margin: 0 var(--jm-gutter) 8px;
-  padding: 10px 13px;
-  text-align: left;
-  border: 1px solid var(--jm-accent-border);
-  border-radius: var(--jm-r-md);
-  background: linear-gradient(100deg, var(--jm-accent-soft), var(--jm-brand-soft));
-  cursor: pointer;
-  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
-}
-
-.live-strip:active {
-  transform: scale(0.99);
-}
-
-.live-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--jm-accent);
-  animation: live-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes live-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.5;
-    transform: scale(0.8);
-  }
-}
-
-.live-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: baseline;
-  gap: 4px;
-  color: var(--jm-text-2);
-  font-size: var(--jm-fs-sm);
-}
-
-.live-copy strong {
-  color: var(--jm-accent);
-  font-variant-numeric: tabular-nums;
-}
-
-.live-copy em {
-  overflow: hidden;
-  color: var(--jm-text-3);
-  font-family: var(--jm-font-mono);
-  font-size: var(--jm-fs-2xs);
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.live-more {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 2px;
-  color: var(--jm-accent-deep);
-  font-size: var(--jm-fs-sm);
-  font-weight: 700;
 }
 
 /* 诊断提示 */
@@ -1125,7 +1044,23 @@ const pendingCount = computed(() => {
   animation: filter-drop-in 160ms var(--jm-ease-out);
 }
 
-.sel-btn,
+.sel-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  color: var(--jm-text-2);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-surface);
+  cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
 .sel-icon {
   display: inline-flex;
   height: 34px;
@@ -1147,13 +1082,13 @@ const pendingCount = computed(() => {
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.sel-btn:active,
+.sel-close:active,
 .sel-icon:active:not(:disabled) {
   transform: scale(0.96);
 }
 
 .sel-count {
-  flex: 0 0 auto;
+  margin-right: auto;
   padding: 0 4px;
   color: var(--jm-brand);
   font-size: var(--jm-fs-xs);

@@ -81,37 +81,13 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
 
 <template>
   <div v-if="appReady && store.config !== undefined" class="app-shell">
-    <!-- 顶栏：品牌 + 下载状态 + 设置；二级页面自带导航，不再重复一条 -->
-    <header v-if="chromeVisible" class="app-header">
-      <button type="button" class="brand-button" title="回到发现" @click="navigateToTab('search')">
-        <JmBrandLogo :size="30" class="brand-mark" />
-        <span class="brand-title">
-          Joy
-          <span>Manga</span>
-        </span>
-      </button>
-
-      <div class="header-tools">
-        <button
-          v-if="store.activeDownloadCount > 0"
-          type="button"
-          class="download-chip"
-          :aria-label="`${store.activeDownloadCount} 个章节正在下载，查看传输`"
-          @click="store.openTransfers()">
-          <JmIcon name="download" :size="15" />
-          <span class="download-chip-count">{{ store.activeDownloadCount }}</span>
-          <span v-if="store.downloadSpeed" class="download-chip-speed">{{ store.downloadSpeed }}</span>
-        </button>
-      </div>
-    </header>
-
     <n-alert
       v-if="store.config?.apiDomainMigrationPending"
       class="shell-alert"
       type="warning"
       closable
       @close="store.config.apiDomainMigrationPending = false">
-      已保留升级前的线路设置，可在设置 → 网络中核对。
+      已保留原线路设置
     </n-alert>
 
     <main class="app-body">
@@ -188,23 +164,16 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   </div>
 
   <div v-else-if="initializationError" class="app-loading" role="alert">
-    <JmBrandLogo :size="72" class="loading-logo" />
+    <JmBrandLogo :size="68" class="loading-logo" />
     <div class="loading-copy">
-      <strong>应用初始化失败</strong>
+      <strong>初始化失败</strong>
       <span>{{ initializationError }}</span>
     </div>
     <n-button type="primary" :loading="initializing" @click="initializeApp">重试</n-button>
   </div>
 
   <div v-else class="app-loading" aria-live="polite">
-    <JmBrandLogo :size="72" class="loading-logo is-pulsing" />
-    <div class="loading-copy">
-      <strong>
-        Joy
-        <span>Manga</span>
-      </strong>
-      <span>正在加载精彩漫库…</span>
-    </div>
+    <JmBrandLogo :size="68" class="loading-logo is-pulsing" />
     <div class="loading-bar"><i></i></div>
   </div>
 </template>
@@ -228,103 +197,9 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   }
 }
 
-/* 顶栏：52px，随状态栏安全区内缩 */
-.app-header {
-  display: flex;
-  height: calc(var(--jm-header-h) + var(--safe-top));
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: var(--safe-top) calc(var(--jm-gutter) - 4px) 0 calc(var(--jm-gutter) - 4px);
-  border-bottom: 1px solid var(--jm-line);
-  background: var(--jm-surface);
-}
-
-.brand-button {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 9px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: var(--jm-r-md);
-  background: transparent;
-  cursor: pointer;
-  transition:
-    background-color var(--jm-dur-fast) var(--jm-ease-out),
-    transform var(--jm-dur-fast) var(--jm-ease-out);
-}
-
-.brand-button:active {
-  background: var(--jm-sunken);
-  transform: scale(0.97);
-}
-
-.brand-mark {
-  border-radius: 8px;
-  box-shadow: var(--jm-shadow-1);
-}
-
-.brand-title {
-  color: var(--jm-text);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.brand-title span {
-  color: var(--jm-brand);
-}
-
-.header-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* 下载中的常驻胶囊：点击直达传输页 */
-.download-chip {
-  display: inline-flex;
-  height: 34px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 11px;
-  color: var(--jm-accent-deep);
-  border: 1px solid var(--jm-accent-border);
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-accent-soft);
-  font-size: var(--jm-fs-sm);
-  font-weight: 700;
-  cursor: pointer;
-  transition:
-    background-color var(--jm-dur-fast) var(--jm-ease-out),
-    transform var(--jm-dur-fast) var(--jm-ease-out);
-}
-
-.download-chip:active {
-  background: rgba(0, 174, 236, 0.18);
-  transform: scale(0.96);
-}
-
-.download-chip-count {
-  font-variant-numeric: tabular-nums;
-}
-
-.download-chip-speed {
-  max-width: 92px;
-  overflow: hidden;
-  color: var(--jm-accent-deep);
-  font-family: var(--jm-font-mono);
-  font-size: var(--jm-fs-2xs);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .shell-alert {
   flex: 0 0 auto;
+  padding-top: calc(8px + var(--safe-top));
   border-radius: 0;
 }
 

@@ -5,13 +5,7 @@ import { commands } from '../bindings.ts'
 import type { DailyCheckInRecordDay, DailyCheckInState } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
-import {
-  WEEKDAY_LABELS,
-  buildCalendarWeeks,
-  isSignedToday,
-  isTodayDate,
-  monthlyCheckInText,
-} from '../utils/dailyCheckIn.ts'
+import { WEEKDAY_LABELS, buildCalendarWeeks, isSignedToday, isTodayDate } from '../utils/dailyCheckIn.ts'
 import JmIcon from './JmIcon.vue'
 
 const store = useStore()
@@ -30,7 +24,9 @@ const uid = computed(() => store.userProfile?.uid)
 const sessionKey = computed(() => (uid.value === undefined ? '' : `${uid.value}\u0000${store.sessionEpoch}`))
 const signing = computed(() => sessionKey.value !== '' && signingKey.value === sessionKey.value)
 const signedToday = computed(() => isSignedToday(state.value))
-const progressText = computed(() => monthlyCheckInText(state.value))
+const progressText = computed(() =>
+  state.value && state.value.elapsedDays > 0 ? `${state.value.signedDays} / ${state.value.elapsedDays} 天` : '',
+)
 /** 接口的「周」分组不一定整周，铺进网格前按真实星期重新对齐 */
 const calendarWeeks = computed(() => buildCalendarWeeks(state.value))
 /** 接口给的是 "33.33%" 之类的字符串，原样喂给进度条宽度前先夹到 0–100 */
@@ -196,15 +192,13 @@ function dayClass(day: DailyCheckInRecordDay) {
         <div class="check-in-bonus-legend">
           <span>
             <JmIcon name="coin" :size="13" variant="duotone" />
-            连签 3 天
+            3 天
             <template v-if="state.threeDaysCoin">+{{ state.threeDaysCoin }}</template>
-            <template v-if="state.threeDaysExp">/{{ state.threeDaysExp }} exp</template>
           </span>
           <span>
             <JmIcon name="trending-up" :size="13" />
-            连签 7 天
+            7 天
             <template v-if="state.sevenDaysCoin">+{{ state.sevenDaysCoin }}</template>
-            <template v-if="state.sevenDaysExp">/{{ state.sevenDaysExp }} exp</template>
           </span>
         </div>
       </div>
@@ -216,7 +210,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         :loading="signing"
         :disabled="loading || signing || signedToday"
         @click="signIn">
-        {{ signedToday ? '今日已签到' : '立即签到' }}
+        {{ signedToday ? '已签到' : '签到' }}
       </n-button>
     </template>
   </section>

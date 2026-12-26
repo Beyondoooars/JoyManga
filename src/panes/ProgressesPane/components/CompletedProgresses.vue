@@ -37,16 +37,15 @@ async function showComicDir(comic: Comic) {
   <div class="completed-pane">
     <div v-if="chapterCount === 0" class="jm-empty transfer-empty">
       <div class="jm-empty-icon is-muted"><JmIcon name="circle-check" :size="28" variant="duotone" /></div>
-      <strong>暂无已完成任务</strong>
-      <p>下载完成的章节会保留在这里，方便回看。</p>
+      <strong>暂无完成记录</strong>
     </div>
 
     <template v-else>
       <div class="completed-head">
-        <span>共 {{ chapterCount }} 个已完成章节</span>
+        <span>{{ chapterCount }} 话</span>
         <button type="button" class="clear-btn" @click="clearCompleted">
           <JmIcon name="trash" :size="13" />
-          清空记录
+          清空
         </button>
       </div>
 

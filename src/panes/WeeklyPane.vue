@@ -170,14 +170,9 @@ async function getWeekly() {
 </script>
 
 <template>
-  <section class="weekly" aria-labelledby="weekly-heading">
+  <section class="weekly" aria-label="每周必看">
     <!-- 加载中 -->
     <div v-if="infoLoading" class="weekly-shell">
-      <div class="weekly-head">
-        <div class="weekly-title">
-          <h2 id="weekly-heading">每周必看</h2>
-        </div>
-      </div>
       <div class="cover-grid">
         <div v-for="n in 6" :key="n" class="skeleton-card">
           <div class="jm-skeleton skeleton-cover"></div>
@@ -190,8 +185,7 @@ async function getWeekly() {
     <!-- 不可用 -->
     <div v-else-if="infoUnavailable" class="jm-empty">
       <div class="jm-empty-icon is-muted"><JmIcon name="compass" :size="28" variant="duotone" /></div>
-      <strong>本周榜单还没准备好</strong>
-      <p>新的精选内容稍后上线，先去搜索想看的漫画吧。</p>
+      <strong>暂无榜单</strong>
       <div class="jm-empty-actions">
         <button type="button" class="jm-btn" @click="initWeeklyInfo">重新加载</button>
       </div>
@@ -199,17 +193,16 @@ async function getWeekly() {
 
     <div v-else-if="weeklyInfo !== undefined" class="weekly-shell">
       <header class="weekly-head">
-        <div class="weekly-title">
-          <h2 id="weekly-heading">每周必看</h2>
+        <div class="weekly-filters">
           <n-popselect v-model:value="selectedIssueId" :options="issueOptions" trigger="click" size="small" scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单期数">
-              <span>{{ activeIssueLabel || '选择期数' }}</span>
+              <span>{{ activeIssueLabel || '期数' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
           </n-popselect>
           <n-popselect v-model:value="selectedTypeId" :options="typeOptions" trigger="click" size="small" scrollable>
             <button type="button" class="issue-select" aria-label="选择榜单分类">
-              <span>{{ activeTypeLabel || '选择分类' }}</span>
+              <span>{{ activeTypeLabel || '分类' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
           </n-popselect>
@@ -221,7 +214,7 @@ async function getWeekly() {
           aria-label="刷新榜单"
           title="刷新榜单"
           @click="getWeekly">
-          <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
+          <JmIcon name="refresh" :size="18" :class="{ 'jm-spin': loading }" />
         </button>
       </header>
 
@@ -246,7 +239,6 @@ async function getWeekly() {
         <div v-if="store.getWeeklyResult.list.length === 0" class="jm-empty">
           <div class="jm-empty-icon is-muted"><JmIcon name="inbox" :size="28" variant="duotone" /></div>
           <strong>该期该分类暂无内容</strong>
-          <p>可选择其他期数或分类。</p>
         </div>
         <div v-else class="cover-grid">
           <ComicCard
@@ -282,31 +274,21 @@ async function getWeekly() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px var(--jm-gutter) 8px;
+  gap: 8px;
+  padding: 4px var(--jm-gutter) 8px;
 }
 
-.weekly-title {
+.weekly-filters {
   display: flex;
   min-width: 0;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-}
-
-.weekly-title h2 {
-  margin: 0;
-  color: var(--jm-text);
-  font-size: var(--jm-fs-title);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.25;
+  gap: 7px;
 }
 
 /* 期数选择：小框点开后弹层可上下滑动 */
 .issue-select {
   display: inline-flex;
-  height: 30px;
+  height: 32px;
   max-width: 100%;
   align-items: center;
   align-self: center;

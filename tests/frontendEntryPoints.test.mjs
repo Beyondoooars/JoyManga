@@ -1698,11 +1698,18 @@ test('ComicCard resolves null download state from store once library loads', asy
       state.applyConfig(config, true)
     },
   })
-  assert.match(textOf(root), /本地状态未知/)
+  const quickBtn = () => find(root, (el) => el.type === 'button' && el.props.class === 'quick-download')
+  assert.doesNotMatch(textOf(root), /本地状态未知/)
+  assert.equal(quickBtn().props.disabled, true)
+  assert.equal(quickBtn().props.title, '本地下载状态未知')
+  assert.equal(
+    find(root, (el) => el.props.class === 'downloaded-mark'),
+    undefined,
+  )
   await store.refreshDownloadedComics()
   await nextTick()
-  assert.doesNotMatch(textOf(root), /本地状态未知/)
-  assert.equal(find(root, (el) => el.type === 'button' && el.props.class === 'quick-download').props.title, '已入库')
+  assert.ok(find(root, (el) => el.props.class === 'downloaded-mark'))
+  assert.equal(quickBtn().props.title, '已入库')
 })
 
 test('SearchPane clears epochStaleWhileInactive on startSearch to avoid duplicate request on activation', async (t) => {

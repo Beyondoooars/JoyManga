@@ -26,12 +26,12 @@ const advancedData = ref(false)
 // 与后端 LogLevel 枚举保持一致：恢复备份或手工编辑配置可能带入 TRACE/DEBUG，
 // 选项缺失时 naive-ui 只能回退显示原始字符串。
 const logLevelOptions: Array<{ label: string; value: LogLevel }> = [
-  { label: '最详细（TRACE）', value: 'TRACE' },
-  { label: '调试（DEBUG）', value: 'DEBUG' },
-  { label: '详细（INFO）', value: 'INFO' },
-  { label: '仅警告（WARN）', value: 'WARN' },
-  { label: '仅错误（ERROR）', value: 'ERROR' },
-  { label: '关闭（OFF）', value: 'OFF' },
+  { label: 'TRACE', value: 'TRACE' },
+  { label: 'DEBUG', value: 'DEBUG' },
+  { label: 'INFO', value: 'INFO' },
+  { label: 'WARN', value: 'WARN' },
+  { label: 'ERROR', value: 'ERROR' },
+  { label: '关闭', value: 'OFF' },
 ]
 const logsDirSize = ref<number | undefined>(undefined)
 const logsSizeLoading = ref(false)
@@ -197,10 +197,10 @@ async function refreshLogsDirSize() {
 
 /** 日志占用的展示文案（含加载态），只依赖上面两个状态，不再单独维护第三份。 */
 const logsSizeText = computed(() => {
-  if (logsSizeLoading.value) return '正在统计日志占用…'
+  if (logsSizeLoading.value) return '统计中…'
   if (logsDirSize.value === undefined) return ''
-  if (logsDirSize.value === 0) return '暂无日志'
-  return `占用 ${(logsDirSize.value / 1048576).toFixed(1)} MB`
+  if (logsDirSize.value === 0) return '无日志'
+  return `${(logsDirSize.value / 1048576).toFixed(1)} MB`
 })
 
 async function clearLogsAction() {
@@ -226,7 +226,6 @@ watch(advancedData, (open) => {
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="backup">
         <div class="nav-copy">
           <strong>导出备份</strong>
-          <span>设置、任务、阅读进度与书签，不含漫画文件和账号密码</span>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'backup'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
@@ -234,7 +233,6 @@ watch(advancedData, (open) => {
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="restore">
         <div class="nav-copy">
           <strong>恢复备份</strong>
-          <span>从备份还原设置、任务、阅读进度与归档设置</span>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'restore'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
@@ -242,7 +240,6 @@ watch(advancedData, (open) => {
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="clearCache">
         <div class="nav-copy">
           <strong>清理缓存</strong>
-          <span>漫画与阅读记录保留</span>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'cache'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
@@ -250,7 +247,6 @@ watch(advancedData, (open) => {
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="exportLogs">
         <div class="nav-copy">
           <strong>导出诊断包</strong>
-          <span>日志、任务与脱敏配置，保存到书库 logs</span>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'logs'" :size="16" aria-hidden="true" />
         <n-spin v-else :size="16" />
@@ -261,7 +257,6 @@ watch(advancedData, (open) => {
       <button type="button" class="nav-row inner" :aria-expanded="advancedData" @click="advancedData = !advancedData">
         <div class="nav-copy">
           <strong>更多维护</strong>
-          <span>日志等级、清理日志、重置设置</span>
         </div>
         <JmIcon
           name="chevron-right"
@@ -272,7 +267,7 @@ watch(advancedData, (open) => {
       </button>
       <div v-if="advancedData" class="field-stack">
         <div class="field">
-          <label class="field-label">文件日志等级</label>
+          <label class="field-label">日志等级</label>
           <n-select v-model:value="logLevel" :options="logLevelOptions" />
         </div>
         <div class="row">
@@ -281,7 +276,6 @@ watch(advancedData, (open) => {
             清理日志
           </n-button>
         </div>
-        <p class="note">滚动日志按天保存，保留 7 天、上限 20MB；「清理日志」同时清除已导出的诊断包。</p>
         <n-button type="error" secondary :disabled="!!dataBusy" @click="resetSettings">重置设置</n-button>
       </div>
     </section>

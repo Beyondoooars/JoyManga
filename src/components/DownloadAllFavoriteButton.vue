@@ -131,16 +131,16 @@ async function run() {
 <style scoped>
 .download-all {
   display: inline-flex;
-  height: 34px;
+  height: 32px;
   flex: 0 0 auto;
   align-items: center;
-  gap: 5px;
-  padding: 0 13px;
+  gap: 4px;
+  padding: 0 11px;
   color: var(--jm-accent-deep);
   border: 1px solid var(--jm-accent-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-accent-soft);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;

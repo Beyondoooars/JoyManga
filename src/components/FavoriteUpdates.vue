@@ -92,7 +92,7 @@ async function check() {
   busy.value = true
   failure.value = ''
   selected.value = []
-  status.value = '正在读取收藏夹…'
+  status.value = '读取中…'
   try {
     const next = await checkFavoriteUpdates(
       previous,
@@ -106,13 +106,13 @@ async function check() {
         if (!current(token) || store.favoriteRevision !== revision) throw new Error('收藏夹已变化，请重新检查。')
       },
       (done, total) => {
-        status.value = `正在检查 ${done}/${total} 部作品…`
+        status.value = `检查中 ${done} / ${total}`
       },
     )
     if (!current(token)) return
     saveBestEffort(next)
     invalidRecord.value = false
-    status.value = previous ? '检查完成' : '已建立基准，下次检查将显示新增章节。'
+    status.value = previous ? '' : '已记录当前章节'
   } catch (e) {
     if (current(token)) {
       failure.value = getErrorMessage(e)
@@ -190,7 +190,7 @@ async function enqueue() {
   } finally {
     if (current(token)) {
       busy.value = false
-      status.value = `已加入 ${added} 话，已下载或在队列中 ${existing} 话。`
+      status.value = existing > 0 ? `已加入 ${added} 话 · 跳过 ${existing} 话` : `已加入 ${added} 话`
       failure.value = errors.join('；')
     }
   }
@@ -243,14 +243,14 @@ async function enqueue() {
           </section>
         </div>
         <div v-else-if="!busy && snapshot && !failure" class="updates-empty">
-          <JmIcon name="circle-check" :size="24" variant="duotone" />
-          <span>暂无待下载的新话</span>
+          <JmIcon name="circle-check" :size="22" variant="duotone" />
+          <span>暂无新话</span>
         </div>
 
         <footer class="updates-footer">
           <button type="button" class="jm-btn" :disabled="busy" @click="check">
             <JmIcon name="refresh" :size="16" :class="{ 'jm-spin': busy }" />
-            {{ invalidRecord ? '重新建立基准' : '重新检查' }}
+            {{ invalidRecord ? '重置记录' : '刷新' }}
           </button>
           <button
             v-if="pendingBooks.length"
@@ -259,7 +259,7 @@ async function enqueue() {
             :disabled="busy || !selected.length"
             @click="enqueue">
             <JmIcon name="download" :size="16" />
-            下载所选（{{ selected.length }}）
+            下载所选 ({{ selected.length }})
           </button>
         </footer>
       </section>
@@ -270,16 +270,16 @@ async function enqueue() {
 <style scoped>
 .updates-entry {
   display: inline-flex;
-  height: 34px;
+  height: 32px;
   flex-shrink: 0;
   align-items: center;
-  gap: 5px;
-  padding: 0 13px;
+  gap: 4px;
+  padding: 0 11px;
   color: var(--jm-brand-text-deep);
   border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-pill);
   background: var(--jm-brand-soft);
-  font-size: var(--jm-fs-sm);
+  font-size: var(--jm-fs-xs);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
