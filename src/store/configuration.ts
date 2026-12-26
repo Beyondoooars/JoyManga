@@ -85,7 +85,11 @@ export function createConfiguration(options: {
           await persistConfig(snapshot, base)
         } catch (error) {
           console.error(error)
-          if (item.revision === configSaveRevision) {
+          if (item.revision === configSaveRevision && !configMaintenanceInProgress.value) {
+            if (authoritativeConfig.value) {
+              lastScheduledSnapshot = undefined
+              config.value = { ...authoritativeConfig.value }
+            }
             configSaveErrorHandler?.(error)
           }
         }

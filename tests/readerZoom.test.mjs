@@ -95,3 +95,18 @@ test('computeScrollWindow bounds page window near start, middle, end and empty c
   assert.deepEqual(computeScrollWindow(20, 50, 8), { start: 12, end: 28 })
   assert.deepEqual(computeScrollWindow(50, 50, 8), { start: 42, end: 50 })
 })
+
+test('clampTransform and panTransform allow full edge-to-edge panning when content overflows container at 1x or zoomed', () => {
+  const phoneViewport = { width: 390, height: 800 }
+  const doubleSpread = { width: 1190, height: 800 }
+  // Even at 1x (fit-height double spread), pan reaches ±400px instead of being locked to 0
+  assert.deepEqual(
+    panTransform({ scale: 1, offsetX: 0, offsetY: 0 }, 600, 120, phoneViewport, doubleSpread),
+    { scale: 1, offsetX: 400, offsetY: 0 },
+  )
+  // At 1.5x, rendered width = 1785 -> maxX = (1785 - 390) / 2 = 697.5
+  assert.deepEqual(
+    clampTransform({ scale: 1.5, offsetX: -900, offsetY: 0 }, phoneViewport, doubleSpread),
+    { scale: 1.5, offsetX: -697.5, offsetY: 0 },
+  )
+})

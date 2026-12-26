@@ -171,8 +171,13 @@ async function exportLogs() {
     const logs = getFrontendErrorLogs()
     const result = await commands.exportLogs(logs)
     if (result.status === 'error') throw new Error(result.error.err_message)
-    // 固定保存在书库下的 logs 目录，不再另存一份到系统下载：位置只有这一个
-    message.success(`诊断包已保存到 ${result.data.filePath}`)
+    // 书库位于公共下载目录时直接可见；若位于 Android 应用专用目录，同步导出到系统下载方便用户取出
+    if (isUnderPublicDownloads(result.data.filePath)) {
+      message.success(`诊断包已保存到 ${result.data.filePath}`)
+      return
+    }
+    const published = await exportToAndroidDownloads(result.data.filePath)
+    if (!published.cancelled) message.success('诊断包已保存到系统下载')
   })
 }
 

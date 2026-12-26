@@ -91,7 +91,7 @@ async function check() {
       if (!current(token) || store.favoriteRevision !== revision) throw new Error('收藏夹已变化，请重新检查。')
     }, (done, total) => { status.value = `正在检查 ${done}/${total} 部作品…` })
     if (!current(token)) return
-    save(next)
+    saveBestEffort(next)
     invalidRecord.value = false
     status.value = previous ? '检查完成' : '已建立基准，下次检查将显示新增章节。'
   } catch (e) {
@@ -198,7 +198,7 @@ async function enqueue() {
 
 <style scoped>
 .updates-entry { flex-shrink: 0; }
-.updates-backdrop { position: fixed; inset: 0; z-index: 1700; background: #0006; display: flex; align-items: flex-end; justify-content: center; }
+.updates-backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1700; background: #0006; display: flex; align-items: flex-end; justify-content: center; }
 .updates-sheet { width: min(100%, 600px); max-height: 82vh; display: flex; flex-direction: column; gap: 12px; padding: 16px 16px calc(16px + var(--safe-bottom)); background: var(--jm-surface); border-radius: 18px 18px 0 0; color: var(--jm-text); }
 .updates-sheet header, .updates-sheet footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .updates-sheet h2 { font-size: 16px; margin: 0; }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FavoriteButton from '../components/FavoriteButton.vue'
-import { computed, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import JmIcon from '../components/JmIcon.vue'
@@ -29,6 +29,7 @@ useBackHandler(() => {
 /** 虚拟列表行高：与 `.chapter-item` 的 height 保持一致 */
 const CHAPTER_ROW_HEIGHT = 40
 
+const chapterListRef = useTemplateRef<{ scrollTo: (options: { top: number }) => void }>('chapterList')
 const checkedIds = ref<number[]>([])
 const downloadingSelected = ref(false)
 const refreshing = ref(false)
@@ -118,6 +119,9 @@ watch(
   () => store.pickedComic?.id,
   () => {
     checkedIds.value = []
+    void nextTick(() => {
+      chapterListRef.value?.scrollTo({ top: 0 })
+    })
   },
 )
 
@@ -162,13 +166,18 @@ async function downloadChapters() {
   if (chapterIdsToDownload.length === 0) {
     return
   }
+  const rootEpoch = store.downloadedLibraryResetEpoch
+  const taskComic = { ...comic, localCoverData: null }
   downloadingSelected.value = true
   let failedCount = 0
   let submittedCount = 0
   try {
     for (const chapterId of chapterIdsToDownload) {
+      if (store.downloadedLibraryResetEpoch !== rootEpoch) {
+        break
+      }
       try {
-        const result = await commands.createDownloadTask(comic, chapterId, 'merge')
+        const result = await commands.createDownloadTask(taskComic, chapterId, 'merge')
         if (result.status === 'error') {
           failedCount += 1
           console.error(result.error)
@@ -321,6 +330,7 @@ function isDownloading(state: State) {
         <div class="selection-container">
           <n-checkbox-group v-model:value="checkedIds" class="chapter-checkbox-group">
             <n-virtual-list
+              ref="chapterList"
               class="chapter-list"
               :items="chapterInfos"
               :item-size="CHAPTER_ROW_HEIGHT"
@@ -551,6 +561,12 @@ function isDownloading(state: State) {
   border-radius: var(--jm-r-md);
   box-shadow: var(--jm-shadow-2);
   object-fit: cover;
+}
+
+@supports not (aspect-ratio: 3 / 4) {
+  .comic-meta-cover {
+    height: 109px;
+  }
 }
 
 .comic-meta-info {
@@ -803,6 +819,12 @@ function isDownloading(state: State) {
 
   .comic-meta-cover {
     width: 70px;
+  }
+
+  @supports not (aspect-ratio: 3 / 4) {
+    .comic-meta-cover {
+      height: 93px;
+    }
   }
 
   .comic-meta-name {

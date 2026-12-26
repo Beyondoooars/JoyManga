@@ -46,6 +46,26 @@ export function collectVisibleScrollPages(
 }
 
 /**
+ * 计算滚动模式下单页容器的内联尺寸样式。
+ * 支持 `aspect-ratio` 时优先用比例声明；旧版 Chromium (<88) 回退为基于容器宽度的显式像素高度。
+ */
+export function computeScrollPageStyle(
+  size: { width: number; height: number } | null | undefined,
+  aspectRatioSupported: boolean,
+  containerWidth: number,
+): Record<string, string> | undefined {
+  if (!size || size.width <= 0 || size.height <= 0) return undefined
+  if (aspectRatioSupported) {
+    return { aspectRatio: `${size.width} / ${size.height}` }
+  }
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return undefined
+  return { height: `${Math.max(1, Math.round((containerWidth * size.height) / size.width))}px` }
+}
+
+const supportsCssAspectRatio =
+  typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || CSS.supports('aspect-ratio', '1 / 1')
+
+/**
  * 封装滚动阅读模式的窗口虚拟化、可见页追踪、定位沉降纠偏与轻点手势。
  */
 export function useReaderScroll(options: UseReaderScrollOptions) {
@@ -53,12 +73,14 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
 
   const scrollViewer = options.scrollViewer ?? ref<HTMLElement | null>(null)
   let scrollObserver: IntersectionObserver | undefined
+  let resizeObserver: ResizeObserver | undefined
   let observedScrollContainer: HTMLElement | undefined
   let scrollEndListener: (() => void) | undefined
   let scrollSyncRaf: number | undefined
   const intersectingPages = new Set<number>()
   const observedPageEls = new Map<number, HTMLElement>()
   const measuredPageSizes = ref<Map<number, { width: number; height: number }>>(new Map())
+  const containerWidth = ref(0)
 
   /** 纠偏中的目标页；非 null 时观察器静音、图片加载会重新贴顶 */
   let settleTarget: number | null = null
@@ -78,6 +100,8 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
   function disconnectScrollObserver() {
     scrollObserver?.disconnect()
     scrollObserver = undefined
+    resizeObserver?.disconnect()
+    resizeObserver = undefined
     if (observedScrollContainer && scrollEndListener) {
       observedScrollContainer.removeEventListener('scroll', scrollEndListener)
     }
@@ -198,11 +222,11 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     const paths = chapterData.value?.imagePaths ?? []
     const sizes = chapterData.value?.pageSizes ?? []
     const measured = measuredPageSizes.value
+    const width = containerWidth.value
     return paths.map((_, index) => {
       const size = sizes[index]
       const resolved = size && size.width > 0 && size.height > 0 ? size : measured.get(index + 1)
-      if (!resolved || resolved.width <= 0 || resolved.height <= 0) return undefined
-      return { aspectRatio: `${resolved.width} / ${resolved.height}` }
+      return computeScrollPageStyle(resolved, supportsCssAspectRatio, width)
     })
   })
 
@@ -232,6 +256,17 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     disconnectScrollObserver()
     const container = scrollViewer.value
     if (!container) return
+    if (!supportsCssAspectRatio) {
+      containerWidth.value = container.clientWidth || 0
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          if (scrollViewer.value === container) {
+            containerWidth.value = container.clientWidth || 0
+          }
+        })
+        resizeObserver.observe(container)
+      }
+    }
     const pages = container.querySelectorAll<HTMLElement>('[data-page]')
     for (const pageEl of pages) {
       const page = Number(pageEl.dataset.page)

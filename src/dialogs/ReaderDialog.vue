@@ -48,6 +48,7 @@ function toggleHud() {
 useBackHandler(() => {
   if (panel.value) {
     panel.value = null
+    focusReader()
     return true
   }
   store.closeReader()
@@ -70,6 +71,20 @@ function togglePanel(next: NonNullable<typeof panel.value>) {
 let chapterGeneration = 0
 
 const currentPage = ref(1)
+const sliderPage = ref(1)
+let sliderCommitTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearSliderCommitTimer() {
+  if (sliderCommitTimer !== undefined) {
+    clearTimeout(sliderCommitTimer)
+    sliderCommitTimer = undefined
+  }
+}
+
+watch(currentPage, (page) => {
+  clearSliderCommitTimer()
+  sliderPage.value = page
+}, { flush: 'sync' })
 
 const bookViewer = computed<BookViewer | 'default'>({
   get: () => store.readingState.bookViewers?.[String(store.activeReaderTarget?.comicId)] ?? 'default',
@@ -114,7 +129,7 @@ const {
   onBoundaryChapter: (direction) => {
     const target = direction === 1 ? chapterData.value?.nextChapter : chapterData.value?.prevChapter
     if (!target) return false
-    goToChapter(target)
+    goToChapter(target, direction === -1 ? Number.MAX_SAFE_INTEGER : undefined)
     return true
   },
 })
@@ -193,7 +208,10 @@ function flushProgress() {
 
 function handleVisibilityChange() {
   if (document.visibilityState === 'hidden') flushProgress()
-  else if (document.visibilityState === 'visible') focusReader()
+  else if (document.visibilityState === 'visible') {
+    if (store.activeReaderTarget) applyFullscreen()
+    focusReader()
+  }
 }
 
 function toggleCurrentBookmark() {
@@ -242,17 +260,42 @@ function retryImage(filePath: string) {
 }
 
 /** 相邻页由浏览器在空闲时预取，翻页时通常已经在缓存里（仅单页模式启用，避免与滚动窗口竞争）。 */
+const preloadedImages = new Map<string, HTMLImageElement>()
+
+function clearPreloadedImages() {
+  for (const img of preloadedImages.values()) {
+    img.src = ''
+  }
+  preloadedImages.clear()
+}
+
 function preloadCurrentRange() {
-  if (readingMode.value !== 'Paginated') return
+  if (readingMode.value !== 'Paginated') {
+    clearPreloadedImages()
+    return
+  }
   const chapter = chapterData.value
   if (!chapter) return
   const paths = chapter.imagePaths
   const idx = currentPage.value - 1
   const start = Math.max(0, idx - 1)
   const end = Math.min(paths.length, idx + (isAndroid ? 2 : 3))
+  const activeUrls = new Set<string>()
   for (let i = start; i < end; i++) {
-    const image = new Image()
-    image.src = imageSrc(paths[i])
+    if (i === idx) continue
+    const src = imageSrc(paths[i])
+    activeUrls.add(src)
+    if (!preloadedImages.has(src)) {
+      const image = new Image()
+      image.src = src
+      preloadedImages.set(src, image)
+    }
+  }
+  for (const [src, img] of preloadedImages) {
+    if (!activeUrls.has(src)) {
+      img.src = ''
+      preloadedImages.delete(src)
+    }
   }
 }
 
@@ -265,6 +308,8 @@ async function loadChapter(target: NonNullable<typeof store.activeReaderTarget>)
   error.value = null
   // 换章时上一章的纠偏目标、观察器与手势状态已失效，统一清理
   resetScrollState(true)
+  clearSliderCommitTimer()
+  clearPreloadedImages()
   panel.value = null
   resetZoom()
   resetGestureState()
@@ -346,14 +391,23 @@ function selectPreview(page: number) {
 }
 
 function onSliderUpdate(page: number) {
-  goToPage(page)
+  sliderPage.value = page
+  clearSliderCommitTimer()
+  if (Math.abs(page - currentPage.value) <= 1) {
+    goToPage(page)
+    return
+  }
+  sliderCommitTimer = setTimeout(() => {
+    sliderCommitTimer = undefined
+    goToPage(sliderPage.value)
+  }, 80)
 }
 
 function prevPage() {
   if (currentPage.value > 1) {
     goToPage(currentPage.value - 1)
   } else if (chapterData.value?.prevChapter) {
-    goToChapter(chapterData.value.prevChapter)
+    goToChapter(chapterData.value.prevChapter, Number.MAX_SAFE_INTEGER)
   }
 }
 
@@ -366,12 +420,12 @@ function nextPage() {
   }
 }
 
-function goToChapter(nav: ChapterNavInfo) {
+function goToChapter(nav: ChapterNavInfo, targetPage?: number) {
   if (!chapterData.value) return
   const target = store.activeReaderTarget
   const token = target?.comicId === chapterData.value.comicId ? target.readerToken : undefined
   store.openReader(chapterData.value.comicId, nav.chapterId, chapterData.value.comicTitle,
-    undefined, token)
+    targetPage, token)
 }
 
 let keepScreenOnWatch: (() => void) | undefined
@@ -426,13 +480,6 @@ watch(loading, (isLoading) => {
 }, { flush: 'post' })
 
 function handleKeyDown(e: KeyboardEvent) {
-  if (panel.value && e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    panel.value = null
-    focusReader()
-    return
-  }
   if (!store.activeReaderTarget || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
   const target = e.target as HTMLElement | null
   if (usesOwnPageKeys(target) || (e.key === ' ' && target?.closest?.('button, [role="button"], summary'))) return
@@ -452,6 +499,8 @@ watch(
       flushProgress()
       chapterGeneration++
       resetScrollState(true)
+      clearSliderCommitTimer()
+      clearPreloadedImages()
       panel.value = null
       resetZoom()
       resetGestureState()
@@ -474,8 +523,11 @@ onMounted(() => {
     { immediate: true },
   )
   volumeKeyWatch = watch(
-    () => [store.config?.volumeKeyPaging ?? false, Boolean(store.activeReaderTarget)] as const,
-    ([enabled, reading]) => setVolumeKeyPaging(enabled && reading),
+    () => [
+      store.config?.volumeKeyPaging ?? false,
+      Boolean(store.activeReaderTarget) && panel.value === null && !loading.value && !error.value,
+    ] as const,
+    ([enabled, active]) => setVolumeKeyPaging(enabled && active),
     { immediate: true },
   )
   // 阅读器一打开就进入沉浸式；退出时必须恢复系统栏，否则状态栏会一直消失
@@ -500,6 +552,8 @@ onUnmounted(() => {
   // 退出阅读器恢复系统栏
   setImmersiveMode(false)
   resetScrollState(true)
+  clearSliderCommitTimer()
+  clearPreloadedImages()
   resetGestureState()
   setVolumeKeyPaging(false)
   unsubscribeVolumeKeys?.()
@@ -536,11 +590,15 @@ onUnmounted(() => {
 
         <div class="header-actions">
           <button type="button" :class="['action-btn', { active: currentIsBookmarked }]"
-            :title="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'" @click="toggleCurrentBookmark">
+            :title="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'"
+            :aria-label="currentIsBookmarked ? '移除当前页书签' : '添加当前页书签'"
+            :aria-pressed="currentIsBookmarked"
+            @click="toggleCurrentBookmark">
             <JmIcon name="bookmark" :size="18" :variant="currentIsBookmarked ? 'solid' : 'outline'" />
           </button>
           <button type="button" :class="['action-btn', { active: panel === 'bookmarks' }]"
-            title="查看本书书签" @click="togglePanel('bookmarks')"><JmIcon name="list" :size="18" /></button>
+            title="查看本书书签" aria-label="查看本书书签" :aria-expanded="panel === 'bookmarks'"
+            @click="togglePanel('bookmarks')"><JmIcon name="list" :size="18" /></button>
 
           <button type="button" :class="['action-btn', { active: panel === 'settings' }]" title="阅读设置" aria-label="阅读设置"
             :aria-expanded="panel === 'settings'" @click="togglePanel('settings')"><JmIcon name="sliders" :size="18" /></button>
@@ -549,6 +607,8 @@ onUnmounted(() => {
             type="button"
             :class="['action-btn', { active: fullscreen }]"
             :title="fullscreen ? '退出全屏' : '全屏阅读'"
+            :aria-label="fullscreen ? '退出全屏' : '全屏阅读'"
+            :aria-pressed="fullscreen"
             @click="toggleFullscreen">
             <JmIcon name="maximize" :size="18" />
           </button>
@@ -557,6 +617,7 @@ onUnmounted(() => {
             type="button"
             class="action-btn close-btn"
             title="关闭"
+            aria-label="关闭阅读器"
             @click="store.closeReader">
             <JmIcon name="close" :size="18" />
           </button>
@@ -664,7 +725,7 @@ onUnmounted(() => {
               <div
                 class="page-frame"
                 :class="[`fit-${fitMode}`, { 'is-interacting': isInteracting }]"
-                :style="zoom.scale !== 1
+                :style="zoom.scale !== 1 || zoom.offsetX !== 0 || zoom.offsetY !== 0
                   ? { transform: `translate(${zoom.offsetX}px, ${zoom.offsetY}px) scale(${zoom.scale})` }
                   : undefined"
                 @dblclick.stop="onViewerDoubleClick">
@@ -704,7 +765,7 @@ onUnmounted(() => {
         <div class="footer-controls">
           <div class="page-slider-area" v-if="chapterData && chapterData.totalImages > 0">
             <n-slider
-              v-model:value="currentPage"
+              v-model:value="sliderPage"
               :min="1"
               :max="chapterData.totalImages"
               :step="1"
@@ -728,7 +789,7 @@ onUnmounted(() => {
 .reader-settings { display: grid; gap: 14px; }
 .reader-settings label { display: grid; gap: 6px; color: #e4e6ed; font-size: 13px; }
 .reader-settings select { background: #303645; color: #fff; border: 1px solid #586073; border-radius: 6px; min-height: 40px; font: inherit; padding: 4px 8px; }
-.reader-bookmarks { position: absolute; top: 60px; right: 18px; width: min(320px, 85vw); max-height: 50vh; overflow: auto; padding: 18px; background: #252934; border: 1px solid #3c4250; border-radius: 14px; z-index: 20; box-shadow: 0 16px 40px #0006; }
+.reader-bookmarks { position: absolute; top: calc(56px + env(safe-area-inset-top, 0px)); right: 18px; width: min(320px, 85vw); max-height: 50vh; overflow: auto; padding: 18px; background: #252934; border: 1px solid #3c4250; border-radius: 14px; z-index: 20; box-shadow: 0 16px 40px #0006; }
 .bookmark-heading { display: flex; justify-content: space-between; font-weight: 700; }
 .bookmark-heading span, .reader-bookmarks p { color: #a9afbf; font-size: 12px; }
 .bookmark-row { display: flex; gap: 8px; margin-top: 12px; }
@@ -737,7 +798,10 @@ onUnmounted(() => {
 .reading-notice { color: #f4c391; background: #493921; padding: 8px 20px; font-size: 12px; }
 .reader-backdrop {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 1900;
   background-color: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(2px);
@@ -823,6 +887,13 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   transition: all 120ms ease;
+}
+
+@media (pointer: coarse) {
+  .action-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
 }
 
 .action-btn:hover {
@@ -1036,6 +1107,7 @@ onUnmounted(() => {
 }
 
 .page-frame {
+  width: 100%;
   height: 100%;
   display: flex;
   align-items: center;
@@ -1060,7 +1132,8 @@ onUnmounted(() => {
 /* 四种适配模式：模板里用 `fit-${fitMode}` 绑定 */
 .page-frame.fit-width .reader-img {
   width: 100%;
-  max-height: 100%;
+  height: auto;
+  max-height: none;
 }
 
 .page-frame.fit-height .reader-img {

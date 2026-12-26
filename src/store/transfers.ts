@@ -8,13 +8,17 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   const progressesPaneTabName = ref<ProgressesPaneTabName>('uncompleted')
 
   const downloadSpeed = ref<string>('')
-  /** 当前正在下载的章节页进度（供 Android 通知进度条使用） */
+  /** 当前正在下载的章节页进度（供 Android 通知进度条使用，优先展示已开始拉取页面图片的活跃章节） */
   const activeDownloadPages = computed(() => {
+    let fallback: { current: number; total: number } | undefined
     for (const progress of progresses.value.values()) {
       if (progress.state !== 'Downloading') continue
-      return { current: progress.downloadedImgCount ?? 0, total: progress.totalImgCount ?? 0 }
+      const total = progress.totalImgCount ?? 0
+      const current = progress.downloadedImgCount ?? 0
+      if (total > 0) return { current, total }
+      if (!fallback) fallback = { current, total }
     }
-    return { current: 0, total: 0 }
+    return fallback ?? { current: 0, total: 0 }
   })
   let speedUnlisten: (() => void) | undefined
   let speedListenerPromise: Promise<void> | undefined
@@ -65,6 +69,8 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   let taskUnlisten: (() => void) | undefined
   let tasksHydrating = true
   let taskListenerPromise: Promise<void> | undefined
+  let reloadTasksPromise: Promise<void> | undefined
+  let reloadEpoch = 0
   const bufferedTasks: DownloadTaskEvent[] = []
   const dismissedCompleted = new Map<string, number>()
   const lastDownloadBatchOutcome = ref<'idle' | 'completed' | 'interrupted'>('idle')
@@ -80,6 +86,9 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   }
 
   function resetProgressHistory() {
+    reloadEpoch++
+    reloadTasksPromise = undefined
+    bufferedTasks.length = 0
     progresses.value.clear()
     dismissedCompleted.clear()
     batchHadCompleted = false
@@ -133,39 +142,57 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
       progress.chapterInfo.isDownloaded = true
       applyCompletedDownload(progress, !tasksHydrating)
     }
-    trimProgressHistory()
+    if (event.event === 'Create' || progress?.state === 'Completed' || progress?.state === 'Cancelled') {
+      trimProgressHistory()
+    }
   }
-  let reloadTasksPromise: Promise<void> | undefined
   async function reloadTasks() {
-    // 并发调用共享同一个进行中的请求：调用方要么等到最新快照，要么收到同一个错误，
-    // 不会出现“清空队列后 reload 被静默跳过、列表空到下一次事件”的情况。
+    // 并发调用共享同一个进行中的请求；resetProgressHistory 会推进 reloadEpoch 并清空旧 promise，
+    // 确保备份恢复或重置后重新发起新快照请求且不会被恢复前的慢响应回灌。
     if (reloadTasksPromise) return reloadTasksPromise
-    reloadTasksPromise = (async () => {
+    const epoch = ++reloadEpoch
+    const promise: Promise<void> = (async () => {
       loadingTasks.value = true; tasksHydrating = true; taskLoadError.value = ''
       try {
         const snapshots = await commands.getDownloadTasks()
+        if (epoch !== reloadEpoch) return
+        const snapshotIds = new Set(snapshots.map((snapshot) => snapshot.chapterInfo.chapterId))
+        for (const chapterId of [...progresses.value.keys()]) {
+          if (!snapshotIds.has(chapterId)) {
+            progresses.value.delete(chapterId)
+          }
+        }
         for (const snapshot of snapshots) handleTaskEvent({ event: 'Create', data: snapshot })
       } catch (error) {
-        taskLoadError.value = String(error)
+        if (epoch === reloadEpoch) {
+          taskLoadError.value = String(error)
+        }
         throw error
       } finally {
-        tasksHydrating = false; loadingTasks.value = false
-        for (const event of bufferedTasks.splice(0)) handleTaskEvent(event)
-        reloadTasksPromise = undefined
+        if (epoch === reloadEpoch) {
+          tasksHydrating = false; loadingTasks.value = false
+          for (const event of bufferedTasks.splice(0)) handleTaskEvent(event)
+          reloadTasksPromise = undefined
+        }
       }
     })()
-    return reloadTasksPromise
+    reloadTasksPromise = promise
+    return promise
   }
   function initDownloadListener(): Promise<void> {
     if (taskListenerPromise) return taskListenerPromise
     taskListenerPromise = (async () => {
+      tasksHydrating = true
+      bufferedTasks.length = 0
       taskUnlisten = await events.downloadTaskEvent.listen(({ payload }) => {
         if (tasksHydrating) bufferedTasks.push(payload)
         else handleTaskEvent(payload)
       })
       await reloadTasks()
     })().catch((error) => {
-      taskUnlisten?.(); taskListenerPromise = undefined
+      tasksHydrating = false
+      bufferedTasks.length = 0
+      taskUnlisten?.(); taskUnlisten = undefined; taskListenerPromise = undefined
       throw error
     })
     return taskListenerPromise
@@ -173,12 +200,19 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
 
   function trimProgressHistory() {
     const maxHistorySize = 500
-    if (progresses.value.size <= maxHistorySize) return
+    let terminalCount = 0
+    for (const progress of progresses.value.values()) {
+      if (progress.state === 'Completed' || progress.state === 'Cancelled') {
+        terminalCount++
+      }
+    }
+    if (terminalCount <= maxHistorySize) return
 
     for (const [chapterId, progress] of progresses.value) {
-      if (progresses.value.size <= maxHistorySize) break
+      if (terminalCount <= maxHistorySize) break
       if (progress.state === 'Completed' || progress.state === 'Cancelled') {
         progresses.value.delete(chapterId)
+        terminalCount--
       }
     }
   }

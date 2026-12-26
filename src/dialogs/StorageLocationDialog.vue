@@ -218,7 +218,7 @@ async function createFolder() {
 .storage-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .storage-actions :deep(.n-button) { min-height: 40px; }
 @media (max-width: 600px) {
-  .storage-shell { width: 100vw; height: 100vh; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .storage-shell { width: 100vw; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border: 0; border-radius: 0; }
   .storage-header { padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px; }
   .storage-scroll { padding: 12px 16px; }
   .storage-footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }

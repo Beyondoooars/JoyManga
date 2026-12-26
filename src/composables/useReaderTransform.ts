@@ -3,12 +3,15 @@ import type { ReadingDirection } from '../bindings.ts'
 import { pageActionForHorizontalGesture, type PageAction } from '../utils/readerNav.ts'
 import {
   IDENTITY_TRANSFORM,
+  canPanAtRest,
   nextFitMode,
+  panBounds,
   panTransform,
   pinchTransform,
   resetForPageChange,
   toggleZoom,
   type FitMode,
+  type Size,
   type Transform,
 } from '../utils/readerZoom.ts'
 
@@ -57,9 +60,15 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     resetZoom()
   }
 
-  function containerSize(): { width: number; height: number } {
+  function containerSize(): Size {
     const element = viewerBody.value
     return { width: element?.clientWidth ?? window.innerWidth, height: element?.clientHeight ?? window.innerHeight }
+  }
+
+  function contentSize(): Size | undefined {
+    const img = viewerBody.value?.querySelector<HTMLImageElement>('.reader-img')
+    if (!img || img.offsetWidth <= 0 || img.offsetHeight <= 0) return undefined
+    return { width: img.offsetWidth, height: img.offsetHeight }
   }
 
   function onViewerDoubleClick(event: MouseEvent) {
@@ -68,6 +77,7 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
       zoom.value,
       { x: event.clientX - rect.left, y: event.clientY - rect.top },
       { width: rect.width, height: rect.height },
+      contentSize(),
     )
   }
 
@@ -162,17 +172,32 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     if (e.touches.length === 2 && pinchStartDistance > 0) {
       e.preventDefault()
       const ratio = touchDistance(e.touches) / pinchStartDistance
-      zoom.value = pinchTransform(pinchStartZoom, pinchAnchor, ratio, containerSize())
+      zoom.value = pinchTransform(pinchStartZoom, pinchAnchor, ratio, containerSize(), contentSize())
       return
     }
     if (!isTouching || e.touches.length !== 1) return
     const t = e.touches[0]
     const dx = t.clientX - touchStartX
     const dy = t.clientY - touchStartY
+    const container = containerSize()
+    const content = contentSize()
+    if (!isPanning && !isHorizontalSwiping && canPanAtRest(container, content)) {
+      const absDx = Math.abs(dx)
+      const absDy = Math.abs(dy)
+      if (absDx > 10 || absDy > 10) {
+        const { maxX, maxY } = panBounds(1, container, content)
+        const canPanHoriz =
+          maxX > 0 && ((dx > 0 && panStartZoom.offsetX < maxX - 1) || (dx < 0 && panStartZoom.offsetX > -maxX + 1))
+        if ((absDy >= absDx && maxY > 0) || (absDx > absDy * 1.2 && canPanHoriz)) {
+          isPanning = true
+          isInteracting.value = true
+        }
+      }
+    }
     if (isPanning) {
       e.preventDefault()
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) hasPanned = true
-      zoom.value = panTransform(panStartZoom, dx, dy, containerSize())
+      zoom.value = panTransform(panStartZoom, dx, dy, container, content)
       return
     }
     const absDx = Math.abs(dx)

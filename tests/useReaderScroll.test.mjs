@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { nextTick, ref } from 'vue'
-import { collectVisibleScrollPages, isScrollPageVisible, useReaderScroll } from '../src/composables/useReaderScroll.ts'
+import {
+  collectVisibleScrollPages,
+  computeScrollPageStyle,
+  isScrollPageVisible,
+  useReaderScroll,
+} from '../src/composables/useReaderScroll.ts'
 import { currentPageFromViewport } from '../src/utils/readerNav.ts'
 import { computeScrollWindow } from '../src/utils/readerZoom.ts'
 
@@ -158,4 +163,17 @@ test('onScrollPageImageError waits for nextTick so .image-error height settles b
   assert.deepEqual(scrollCalls, [100, 240])
   assert.equal(container.scrollTop, 240)
   resetScrollState(true)
+})
+
+test('computeScrollPageStyle falls back to explicit pixel height when CSS aspect-ratio is unsupported', () => {
+  assert.deepEqual(computeScrollPageStyle({ width: 1000, height: 1500 }, true, 0), {
+    aspectRatio: '1000 / 1500',
+  })
+  // Chromium 87 without container measurement yet leaves page unsized so 75vh placeholder & image settle remain active
+  assert.equal(computeScrollPageStyle({ width: 1000, height: 1500 }, false, 0), undefined)
+  // Once container width is known, explicit pixel height preserves exact aspect ratio
+  assert.deepEqual(computeScrollPageStyle({ width: 1000, height: 1500 }, false, 390), {
+    height: '585px',
+  })
+  assert.equal(computeScrollPageStyle(null, false, 390), undefined)
 })

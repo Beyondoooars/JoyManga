@@ -481,18 +481,27 @@ function goToPage(page: number) {
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
         <div class="history-head">
           <span><JmIcon name="history" :size="14" /> 最近搜索</span>
-          <button type="button" class="jm-link" @mousedown.prevent="clearHistory">清空</button>
+          <button type="button" class="jm-link" @mousedown.prevent @click="clearHistory">清空</button>
         </div>
         <div class="history-chips">
-          <button
+          <div
             v-for="hist in matchingHistory"
             :key="hist"
-            type="button"
-            class="history-chip"
-            @mousedown.prevent="handleHistoryClick(hist)">
-            <span class="jm-truncate">{{ hist }}</span>
-            <span class="history-remove" role="button" aria-label="删除该记录" @mousedown.stop.prevent="removeHistoryItem(hist)">×</span>
-          </button>
+            class="history-chip-item">
+            <button
+              type="button"
+              class="history-chip"
+              @mousedown.prevent
+              @click="handleHistoryClick(hist)">
+              <span class="jm-truncate">{{ hist }}</span>
+            </button>
+            <button
+              type="button"
+              class="history-remove"
+              :aria-label="`删除搜索记录 ${hist}`"
+              @mousedown.stop.prevent
+              @click.stop="removeHistoryItem(hist)">×</button>
+          </div>
         </div>
       </div>
     </div>
@@ -757,17 +766,26 @@ function goToPage(page: number) {
   overflow-y: auto;
 }
 
+.history-chip-item {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 32px;
+  align-items: center;
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
+}
+
 .history-chip {
   display: inline-flex;
   max-width: 100%;
-  height: 30px;
+  min-width: 0;
+  height: 32px;
   align-items: center;
-  gap: 4px;
-  padding: 0 6px 0 11px;
+  padding: 0 4px 0 11px;
   color: var(--jm-text-2);
   border: 0;
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-sunken);
+  border-radius: var(--jm-r-pill) 0 0 var(--jm-r-pill);
+  background: transparent;
   font-size: var(--jm-fs-sm);
   cursor: pointer;
 }
@@ -779,13 +797,17 @@ function goToPage(page: number) {
 
 .history-remove {
   display: grid;
-  width: 18px;
-  height: 18px;
-  color: var(--jm-text-4);
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  color: var(--jm-text-3);
+  border: 0;
+  border-radius: 0 var(--jm-r-pill) var(--jm-r-pill) 0;
+  background: transparent;
   place-items: center;
-  border-radius: var(--jm-r-pill);
   font-size: 14px;
   line-height: 1;
+  cursor: pointer;
 }
 
 .history-remove:hover {

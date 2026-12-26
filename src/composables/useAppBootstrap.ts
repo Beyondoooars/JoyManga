@@ -47,17 +47,22 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
 
   watch(
     () => downloadSnapshotReady.value
-      ? [store.activeDownloadCount, store.downloadSpeed, store.activeDownloadPages] as const
+      ? [
+          store.activeDownloadCount,
+          store.downloadSpeed,
+          store.activeDownloadPages.current,
+          store.activeDownloadPages.total,
+        ] as const
       : undefined,
     (snapshot, oldValue) => {
       if (!snapshot || unmounted || !isAndroid) return
-      const [active, speed, pages] = snapshot
+      const [active, speed, current, total] = snapshot
       const prevActive = oldValue?.[0] ?? 0
       const notifyCompleted = prevActive > 0 && active === 0 && store.lastDownloadBatchOutcome === 'completed'
       if (window.JmAndroid?.downloadStatusWithCompletion) {
-        window.JmAndroid.downloadStatusWithCompletion(active, speed, pages.current, pages.total, notifyCompleted)
+        window.JmAndroid.downloadStatusWithCompletion(active, speed, current, total, notifyCompleted)
       } else {
-        window.JmAndroid?.downloadStatus(active, speed, pages.current, pages.total)
+        window.JmAndroid?.downloadStatus(active, speed, current, total)
       }
     },
     { immediate: true },
@@ -151,11 +156,14 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         const needsPublicPermission = requiresAllFilesAccess(store.config.downloadDir) && !hasAllFilesAccess()
         if (libraryLocationUninitialized || needsPublicPermission) {
           if (!supportsPublicStorage()) {
-            // Android 10 既没有「所有文件访问」也无法申请写外部存储：直接落到应用专用目录
+            // Android 10 既没有「所有文件访问」也无法申请写外部存储：未初始化时落到应用专用目录，
+            // 从跨设备备份恢复出公共下载目录时弹出引导让用户确认切回应用专用目录。
             if (libraryLocationUninitialized) {
               const result = await commands.initializeAndroidStorage(bridge.libraryPath() ?? '')
               if (result.status === 'error') throw new Error(result.error.err_message)
               store.applyConfig(result.data)
+            } else if (needsPublicPermission) {
+              storageOnboardingShowing.value = true
             }
           } else {
             // 默认就落在公共下载 Download/JoyManga：未授权时先申请「所有文件访问」，

@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { ChapterInfo, Comic } from '../bindings.ts'
 import {
   emptyReadingState,
@@ -31,6 +31,7 @@ export function createReading() {
 
   const readingPersistenceError = ref('')
   const readingState = ref<ReadingState>(emptyReadingState())
+  const bookmarkedComicIds = computed(() => new Set(readingState.value.bookmarks.map((item) => item.comicId)))
   let blockedByLoadFailure = false
   try {
     if (typeof localStorage !== 'undefined') {
@@ -60,14 +61,32 @@ export function createReading() {
   function preserveUnreadableRecord() {
     const raw = localStorage.getItem(READING_STORAGE_KEY)
     if (raw === null) return
-    const prefix = READING_STORAGE_KEY + '.recovery-' + Date.now()
-    for (let index = 0; ; index++) {
-      const key = prefix + '-' + index
-      const existing = localStorage.getItem(key)
-      if (existing === raw) return
-      if (existing === null) {
+    const recoveryPrefix = `${READING_STORAGE_KEY}.recovery-`
+    const existingKeys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(recoveryPrefix)) {
+        if (localStorage.getItem(k) === raw) return
+        existingKeys.push(k)
+      }
+    }
+    const key = `${recoveryPrefix}${Date.now()}-0`
+    try {
+      localStorage.setItem(key, raw)
+      for (const oldKey of existingKeys) localStorage.removeItem(oldKey)
+    } catch {
+      // 配额接近上限时先清理旧恢复快照再尝试一次；仍不足时不阻断用户导入合法备份自救
+      for (const oldKey of existingKeys) {
+        try {
+          localStorage.removeItem(oldKey)
+        } catch {
+          // ignore
+        }
+      }
+      try {
         localStorage.setItem(key, raw)
-        return
+      } catch {
+        // ignore best-effort preservation failure so valid restore can proceed
       }
     }
   }
@@ -141,6 +160,7 @@ export function createReading() {
 
   return {
     readingState,
+    bookmarkedComicIds,
     readingPersistenceError,
     setBookViewer,
     saveReadingProgress,

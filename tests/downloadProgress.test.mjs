@@ -114,3 +114,44 @@ test('transfer grouping counts queued chapter identities and preserves chapter a
   assert.deepEqual(group.entries.map(([id]) => id), [10, 9])
   assert.deepEqual(groupTransfers(rows, 'completed').map(g => g.entries.map(([id]) => id)), [[8]])
 })
+
+test('queues larger than 500 chapters retain newly completed tasks and resetProgressHistory invalidates stale reloadTasks', async (t) => {
+  const transfers = createTransfers(() => {})
+  let call = 0
+  let resolveFirst
+  t.mock.method(commands, 'getDownloadTasks', () => {
+    call++
+    if (call === 1) {
+      return new Promise((resolve) => {
+        resolveFirst = resolve
+      })
+    }
+    const items = []
+    for (let i = 1; i <= 520; i++) {
+      items.push({
+        ...snapshot(1, i === 1 ? 'Completed' : 'Pending', `t-${i}`, {
+          chapterInfo: { chapterId: i, chapterTitle: `Ch ${i}` },
+        }).data,
+      })
+    }
+    return Promise.resolve(items)
+  })
+
+  const staleReload = transfers.reloadTasks()
+  transfers.resetProgressHistory()
+  const freshReload = transfers.reloadTasks()
+  await freshReload
+
+  // Pre-reset slow response resolves late with zombie chapter 9999 and must be ignored
+  resolveFirst([
+    snapshot(1, 'Pending', 'zombie', {
+      chapterInfo: { chapterId: 9999, chapterTitle: 'Zombie' },
+    }).data,
+  ])
+  await staleReload
+
+  assert.equal(transfers.progresses.value.has(9999), false)
+  assert.equal(transfers.progresses.value.size, 520)
+  // First completed chapter among 520 queued chapters must NOT be pruned prematurely
+  assert.equal(transfers.progresses.value.get(1)?.state, 'Completed')
+})

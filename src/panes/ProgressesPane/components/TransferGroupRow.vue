@@ -3,13 +3,17 @@ import { computed, ref, watch } from 'vue'
 import JmIcon from '../../../components/JmIcon.vue'
 import type { TransferGroup } from '../../../utils/transferGroups.ts'
 
+const GROUP_PAGE_STEP = 50
 const props = defineProps<{ group: TransferGroup; onlyFailed?: boolean; completedTab?: boolean }>()
 const expanded = ref(false)
 const failures = ref(false)
+const visibleLimit = ref(GROUP_PAGE_STEP)
 const failedOnly = computed(() => props.onlyFailed || failures.value)
 const entries = computed(() => failedOnly.value ? props.group.entries.filter(([, task]) => task.state === 'Failed') : props.group.entries)
+const visibleEntries = computed(() => entries.value.slice(0, visibleLimit.value))
 const open = computed(() => expanded.value || props.onlyFailed)
 watch(() => props.group.failed, count => { if (!count) failures.value = false })
+watch(open, isOpen => { if (!isOpen) visibleLimit.value = GROUP_PAGE_STEP })
 
 function toggle() {
   if (props.onlyFailed) return
@@ -33,7 +37,12 @@ function showFailures() {
       </button>
       <button v-if="!completedTab && group.failed" type="button" class="group-failures" :aria-label="`查看《${group.title}》失败的 ${group.failed} 话`" @click="showFailures">{{ group.failed }} 话失败</button>
     </div>
-    <div v-if="open" class="group-chapters"><slot :entries="entries" /></div>
+    <div v-if="open" class="group-chapters">
+      <slot :entries="visibleEntries" />
+      <button v-if="entries.length > visibleEntries.length" type="button" class="group-more" @click="visibleLimit += GROUP_PAGE_STEP">
+        展开更多章节（剩余 {{ entries.length - visibleEntries.length }} 话）
+      </button>
+    </div>
   </section>
 </template>
 
@@ -48,4 +57,5 @@ function showFailures() {
 .group-copy small { color: var(--jm-text-3); font-size: var(--jm-fs-xs); }
 .group-failures { color: var(--jm-danger, #b42336); min-height: 44px; font-size: var(--jm-fs-xs); }
 .group-chapters { display: grid; gap: 6px; padding: 0 8px 8px; }
+.group-more { min-height: 36px; border: 1px dashed var(--jm-line-strong); border-radius: var(--jm-r-sm); background: var(--jm-bg); color: var(--jm-text-2); font-size: var(--jm-fs-xs); font-weight: 600; cursor: pointer; }
 </style>

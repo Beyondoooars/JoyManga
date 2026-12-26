@@ -151,7 +151,6 @@ function chooseDownloadDir(path: string) {
         // 立即落盘：位置变更关系到之后所有下载的落点，不能等 400ms 防抖，
         // 否则保存失败时用户已经看到成功提示、前后端配置却已分叉。
         await store.saveConfigNow()
-        store.invalidateDownloadedLibrary({ clear: true })
         message.success('书库位置已更新')
       } catch (error) {
         config.downloadDir = previous

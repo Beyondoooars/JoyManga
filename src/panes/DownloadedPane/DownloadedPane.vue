@@ -36,7 +36,7 @@ const checkedComics = computed(() => store.downloadedComics.filter((comic) => ch
 const filters = computed(() => [
   { value: 'all' as const, label: '全部', count: store.downloadedComics.length },
   { value: 'reading' as const, label: '在读', count: store.downloadedComics.filter((comic) => !!store.readingState.progress[String(comic.id)]).length },
-  { value: 'bookmarks' as const, label: '有书签', count: store.downloadedComics.filter((comic) => store.readingState.bookmarks.some((bookmark) => bookmark.comicId === comic.id)).length },
+  { value: 'bookmarks' as const, label: '有书签', count: store.downloadedComics.filter((comic) => store.bookmarkedComicIds.has(comic.id)).length },
   { value: 'imported' as const, label: '本地导入', count: store.downloadedComics.filter((comic) => comic.id < 0).length },
 ])
 
@@ -51,7 +51,7 @@ const activeFilterLabel = computed(() => filters.value.find((filter) => filter.v
 const filteredComics = computed(() => {
   let comics = store.downloadedComics
   if (libraryFilter.value === 'reading') comics = comics.filter((comic) => !!store.readingState.progress[String(comic.id)])
-  else if (libraryFilter.value === 'bookmarks') comics = comics.filter((comic) => store.readingState.bookmarks.some((bookmark) => bookmark.comicId === comic.id))
+  else if (libraryFilter.value === 'bookmarks') comics = comics.filter((comic) => store.bookmarkedComicIds.has(comic.id))
   else if (libraryFilter.value === 'imported') comics = comics.filter((comic) => comic.id < 0)
 
   comics = filterLibrary(comics, searchQuery.value)

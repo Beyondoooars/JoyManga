@@ -17,7 +17,10 @@ const visiblePages = computed(() => {
   return props.paths.slice(start, end).map((path, index) => ({ path, number: start + index + 1 }))
 })
 const failed = ref(new Set<number>())
+const scrollingFast = ref(false)
 let observer: ResizeObserver | undefined
+let scrollIdleTimer: ReturnType<typeof setTimeout> | undefined
+let lastScrollTop = 0
 
 async function measure(initial = false) {
   const el = viewport.value
@@ -35,7 +38,18 @@ async function measure(initial = false) {
 }
 
 function onScroll(event: Event) {
-  scrollTop.value = (event.currentTarget as HTMLElement).scrollTop
+  const nextTop = (event.currentTarget as HTMLElement).scrollTop
+  const delta = Math.abs(nextTop - lastScrollTop)
+  lastScrollTop = nextTop
+  scrollTop.value = nextTop
+  if (delta > rowHeight.value * 1.5) {
+    scrollingFast.value = true
+    if (scrollIdleTimer !== undefined) clearTimeout(scrollIdleTimer)
+    scrollIdleTimer = setTimeout(() => {
+      scrollIdleTimer = undefined
+      scrollingFast.value = false
+    }, 80)
+  }
 }
 
 onMounted(() => {
@@ -45,7 +59,13 @@ onMounted(() => {
     observer.observe(viewport.value)
   }
 })
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  if (scrollIdleTimer !== undefined) {
+    clearTimeout(scrollIdleTimer)
+    scrollIdleTimer = undefined
+  }
+})
 </script>
 
 <template>
@@ -56,7 +76,8 @@ onBeforeUnmount(() => observer?.disconnect())
         <div class="page-grid" :style="{ top: firstRow * rowHeight + 'px', gridAutoRows: rowHeight + 'px' }">
           <button v-for="item in visiblePages" :key="item.path" class="page-tile" type="button"
             :aria-current="item.number === page ? 'page' : undefined" :aria-label="`跳到第 ${item.number} 页`" @click="emit('select', item.number)">
-            <img v-if="!failed.has(item.number)" :src="thumbnailUrlFor(item.path)" alt="" decoding="async" @error="failed.add(item.number)" />
+            <span v-if="scrollingFast" class="no-preview">…</span>
+            <img v-else-if="!failed.has(item.number)" :src="thumbnailUrlFor(item.path)" alt="" decoding="async" @error="failed.add(item.number)" />
             <span v-else class="no-preview">无预览</span>
             <span class="page-number">{{ item.number }}</span>
           </button>

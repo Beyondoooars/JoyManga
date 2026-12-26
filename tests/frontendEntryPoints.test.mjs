@@ -1070,7 +1070,7 @@ test('SettingsNetworkPanel clamps proxyPort to integer u16 and detects VPN/path 
   let networkKey = 'wifi-1'
   windowEvents.JmAndroid = {
     isVpnActive: () => vpnActive,
-    currentNetworkKey: () => networkKey,
+    networkKey: () => networkKey,
   }
   t.after(() => {
     delete windowEvents.history
@@ -1130,6 +1130,18 @@ test('SettingsNetworkPanel clamps proxyPort to integer u16 and detects VPN/path 
   activeTab.value = 'other'
   await nextTick()
   activeTab.value = 'network'
+  await settle()
+  assert.match(textOf(root), /本次实际结果/)
+
+  activeTab.value = 'other'
+  await nextTick()
+  // Pure Wi-Fi -> cellular networkKey change (vpnActive remains false) must also clear stale speed test results
+  networkKey = 'cell-1'
+  activeTab.value = 'network'
+  await settle()
+  assert.doesNotMatch(textOf(root), /本次实际结果/)
+
+  clickButton(root, '测速全部图片线路')
   await settle()
   assert.match(textOf(root), /本次实际结果/)
 

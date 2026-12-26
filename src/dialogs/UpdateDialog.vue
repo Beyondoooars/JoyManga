@@ -94,6 +94,7 @@ onUnmounted(() => {
 <style scoped>
 .update-shell {
   display: flex;
+  max-height: min(560px, calc(100vh - 48px));
   max-height: min(560px, calc(100dvh - 48px));
   width: min(440px, calc(100vw - 32px));
   flex-direction: column;

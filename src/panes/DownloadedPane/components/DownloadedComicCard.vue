@@ -2,14 +2,14 @@
 import { type ArchiveStage, type Comic, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
 import JmIcon from '../../../components/JmIcon.vue'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { NDropdown, useMessage } from 'naive-ui'
 import { isMergeableComic, localChapters } from '../../../utils/mergeableComics.ts'
 import { formatCommandError, getErrorMessage } from '../../../utils/errors.ts'
 import { failureKindLabels } from '../../../utils/downloadProgress.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
 import { useLongPress } from '../../../composables/useLongPress.ts'
-import { useBackHandler } from '../../../composables/useAndroidBack.ts'
+import { registerBackHandler } from '../../../composables/useAndroidBack.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -110,12 +110,29 @@ const menuX = ref(0)
 const menuY = ref(0)
 const merging = ref(false)
 let mergeMenuTarget: { comicId: number; root: string; epoch: number } | undefined
+let unregisterMenuBack: (() => void) | undefined
 
-useBackHandler(() => {
-  if (!menuOpen.value) return false
+function detachMenuBack() {
+  unregisterMenuBack?.()
+  unregisterMenuBack = undefined
+}
+
+watch(menuOpen, (open) => {
+  detachMenuBack()
+  if (open) {
+    unregisterMenuBack = registerBackHandler(() => {
+      if (!menuOpen.value) return false
+      menuOpen.value = false
+      return true
+    }, 30)
+  }
+})
+
+onDeactivated(() => {
   menuOpen.value = false
-  return true
-}, 30)
+  detachMenuBack()
+})
+onUnmounted(detachMenuBack)
 
 const menuOptions = computed(() => [
   { label: '复制下载目录', key: 'dir', icon: () => h(JmIcon, { name: 'folder-open', size: 16 }) },
@@ -244,6 +261,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
     </div>
 
     <n-dropdown
+      v-if="menuOpen"
       :show="menuOpen"
       :options="menuOptions"
       placement="bottom-end"
@@ -305,6 +323,23 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   color: var(--jm-text-4);
   place-items: center;
   background: linear-gradient(145deg, #f7f8fa, #eef0f3);
+}
+
+@supports not (aspect-ratio: 3 / 4) {
+  .tile-cover::before {
+    content: '';
+    display: block;
+    padding-top: 133.3333%;
+  }
+
+  .tile-img,
+  .tile-placeholder {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
 }
 
 .tile-check {

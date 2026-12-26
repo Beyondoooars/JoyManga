@@ -73,7 +73,7 @@ const themeOverrides: GlobalThemeOverrides = {
     heightMedium: '44px',
     heightSmall: '38px',
     textColor: '#17181C',
-    placeholderColor: '#8A9099',
+    placeholderColor: '#B3B8C0',
     caretColor: '#FB7299',
   },
   Select: {
@@ -91,7 +91,7 @@ const themeOverrides: GlobalThemeOverrides = {
         heightMedium: '44px',
         heightSmall: '38px',
         textColor: '#17181C',
-        placeholderColor: '#8A9099',
+        placeholderColor: '#B3B8C0',
         arrowColor: '#8A9099',
       },
       InternalSelectMenu: {
@@ -131,7 +131,7 @@ const themeOverrides: GlobalThemeOverrides = {
     handleBoxShadow: '0 1px 4px rgba(23, 24, 28, 0.24)',
   },
   Progress: {
-    fillColor: '#FB7299',
+    fillColor: '#00AEEC',
     railColor: '#EFF1F4',
     textColorLineInner: '#17181C',
   },

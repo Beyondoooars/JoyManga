@@ -158,6 +158,22 @@ watch(coverSrc, () => {
   cursor: pointer;
 }
 
+@supports not (aspect-ratio: 3 / 4) {
+  .cover-wrap::before {
+    content: '';
+    display: block;
+    padding-top: 133.3333%;
+  }
+
+  .cover-hit {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
+}
+
 .comic-cover {
   width: 100%;
   height: 100%;
