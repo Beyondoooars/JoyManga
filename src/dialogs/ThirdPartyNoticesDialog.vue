@@ -25,10 +25,6 @@ IconMCP 图标（界面描边、双色与实心图标）
 Copyright (c) 2026 UI8
 MIT License
 
-IconPark（应用品牌图标书页基础图形 Office/book-open）
-Copyright (c) 2020 ByteDance Inc.
-Apache License 2.0
-
 Google Sans Variable Font（西文与数字界面字体子集）
 Copyright Google LLC / Google Fonts contributors
 SIL Open Font License, Version 1.1

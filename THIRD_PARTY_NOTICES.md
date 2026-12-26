@@ -26,14 +26,6 @@ JoyManga 以 [MIT License](LICENSE) 开源。发布产物（APK）内编译了�
 - 版权：Copyright (c) 2026 UI8
 - 许可全文：[third_party/iconmcp-LICENSE.txt](third_party/iconmcp-LICENSE.txt)
 
-## IconPark 品牌书页图形
-
-- 用途：应用品牌图标中的展开书页基础轮廓（`Office/book-open`，按品牌色重绘）
-- 来源：IconPark（https://github.com/bytedance/IconPark）
-- 许可：Apache License 2.0
-- 版权：Copyright (c) 2020 ByteDance Inc.
-- 许可全文：[third_party/opencc-dictionaries-LICENSE.txt](third_party/opencc-dictionaries-LICENSE.txt)
-
 ## Google Sans 字体
 
 - 用途：界面西文、数字与符号可变字体（拉丁与常用符号子集）

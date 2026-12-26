@@ -1,10 +1,26 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <!-- JoyManga 应用图标母版：深墨圆角底 + 展开的漫画书（左页品牌粉、右页青色、白色描边）。
-       图形源自 IconPark（ByteDance，Apache-2.0）的 Office/book-open，按品牌色重绘。
-       改完本文件执行 `pnpm gen:icons` 重新生成全套位图。 -->
-  <rect width="1024" height="1024" rx="228" fill="#241C2B"/>
-  <g transform="translate(512 512) scale(14.9333) translate(-24 -24.5)">
-    <path d="M5 7H16C20.4183 7 24 10.5817 24 15V42C24 38.6863 21.3137 36 18 36H5V7Z" fill="#FB7299" stroke="#FFFFFF" stroke-width="3.4" stroke-linejoin="round"/>
-    <path d="M43 7H32C27.5817 7 24 10.5817 24 15V42C24 38.6863 26.6863 36 30 36H43V7Z" fill="#00AEEC" stroke="#FFFFFF" stroke-width="3.4" stroke-linejoin="round"/>
-  </g>
+  <!-- JoyManga 应用图标母版（方案 A · 柔白书册）：
+       温润瓷白微渐变底 + 樱花粉单行本封面 + 错落天青内页 + 白色丝带书签。
+       修改本文件后同步重出 Android 自适应层并执行 `pnpm gen:icons`。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FFEBF2"/>
+    </linearGradient>
+    <linearGradient id="cyanPage" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#35C9FF"/>
+      <stop offset="100%" stop-color="#009CD6"/>
+    </linearGradient>
+    <linearGradient id="pinkCover" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF89AB"/>
+      <stop offset="100%" stop-color="#F25D87"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="225" fill="none" stroke="#F5E1E8" stroke-width="6"/>
+  <rect x="336" y="236" width="416" height="552" rx="86" transform="rotate(8 544 512)" fill="url(#cyanPage)"/>
+  <rect x="258" y="248" width="426" height="552" rx="86" fill="#D94873" fill-opacity="0.14"/>
+  <rect x="250" y="236" width="426" height="552" rx="86" fill="url(#pinkCover)"/>
+  <rect x="306" y="264" width="14" height="496" rx="7" fill="#FFFFFF" fill-opacity="0.28"/>
+  <path d="M514 236H600V434L557 398L514 434V236Z" fill="#FFFFFF"/>
 </svg>
