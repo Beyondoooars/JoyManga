@@ -526,4 +526,11 @@ class AndroidStateTest {
         assertEquals("{\"path\":\"a\\u2028b\\u2029c\"}", escapeJsonForJs(raw))
         assertEquals("{\"path\":\"plain.cbz\"}", escapeJsonForJs("{\"path\":\"plain.cbz\"}"))
     }
+
+    @Test
+    fun safeFileNameStripsControlCharsLeadingDotsAndRespectsUtf8ByteLimit() {
+        assertEquals("manga", safeFileName(".manga"))
+        assertEquals("Vol.01.5.cbz", safeFileName("..Vol.01\u0000\u001F.5.CBZ"))
+        assertEquals("file", safeFileName("...\u0007\u007F"))
+    }
 }

@@ -88,15 +88,16 @@ internal class AndroidNetworkTracker(
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     val mSeq = meteredSeq.incrementAndGet()
                     val vSeq = vpnSeq.incrementAndGet()
-                    val metered = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                        effectiveMetered(manager, network)
+                    val isVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    val metered = if (isVpn) {
+                        effectiveMetered(manager, network, capabilities)
                     } else {
                         !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     }
                     pushMetered(metered, mSeq)
                     pushVpn(
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-                        networkPathKey(network),
+                        isVpn,
+                        networkPathKey(network, capabilities),
                         vSeq,
                     )
                 }
@@ -159,14 +160,20 @@ internal class AndroidNetworkTracker(
         }
     }
 
-    fun isMetered(): Boolean =
-        effectiveMetered(activity.getSystemService(ConnectivityManager::class.java))
+    fun isMetered(): Boolean {
+        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return false
+        return effectiveMetered(manager)
+    }
 
-    fun isVpnActive(): Boolean =
-        isVpnActive(activity.getSystemService(ConnectivityManager::class.java))
+    fun isVpnActive(): Boolean {
+        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return false
+        return isVpnActive(manager)
+    }
 
-    fun networkKey(): String =
-        networkPathKey(activity.getSystemService(ConnectivityManager::class.java).activeNetwork)
+    fun networkKey(): String {
+        val manager = activity.getSystemService(ConnectivityManager::class.java)
+        return networkPathKey(manager?.activeNetwork)
+    }
 
     /**
      * 一次性返回 VPN 标志与网络路径标识，避免两次 JsBridge 调用之间网络切换
@@ -174,10 +181,10 @@ internal class AndroidNetworkTracker(
      */
     fun networkSnapshot(): String {
         val manager = activity.getSystemService(ConnectivityManager::class.java)
-        val network = manager.activeNetwork
+        val network = manager?.activeNetwork
         return JSONObject()
-            .put("active", isVpnActive(manager, network))
-            .put("metered", effectiveMetered(manager, network))
+            .put("active", if (manager != null) isVpnActive(manager, network) else false)
+            .put("metered", if (manager != null) effectiveMetered(manager, network) else false)
             .put("networkKey", networkPathKey(network))
             .toString()
     }
@@ -202,26 +209,35 @@ internal class AndroidNetworkTracker(
         } catch (_: Exception) {}
     }
 
+    private fun selectBestPhysicalNetwork(): Map.Entry<Network, PhysicalNetworkInfo>? =
+        physicalNetworks.entries.minWithOrNull(
+            compareBy<Map.Entry<Network, PhysicalNetworkInfo>>(
+                { if (it.value.validated) 0 else 1 },
+                { physicalRank(it.value.kind) },
+                { it.key.toString().toLongOrNull() ?: Long.MAX_VALUE },
+                { it.key.toString() },
+            ),
+        )
+
     private fun effectiveMetered(
         manager: ConnectivityManager,
         network: Network? = manager.activeNetwork,
+        knownCapabilities: NetworkCapabilities? = null,
     ): Boolean {
-        val caps = manager.getNetworkCapabilities(network)
+        val caps = knownCapabilities ?: manager.getNetworkCapabilities(network)
         if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             // Android 10+ 许多 VPN 默认不声明 NOT_METERED；当流量经 VPN 隧道走时，
             // 依据底层物理网络的计费属性判断，避免连接 Wi-Fi 开 VPN 误触发「仅 Wi-Fi 下载」拦截。
-            val best = physicalNetworks.entries.minWithOrNull(
-                compareBy<Map.Entry<Network, PhysicalNetworkInfo>>(
-                    { if (it.value.validated) 0 else 1 },
-                    { physicalRank(it.value.kind) },
-                    { it.key.toString() },
-                ),
-            )
+            val best = selectBestPhysicalNetwork()
             if (best != null) {
                 return !best.value.notMetered
             }
         }
-        return manager.isActiveNetworkMetered
+        return if (knownCapabilities != null) {
+            !knownCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        } else {
+            manager.isActiveNetworkMetered
+        }
     }
 
     /**
@@ -244,8 +260,11 @@ internal class AndroidNetworkTracker(
      * 路径标识 = 默认网络 + 当前承载流量的物理网络。
      * VPN 开启时默认网络是隧道，只有后半段能反映底层 Wi-Fi/蜂窝切换。
      */
-    private fun networkPathKey(network: Network?): String =
-        "${network?.toString() ?: "none"}|${physicalPathKey(network)}"
+    private fun networkPathKey(
+        network: Network?,
+        knownCapabilities: NetworkCapabilities? = null,
+    ): String =
+        "${network?.toString() ?: "none"}|${physicalPathKey(network, knownCapabilities)}"
 
     private fun updatePhysicalNetwork(manager: ConnectivityManager, network: Network): Boolean {
         val capabilities = manager.getNetworkCapabilities(network) ?: return false
@@ -269,21 +288,18 @@ internal class AndroidNetworkTracker(
      * 未开启 VPN 时直接采用当前默认网络，避免非默认的备用物理网络引发虚假切换；
      * 开启 VPN 时优先挑选已验证（validated）的底层物理链路。
      */
-    private fun physicalPathKey(activeNetwork: Network? = null): String {
-        val manager = activity.getSystemService(ConnectivityManager::class.java)
+    private fun physicalPathKey(
+        activeNetwork: Network? = null,
+        knownCapabilities: NetworkCapabilities? = null,
+    ): String {
         if (activeNetwork != null) {
-            val caps = manager.getNetworkCapabilities(activeNetwork)
+            val caps = knownCapabilities
+                ?: activity.getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(activeNetwork)
             if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                 return "${physicalKind(caps)}:$activeNetwork"
             }
         }
-        val best = physicalNetworks.entries.minWithOrNull(
-            compareBy<Map.Entry<Network, PhysicalNetworkInfo>>(
-                { if (it.value.validated) 0 else 1 },
-                { physicalRank(it.value.kind) },
-                { it.key.toString() },
-            ),
-        ) ?: return "none"
+        val best = selectBestPhysicalNetwork() ?: return "none"
         return "${best.value.kind}:${best.key}"
     }
 

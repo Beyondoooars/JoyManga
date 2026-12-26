@@ -7,7 +7,13 @@ package com.joymanga.app
  * 限制长度（按 UTF-8 字节，避免超长文件名在某些 ROM 上写入失败）。
  */
 internal fun safeFileName(name: String): String {
-    val clean = name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifBlank { "file" }
+    val clean = name
+        .replace(Regex("""[\u0000-\u001F\u007F]"""), "")
+        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+        .trim()
+        .trimStart('.')
+        .trim()
+        .ifBlank { "file" }
     if (clean == "." || clean == "..") return "file"
     val extension = clean.substringAfterLast('.', "").lowercase()
     val suffix = if (extension in listOf("cbz", "json", "jpg", "jpeg", "png", "webp", "gif")) ".$extension" else ""

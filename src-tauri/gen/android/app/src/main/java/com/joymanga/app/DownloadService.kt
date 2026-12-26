@@ -32,6 +32,10 @@ class DownloadService : Service() {
 
         // The latest snapshot may have changed while the service start was queued.
         val progress = AndroidDownloadNotifications.progress
+        if (cancel && !foregroundStarted && progress == null && !AndroidDownloadNotifications.isServiceStartPending) {
+            stopDownload(startId)
+            return START_NOT_STICKY
+        }
         if (!foregroundStarted && !promote(progress)) {
             stopDownload(startId)
             AndroidDownloadNotifications.onForegroundServiceUnavailable(this)
@@ -130,13 +134,15 @@ class DownloadService : Service() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
-    override fun onTimeout(startId: Int) = handleTimeout(startId)
+    override fun onTimeout(startId: Int) = handleTimeout()
 
-    override fun onTimeout(startId: Int, fgsType: Int) = handleTimeout(startId)
+    override fun onTimeout(startId: Int, fgsType: Int) = handleTimeout()
 
-    private fun handleTimeout(startId: Int) {
+    private fun handleTimeout() {
         Log.w("JoyManga", "下载前台服务达到系统时长限制，安全释放并停止")
-        stopDownload(startId)
+        // ACTION_CANCEL 等后续命令可能已推进最新 startId，超时回调必须无条件停止服务，
+        // 否则 stopSelf(startId) 返回 false 会触发 Android 15+ RemoteServiceException 崩溃。
+        stopDownload()
         AndroidDownloadNotifications.onForegroundServiceUnavailable(this)
     }
 

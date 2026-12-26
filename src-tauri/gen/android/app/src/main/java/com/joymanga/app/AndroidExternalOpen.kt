@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -23,6 +24,7 @@ internal object AndroidExternalOpen {
     private const val STATE_URIS = "joymanga.external-open.uris"
     private const val STATE_IDS = "joymanga.external-open.ids"
     private const val STATE_RESTORE_UNTIL = "joymanga.external-open.restore-until"
+    private const val STALL_TIMEOUT_MS = 5 * 60 * 1000L
     private val processId = UUID.randomUUID().toString()
     private val savedRequests = mutableMapOf<String, Long>()
     private val handler = Handler(Looper.getMainLooper())
@@ -238,7 +240,17 @@ internal object AndroidExternalOpen {
     }
 
     private fun stage(context: Context, request: ExternalOpenQueue.Request<Uri>): Result<File> {
-        val files = AndroidStagingFiles(context)
+        val signal = CancellationSignal()
+        lateinit var transfer: SafTransfer
+        val timeout = Runnable { transfer.cancel() }
+        val renewTimeout = {
+            handler.removeCallbacks(timeout)
+            handler.postDelayed(timeout, STALL_TIMEOUT_MS)
+            Unit
+        }
+        transfer = SafTransfer(signal) { renewTimeout() }
+        renewTimeout()
+        val files = AndroidStagingFiles(context, transfer)
         var staging: File? = null
         return try {
             staging = File(files.openRoot(), request.id)
@@ -254,6 +266,8 @@ internal object AndroidExternalOpen {
         } catch (error: Exception) {
             deleteStaging(request.id, staging)
             Result.failure(error)
+        } finally {
+            handler.removeCallbacks(timeout)
         }
     }
 }

@@ -46,10 +46,11 @@ internal class AndroidStorageHelper(
 
     fun onCreate(intent: Intent?, savedState: Bundle?) {
         AndroidExternalOpen.onCreate(activity.applicationContext, intent, savedState)
-        scheduleStartupCleanup(isColdStart = savedState == null)
+        val isNewProcess = savedState == null || savedState.getString(STATE_PICKER_PROCESS) != pickerProcessId
+        scheduleStartupCleanup(isNewProcess = isNewProcess, isColdStart = savedState == null)
         if (savedState != null) {
             pickerRequests.restoreNextCode(savedState.getInt(STATE_NEXT_PICKER_CODE))
-            if (savedState.getBoolean(STATE_INTERRUPTED_PICKER) && savedState.getString(STATE_PICKER_PROCESS) != pickerProcessId) {
+            if (savedState.getBoolean(STATE_INTERRUPTED_PICKER) && isNewProcess) {
                 showInterruptedPicker()
             }
         }
@@ -112,14 +113,15 @@ internal class AndroidStorageHelper(
         }
     }
 
-    private fun scheduleStartupCleanup(isColdStart: Boolean) {
-        if (!isColdStart) return
+    private fun scheduleStartupCleanup(isNewProcess: Boolean, isColdStart: Boolean) {
+        if (!isNewProcess) return
         submitStorageTask {
             val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
-            // 仅真正冷启动且不在活跃暂存列表内时清理残留，防止旋转屏幕重建误删正在拷贝的暂存目录
+            // 新进程中上一进程遗留的非活跃导入暂存已无拷贝线程持有，可立即释放空间；
+            // 外部打开暂存仅在全新冷启动或超过 10 分钟且不在活跃队列内时清理。
             try {
                 stagingFiles.importRoot().listFiles()
-                    ?.filter { !StagingDirectories.isActive(it.name) && it.lastModified() < cutoff }
+                    ?.filter { !StagingDirectories.isActive(it.name) && (!isColdStart || it.lastModified() < cutoff) }
                     ?.forEach { it.deleteRecursively() }
             } catch (_: Exception) {}
             try {
@@ -539,9 +541,17 @@ internal class AndroidStorageHelper(
         require(allowed.any { canonical.path == it.path || canonical.path.startsWith(it.path + File.separator) }) {
             "请先将文件导出到应用专用目录或公共存储"
         }
-        val files = if (canonical.isFile) listOf(canonical) else canonical.walkTopDown().filter { it.isFile }.take(1001).toList()
+        val allowedExtensions = setOf("cbz", "json", "txt")
+        val files = if (canonical.isFile) {
+            if (canonical.extension.lowercase() in allowedExtensions) listOf(canonical) else emptyList()
+        } else {
+            canonical.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in allowedExtensions }
+                .take(1001)
+                .toList()
+        }
         require(files.size <= 1000) { "单次最多导出 1000 个文件" }
-        return files.filter { file -> listOf("cbz", "json", "txt").contains(file.extension.lowercase()) }
+        return files
     }
 
     private fun mime(file: File) = when (file.extension.lowercase()) {

@@ -29,6 +29,7 @@ internal object AndroidDownloadNotifications {
     private var activityHandoff: Runnable? = null
     private var foregroundService: DownloadService? = null
     val progress: DownloadProgress? get() = state.progress
+    val isServiceStartPending: Boolean get() = state.serviceStartPending
 
     fun onActivityCreated() {
         activityHandoff?.let { handler.removeCallbacks(it) }
@@ -246,18 +247,28 @@ internal object AndroidDownloadNotifications {
     }
 
     @Suppress("DEPRECATION")
+    private fun currentVersionName(activity: MainActivity): String = try {
+        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
+    } catch (_: PackageManager.NameNotFoundException) {
+        ""
+    }
+
     private fun requestPermissionIfNeeded(activity: MainActivity) {
         if (Build.VERSION.SDK_INT < 33 ||
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) return
-        val version = try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
-        } catch (_: PackageManager.NameNotFoundException) {
-            ""
-        }
+        val version = currentVersionName(activity)
         val prefs = activity.getSharedPreferences("joymanga_permissions", Context.MODE_PRIVATE)
         if (prefs.getString("notifications_prompted_version", null) == version) return
-        prefs.edit().putString("notifications_prompted_version", version).apply()
         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
+    }
+
+    fun onRequestPermissionsResult(activity: MainActivity, requestCode: Int, grantResults: IntArray) {
+        if (requestCode != REQUEST_NOTIFICATION_PERMISSION || grantResults.isEmpty()) return
+        val prefs = activity.getSharedPreferences("joymanga_permissions", Context.MODE_PRIVATE)
+        prefs.edit().putString("notifications_prompted_version", currentVersionName(activity)).apply()
+        if (grantResults[0] == PackageManager.PERMISSION_GRANTED && progress != null) {
+            refresh(activity.applicationContext)
+        }
     }
 }

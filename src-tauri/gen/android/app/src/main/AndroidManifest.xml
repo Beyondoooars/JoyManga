@@ -54,6 +54,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="*/*" />
                 <data android:scheme="content" android:host="*" />
+                <data android:pathSuffix=".cbz" />
+                <data android:pathSuffix=".CBZ" />
                 <data android:pathPattern=".*\\.cbz" />
                 <data android:pathPattern=".*\\..*\\.cbz" />
                 <data android:pathPattern=".*\\..*\\..*\\.cbz" />

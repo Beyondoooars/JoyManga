@@ -39,6 +39,12 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         WindowCompat.setDecorFitsSystemWindows(window, true)
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { dispatchBack() }
         })
@@ -119,10 +125,6 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event?.repeatCount == 0) dispatchBack()
-            return true
-        }
         if (volumeKeyPaging && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event?.repeatCount == 0) {
                 val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) "prev" else "next"
@@ -167,6 +169,7 @@ class MainActivity : TauriActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         storageHelper.onRequestPermissionsResult(requestCode, grantResults)
+        AndroidDownloadNotifications.onRequestPermissionsResult(this, requestCode, grantResults)
     }
 
     @Deprecated("Compatible document picker result")
