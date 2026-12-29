@@ -169,16 +169,3 @@ test('auto login completes when SessionChangedEvent updates store before login r
   assert.equal(outcome.status, 'success')
   assert.equal(outcome.data.sessionEpoch, 2)
 })
-
-test('auto login supports vault mode without frontend plaintext credentials', async () => {
-  let calledWith = null
-  const outcome = await runAutoLogin({
-    login: async (user, pass) => {
-      calledWith = [user, pass]
-      return success
-    },
-  })
-
-  assert.equal(outcome.status, 'success')
-  assert.deepEqual(calledWith, ['', ''])
-})

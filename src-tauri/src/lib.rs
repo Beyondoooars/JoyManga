@@ -2,15 +2,13 @@ use std::sync::OnceLock;
 
 use anyhow::Context;
 use events::{
-    BackgroundFailureEvent, CredentialVaultChangedEvent, DownloadAllFavoritesEvent,
-    DownloadSpeedEvent, DownloadTaskEvent,
+    BackgroundFailureEvent, DownloadAllFavoritesEvent, DownloadSpeedEvent, DownloadTaskEvent,
 };
 use parking_lot::RwLock;
 use tauri::{Manager, WebviewWindowBuilder, Wry};
 
 use crate::commands::*;
 use crate::config::{Config, ConfigStorage};
-use crate::credential_vault::CredentialVault;
 use crate::download_manager::DownloadManager;
 use crate::jm_client::JmClient;
 
@@ -35,7 +33,6 @@ mod config_updates;
 mod cover_cache;
 mod crash;
 mod credential_cipher;
-mod credential_vault;
 mod diagnostics;
 mod disk_cache;
 mod domain_health;
@@ -125,15 +122,6 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             set_network_vpn,
             import_local_comics,
             remove_library_comic,
-            get_credential_vault_status,
-            save_credentials,
-            login_with_saved_credentials,
-            unlock_credential_vault,
-            lock_credential_vault,
-            set_credential_master_passphrase,
-            disable_credential_master_passphrase,
-            set_credential_auto_login,
-            clear_saved_credentials,
             get_library_tags,
             create_library_tag,
             update_library_tag,
@@ -150,7 +138,6 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             crate::events::SessionChangedEvent,
             crate::events::FavoriteChangedEvent,
             crate::events::ComicArchiveEvent,
-            CredentialVaultChangedEvent,
         ])
 }
 
@@ -240,7 +227,6 @@ pub fn run() {
             let config_storage = ConfigStorage::new(app.handle())?;
             register_global_app_handle(app.handle());
             credential_cipher::init_install_salt(config_storage.base_dir());
-            let credential_vault = CredentialVault::load(config_storage.base_dir());
             // 崩溃报告与滚动日志同目录（书库下的 logs），启动时书库路径还没从配置读出来，
             // 先放在配置目录，等 logger::init 时再改到书库；见下方 set_dir 调用。
             crash::set_dir(config_storage.logs_dir());
@@ -261,9 +247,12 @@ pub fn run() {
             let intent_store_path =
                 crate::archive_intents::intents_path(config_storage.config_path());
             let mut initial_config = Config::new(&config_storage)?;
-            if let Ok(true) = credential_vault.migrate_from_legacy_config(&mut initial_config) {
+            if credential_cipher::migrate_v040_vault_if_present(
+                config_storage.base_dir(),
+                &mut initial_config,
+            ) {
                 if let Err(error) = initial_config.save_to_path(config_storage.config_path()) {
-                    tracing::warn!(%error, "迁移旧凭据后清理配置写回失败");
+                    tracing::warn!(%error, "迁回 v0.4.0 凭据后写入配置失败");
                 }
             }
             let config = RwLock::new(initial_config);
@@ -291,7 +280,6 @@ pub fn run() {
                 }
             });
             app.manage(config_storage);
-            app.manage(credential_vault);
             app.manage(config);
             app.manage(crate::library_catalog::DownloadedLibraryCache::new());
             let startup_notices = crate::download_queue::StartupNotices::default();

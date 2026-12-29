@@ -741,25 +741,9 @@ test('a late import commit refreshes the current library pane independently of t
   const root = '/private/library'
   bridge.libraryPath = () => root
   bridge.notifyOpenFileReadyForPage = t.mock.fn()
-  for (const name of [
-    'configChangedEvent',
-    'sessionChangedEvent',
-    'comicArchiveEvent',
-    'favoriteChangedEvent',
-    'credentialVaultChangedEvent',
-  ]) {
+  for (const name of ['configChangedEvent', 'sessionChangedEvent', 'comicArchiveEvent', 'favoriteChangedEvent']) {
     t.mock.method(events[name], 'listen', async () => () => {})
   }
-  t.mock.method(commands, 'getCredentialVaultStatus', async () => ({
-    hasCredentials: false,
-    usernameHint: '',
-    protectionMode: 'None',
-    locked: false,
-    autoLogin: false,
-    cipherSuite: 'AES-256-GCM',
-    kdf: '',
-    updatedAt: null,
-  }))
   t.mock.method(commands, 'getLibraryTags', async () => ok({ tags: [], comicTags: {} }))
   const subscribe = Promise.withResolvers()
   let listenCount = 0
@@ -2066,58 +2050,47 @@ test('DownloadedPane renders custom library tags, filters comics by tag and sear
   )
 })
 
-test('AccountPane renders credential vault status and unlocks locked vault via loginWithSavedCredentials', async (t) => {
-  t.mock.method(commands, 'getCredentialVaultStatus', async () => ({
-    hasCredentials: true,
-    usernameHint: 'al***ce',
-    protectionMode: 'MasterPassphrase',
-    locked: true,
-    autoLogin: true,
-    cipherSuite: 'AES-256-GCM',
-    kdf: 'PBKDF2-HMAC-SHA256',
-    updatedAt: 1000,
-  }))
-  const loginWithSaved = t.mock.method(commands, 'loginWithSavedCredentials', async (passphrase) => {
-    assert.equal(passphrase, 'unlock2026')
+test('AccountPane supports simple login, remember password, and clearing saved credentials', async (t) => {
+  const login = t.mock.method(commands, 'login', async (name, secret) => {
+    assert.equal(name, 'alice')
+    assert.equal(secret, 'pass123')
     return ok({
       profile: { uid: '42', username: 'alice', coin: 100, album_favorites: 5, level: 2, level_name: 'Lv.2' },
       sessionEpoch: 2,
       switchedApiDomainMode: null,
     })
   })
+  const saveConfig = t.mock.method(commands, 'saveConfig', async (snapshot) => ok({ ...snapshot, revision: 2 }))
 
   const { root, store } = mount(t, AccountPane, {
     prepare(state) {
-      state.applyConfig(config, true)
-      state.applyCredentialVault({
-        hasCredentials: true,
-        usernameHint: 'al***ce',
-        protectionMode: 'MasterPassphrase',
-        locked: true,
-        autoLogin: true,
-        cipherSuite: 'AES-256-GCM',
-        kdf: 'PBKDF2-HMAC-SHA256',
-        updatedAt: 1000,
-      })
+      state.applyConfig({ ...config, username: 'alice', password: 'pass123', autoLogin: true }, true)
     },
   })
   await settle()
 
-  assert.match(textOf(root), /al\*\*\*ce/)
-  assert.match(textOf(root), /主口令已锁/)
-  assert.match(textOf(root), /AES-256-GCM/)
+  // 已存账密时可点击清除，也可直接登录
+  clickButton(root, '清除已存')
+  await settle()
+  assert.equal(saveConfig.mock.callCount(), 1)
+  assert.equal(store.config.username, '')
+  assert.equal(store.config.password, '')
+  assert.equal(store.config.autoLogin, false)
 
-  // 输入主口令后点击「解锁并登录」
-  const passInput = find(root, (el) => el.type === 'input' && el.props.type === 'password')
-  assert.ok(passInput)
-  passInput.props['onUpdate:value']?.('unlock2026')
-  passInput.props.onInput?.({ target: { value: 'unlock2026' } })
+  // 重新输入并登录
+  const inputs = []
+  const collectInputs = (el) => {
+    if (el.type === 'input') inputs.push(el)
+    for (const child of el.children) collectInputs(child)
+  }
+  collectInputs(root)
+  const [userInput, passInput] = inputs
+  userInput.props['onUpdate:value']?.('alice')
+  passInput.props['onUpdate:value']?.('pass123')
   await nextTick()
-  clickButton(root, '解锁并登录')
+  clickButton(root, '登录')
   await settle()
 
-  assert.equal(loginWithSaved.mock.callCount(), 1)
+  assert.equal(login.mock.callCount(), 1)
   assert.equal(store.userProfile?.uid, '42')
-  // 前端配置中绝不写入明文密码
-  assert.equal(store.config.password ?? '', '')
 })

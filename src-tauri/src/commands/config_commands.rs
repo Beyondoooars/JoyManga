@@ -8,15 +8,12 @@ use tauri::{AppHandle, Manager};
 use crate::archive_intents::{ArchiveIntentStore, IntentFile};
 use crate::atomic_fs;
 use crate::config::{Config, ConfigStorage};
-use crate::credential_vault::CredentialVault;
 use crate::download_queue::{DownloadQueue, StoredDownload};
 use crate::errors::{CommandError, CommandResult};
-use crate::events::CredentialVaultChangedEvent;
 use crate::extensions::AppHandleExt;
 use crate::library_catalog::{
     catalog_path, DownloadedLibraryCache, LibraryCatalog, LibraryTagsSnapshot, CATALOG_LOCK,
 };
-use tauri_specta::Event;
 
 const BACKUP_FORMAT_VERSION: u32 = 2;
 const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
@@ -355,11 +352,6 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
             Vec::new(),
             Some(IntentFile::default()),
         )?;
-        if let Some(vault) = app.try_state::<CredentialVault>() {
-            if let Ok(status) = vault.clear() {
-                let _ = (CredentialVaultChangedEvent { status }).emit(&app);
-            }
-        }
 
         tracing::info!("应用已恢复出厂设置并重置任务队列");
         Ok(get_config(app))
@@ -784,6 +776,7 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     // 备份里的账号密码若已是 enc:v1 密文，必须和正常启动一样先解密；
     // 否则密文会被当成明文继续保存、并用于登录。
     let ParsedBackup {
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         mut config,
         entries,
         reading_state,
@@ -792,16 +785,6 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
         backup_version,
     } = parse_backup_document(&backup_value)
         .map_err(|err| CommandError::from("恢复备份失败", err))?;
-    // 旧备份如残留凭据，导入至独立加密保险箱，避免明文落入 config。
-    if let Some(vault) = app.try_state::<CredentialVault>() {
-        if let Ok(true) = vault.migrate_from_legacy_config(&mut config) {
-            let status = vault.status();
-            let _ = (CredentialVaultChangedEvent { status }).emit(&app);
-        }
-    }
-    config.username.clear();
-    config.password.clear();
-    config.auto_login = false;
     let storage = app.state::<ConfigStorage>();
     let base_dir = storage.base_dir();
     if normalize_path(&config.download_dir) == normalize_path(base_dir) {

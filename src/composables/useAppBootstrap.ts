@@ -229,30 +229,30 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       initializing.value = false
     }
 
-    const vault = store.credentialVault
-    if (vault.hasCredentials && vault.autoLogin && !vault.locked) {
+    if (store.config?.autoLogin && store.config.username !== '' && store.config.password !== '') {
+      const username = store.config.username
+      const password = store.config.password
       const startSessionEpoch = store.sessionEpoch
-      const startUpdatedAt = vault.updatedAt
       const isOwnSettledSession = (settledData?: LoginRespData) =>
         settledData !== undefined &&
         store.sessionEpoch === settledData.sessionEpoch &&
         store.userProfile?.uid === settledData.profile.uid &&
         !store.manualLoginInProgress &&
-        store.credentialVault.hasCredentials &&
-        store.credentialVault.updatedAt === startUpdatedAt
+        store.config?.username === username &&
+        store.config?.password === password
       const outcome = await runAutoLogin({
-        login: () => commands.loginWithSavedCredentials(null),
-        // 用户已手动登录、正在手动登录，或保险箱凭据/锁定状态已变化：停止自动重试，
+        username,
+        password,
+        login: (name, secret) => commands.login(name, secret),
+        // 用户已手动登录、正在手动登录，或手动改了表单：停止自动重试，
         // 避免自动登录的新请求把正在进行的会话顶掉；若是本次自动登录的 SessionChangedEvent 先到达，则放行完成。
         shouldStop: (settledData) =>
           unmounted ||
           (!isOwnSettledSession(settledData) &&
             (store.sessionEpoch !== startSessionEpoch || store.userProfile !== undefined)) ||
           store.manualLoginInProgress ||
-          !store.credentialVault.hasCredentials ||
-          !store.credentialVault.autoLogin ||
-          store.credentialVault.locked ||
-          store.credentialVault.updatedAt !== startUpdatedAt,
+          store.config?.username !== username ||
+          store.config?.password !== password,
         onRetry: (attempt, error) => console.warn(`自动登录第 ${attempt} 次失败，准备重试`, error),
       })
       if (unmounted) return

@@ -371,20 +371,6 @@ if (!window.JmAndroid) {
   }
 }
 
-const vaultState = {
-  status: {
-    hasCredentials: signedIn,
-    usernameHint: signedIn ? '山间**者' : '',
-    protectionMode: signedIn ? 'DeviceKey' : 'None',
-    locked: false,
-    autoLogin: signedIn,
-    cipherSuite: 'AES-256-GCM',
-    kdf: signedIn ? 'HKDF-SHA256' : '',
-    updatedAt: signedIn ? Date.now() : null,
-  },
-  passphrase: null,
-}
-
 const libraryTagsState = {
   tags: [
     { id: 'tag-must-read', name: '必看', color: 'pink' },
@@ -484,91 +470,14 @@ window.__uiFixtureInvoke = async (command, args) => {
     }
     return removed
   }
-  if (command === 'plugin:app|version') return '0.3.33'
+  if (command === 'plugin:app|version') return '0.4.0'
   if (command === 'fetch_latest_release')
     return {
-      tagName: 'v0.3.33',
+      tagName: 'v0.4.0',
       body: '',
-      htmlUrl: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.3.33',
+      htmlUrl: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.4.0',
       assets: [],
     }
-  if (command === 'get_credential_vault_status') return structuredClone(vaultState.status)
-  if (command === 'save_credentials') {
-    const withPass = typeof args.passphrase === 'string' && args.passphrase.trim() !== ''
-    vaultState.passphrase = withPass ? args.passphrase.trim() : null
-    vaultState.status = {
-      hasCredentials: true,
-      usernameHint: String(args.username ?? '').slice(0, 2) + '***',
-      protectionMode: withPass ? 'MasterPassphrase' : 'DeviceKey',
-      locked: false,
-      autoLogin: Boolean(args.autoLogin),
-      cipherSuite: 'AES-256-GCM',
-      kdf: withPass ? 'PBKDF2-HMAC-SHA256 (210k)' : 'HKDF-SHA256',
-      updatedAt: Date.now(),
-    }
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'login_with_saved_credentials') {
-    if (vaultState.status.locked && args.passphrase !== vaultState.passphrase) {
-      throw { err_title: '登录失败', err_message: '主口令错误，无法解锁凭据保险箱', kind: 'Auth' }
-    }
-    vaultState.status.locked = false
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return { profile: fixtureProfile, sessionEpoch: 2, switchedApiDomainMode: null }
-  }
-  if (command === 'unlock_credential_vault') {
-    if (args.passphrase !== vaultState.passphrase) {
-      throw { err_title: '解锁凭据保险箱失败', err_message: '主口令错误，无法解锁凭据保险箱', kind: 'Auth' }
-    }
-    vaultState.status.locked = false
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'lock_credential_vault') {
-    if (vaultState.status.protectionMode === 'MasterPassphrase') vaultState.status.locked = true
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'set_credential_master_passphrase') {
-    vaultState.passphrase = String(args.newPassphrase ?? '').trim()
-    vaultState.status.protectionMode = 'MasterPassphrase'
-    vaultState.status.locked = false
-    vaultState.status.kdf = 'PBKDF2-HMAC-SHA256 (210k)'
-    vaultState.status.updatedAt = Date.now()
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'disable_credential_master_passphrase') {
-    vaultState.passphrase = null
-    vaultState.status.protectionMode = 'DeviceKey'
-    vaultState.status.locked = false
-    vaultState.status.kdf = 'HKDF-SHA256'
-    vaultState.status.updatedAt = Date.now()
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'set_credential_auto_login') {
-    vaultState.status.autoLogin = Boolean(args.enabled)
-    vaultState.status.updatedAt = Date.now()
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
-  if (command === 'clear_saved_credentials') {
-    vaultState.passphrase = null
-    vaultState.status = {
-      hasCredentials: false,
-      usernameHint: '',
-      protectionMode: 'None',
-      locked: false,
-      autoLogin: false,
-      cipherSuite: 'AES-256-GCM',
-      kdf: '',
-      updatedAt: null,
-    }
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return structuredClone(vaultState.status)
-  }
   if (command === 'get_library_tags') return structuredClone(libraryTagsState)
   if (command === 'create_library_tag') {
     const id = `tag-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
@@ -627,22 +536,7 @@ window.__uiFixtureInvoke = async (command, args) => {
   // 「我的」与签到卡需要这些数据才能渲染出已登录形态
   if (command === 'get_daily_check_in') return fixtureCheckIn
   if (command === 'daily_check_in') return { justSigned: false, message: '今日已签到', state: fixtureCheckIn }
-  if (command === 'cancel_login') return null
-  if (command === 'logout') {
-    vaultState.passphrase = null
-    vaultState.status = {
-      hasCredentials: false,
-      usernameHint: '',
-      protectionMode: 'None',
-      locked: false,
-      autoLogin: false,
-      cipherSuite: 'AES-256-GCM',
-      kdf: '',
-      updatedAt: null,
-    }
-    emitEvent('credential-vault-changed-event', { status: structuredClone(vaultState.status) })
-    return null
-  }
+  if (command === 'cancel_login' || command === 'logout') return null
   if (command === 'get_api_domain_presets')
     return [
       { mode: 'Domain1', label: '线路 1', domain: 'api.fixture.invalid' },

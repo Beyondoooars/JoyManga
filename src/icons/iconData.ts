@@ -671,21 +671,6 @@ const defs = {
     ],
     solid: false,
   },
-  key: {
-    shapes: [
-      { tag: 'circle', attrs: { cx: '5', cy: '11', r: '3' } },
-      { tag: 'line', attrs: { x1: '7.12', y1: '8.88', x2: '13.5', y2: '2.5' } },
-      { tag: 'line', attrs: { x1: '11.5', y1: '4.5', x2: '13.25', y2: '6.25' } },
-      { tag: 'line', attrs: { x1: '9.25', y1: '6.75', x2: '10.75', y2: '8.25' } },
-    ],
-    tint: [
-      {
-        tag: 'circle',
-        attrs: { cx: '5', cy: '11', r: '3', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
-      },
-    ],
-    solid: false,
-  },
   'layout-grid': {
     shapes: [
       { tag: 'rect', attrs: { x: '2.25', y: '2.25', width: '4.5', height: '4.5', rx: '1.1' } },
@@ -758,29 +743,6 @@ const defs = {
       { tag: 'line', attrs: { x1: '6', y1: '8', x2: '13.25', y2: '8' } },
       { tag: 'line', attrs: { x1: '6', y1: '12.25', x2: '13.25', y2: '12.25' } },
     ],
-  },
-  lock: {
-    shapes: [
-      { tag: 'path', attrs: { d: 'M5.25 7 V5 A2.75 2.75 0 0 1 10.75 5 V7' } },
-      { tag: 'rect', attrs: { x: '3', y: '7', width: '10', height: '7', rx: '2' } },
-      { tag: 'line', attrs: { x1: '8', y1: '9.75', x2: '8', y2: '11.25' } },
-    ],
-    tint: [
-      {
-        tag: 'rect',
-        attrs: {
-          x: '3',
-          y: '7',
-          width: '10',
-          height: '7',
-          rx: '2',
-          fill: 'currentColor',
-          'fill-opacity': '0.22',
-          stroke: 'none',
-        },
-      },
-    ],
-    solid: false,
   },
   'log-in': {
     shapes: [
@@ -1074,29 +1036,6 @@ const defs = {
       { tag: 'path', attrs: { d: 'M1.75 12 L6 7.75 L8.75 10.5 L14 5.25' } },
       { tag: 'path', attrs: { d: 'M10.25 5.25 L14 5.25 L14 9' } },
     ],
-  },
-  unlock: {
-    shapes: [
-      { tag: 'path', attrs: { d: 'M5.25 7 V5 A2.75 2.75 0 0 1 10.38 3.63' } },
-      { tag: 'rect', attrs: { x: '3', y: '7', width: '10', height: '7', rx: '2' } },
-      { tag: 'line', attrs: { x1: '8', y1: '9.75', x2: '8', y2: '11.25' } },
-    ],
-    tint: [
-      {
-        tag: 'rect',
-        attrs: {
-          x: '3',
-          y: '7',
-          width: '10',
-          height: '7',
-          rx: '2',
-          fill: 'currentColor',
-          'fill-opacity': '0.22',
-          stroke: 'none',
-        },
-      },
-    ],
-    solid: false,
   },
   user: {
     shapes: [

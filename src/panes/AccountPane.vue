@@ -8,14 +8,12 @@ import { useStore } from '../store.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { compactNumber, expProgress } from '../utils/dailyCheckIn.ts'
 import { useOnlineAvatar } from '../composables/useOnlineImage.ts'
-import { useBackHandler } from '../composables/useAndroidBack.ts'
 import JmIcon from '../components/JmIcon.vue'
 
 const store = useStore()
 const message = useMessage()
 // 模板里通过这个计算属性读取资料，避免 vue-tsc 3 在嵌套分支中丢失非空收窄
 const userProfile = computed(() => store.userProfile)
-const vault = computed(() => store.credentialVault)
 const {
   src: avatarSrc,
   failed: avatarFailed,
@@ -25,26 +23,9 @@ const {
 /** 金币与等级经验都挂在用户资料上，签到成功后后端会重新拉取资料并经会话事件推回来 */
 const exp = computed(() => expProgress(store.userProfile))
 
-const vaultBadge = computed(() => {
-  if (!vault.value.hasCredentials) return { label: '未保存', tone: 'muted', icon: 'unlock' as const }
-  if (vault.value.protectionMode === 'MasterPassphrase') {
-    return vault.value.locked
-      ? { label: '主口令已锁', tone: 'warn', icon: 'lock' as const }
-      : { label: '主口令保护', tone: 'safe', icon: 'shield-check' as const }
-  }
-  return { label: '本机加密', tone: 'accent', icon: 'key' as const }
-})
-
-const vaultSubtitle = computed(() => {
-  if (!vault.value.hasCredentials) return '本地未保存加密凭据，重启后需重新输入密码'
-  const algo = vault.value.kdf ? `${vault.value.cipherSuite} · ${vault.value.kdf}` : vault.value.cipherSuite
-  return `${vault.value.usernameHint} · ${algo}`
-})
-
 // 资料只在登录时写入 store，金币/经验会随时间变化：每次回到本页静默刷新一次。
 // 失败不提示——签到卡自己会显示拉取失败，这里再弹一次只是噪音。
 onActivated(() => {
-  void store.refreshCredentialVault().catch(console.error)
   if (store.userProfile === undefined) return
   void commands
     .getUserProfile()
@@ -54,114 +35,29 @@ onActivated(() => {
     .catch(console.error)
 })
 
-const username = ref('')
-const password = ref('')
-const remember = ref(true)
-const autoLogin = ref(true)
-const usePassphrase = ref(false)
-const loginPassphrase = ref('')
-const loginPassphraseConfirm = ref('')
-const quickUnlockPassphrase = ref('')
-const useManualForm = ref(false)
-
+const username = ref<string>(store.config?.username ?? '')
+const password = ref<string>(store.config?.password ?? '')
+const remember = ref<boolean>(username.value !== '' && password.value !== '')
+const hasSavedCredentials = computed(() => Boolean(store.config?.username || store.config?.password))
 const loggingIn = ref(false)
 const loggingOut = ref(false)
-const vaultBusy = ref(false)
 // 会话失效或用户主动重新登录时，改显示登录表单
 const showLoginForm = ref(false)
-
-type VaultModalMode = 'set-passphrase' | 'change-passphrase' | 'disable-passphrase' | 'unlock' | 'save-current'
-const vaultModalMode = ref<VaultModalMode | null>(null)
-const modalCurrentPassphrase = ref('')
-const modalNewPassphrase = ref('')
-const modalConfirmPassphrase = ref('')
-const modalAccountPassword = ref('')
-const modalAutoLogin = ref(true)
-const modalUsePassphrase = ref(false)
-
-const vaultModalTitle = computed(() => {
-  switch (vaultModalMode.value) {
-    case 'set-passphrase':
-      return '设置主口令'
-    case 'change-passphrase':
-      return '修改主口令'
-    case 'disable-passphrase':
-      return '关闭主口令保护'
-    case 'unlock':
-      return '解锁凭据保险箱'
-    case 'save-current':
-      return '加密保存当前账号'
-    default:
-      return ''
-  }
-})
-
-function clearSensitiveInputs() {
-  password.value = ''
-  loginPassphrase.value = ''
-  loginPassphraseConfirm.value = ''
-  quickUnlockPassphrase.value = ''
-  modalCurrentPassphrase.value = ''
-  modalNewPassphrase.value = ''
-  modalConfirmPassphrase.value = ''
-  modalAccountPassword.value = ''
-}
-
-function openVaultModal(mode: VaultModalMode) {
-  modalCurrentPassphrase.value = ''
-  modalNewPassphrase.value = ''
-  modalConfirmPassphrase.value = ''
-  modalAccountPassword.value = ''
-  modalAutoLogin.value = true
-  modalUsePassphrase.value = false
-  vaultModalMode.value = mode
-}
-
-function closeVaultModal() {
-  vaultModalMode.value = null
-  modalCurrentPassphrase.value = ''
-  modalNewPassphrase.value = ''
-  modalConfirmPassphrase.value = ''
-  modalAccountPassword.value = ''
-}
-
-useBackHandler(() => {
-  if (vaultModalMode.value !== null) {
-    closeVaultModal()
-    return true
-  }
-  return false
-}, 60)
-
 watch(
   () => store.reloginRequested,
   (requested) => {
     if (!requested) return
     showLoginForm.value = true
-    useManualForm.value = !vault.value.hasCredentials
     store.clearReloginRequest()
   },
   { immediate: true },
 )
-
-watch(
-  () => store.accountFormRevision,
-  () => {
-    if (loggingIn.value) return
-    clearSensitiveInputs()
-    if (!vault.value.hasCredentials) {
-      useManualForm.value = false
-    }
-  },
-)
-
 let disposed = false
 let loginGeneration = 0
 onBeforeUnmount(() => {
   disposed = true
   loginGeneration++
   store.manualLoginInProgress = false
-  clearSensitiveInputs()
   if (loggingIn.value) void commands.cancelLogin().catch(console.error)
 })
 
@@ -171,8 +67,6 @@ let cancelledByLeave = false
 onDeactivated(() => {
   loginGeneration++
   store.manualLoginInProgress = false
-  closeVaultModal()
-  clearSensitiveInputs()
   if (loggingIn.value) {
     loggingIn.value = false
     cancelledByLeave = true
@@ -180,65 +74,22 @@ onDeactivated(() => {
   }
 })
 
-async function onQuickVaultLogin() {
-  if (loggingIn.value || !vault.value.hasCredentials) return
-  const needsPassphrase = vault.value.protectionMode === 'MasterPassphrase' && vault.value.locked
-  const pass = needsPassphrase ? quickUnlockPassphrase.value.trim() : null
-  if (needsPassphrase && !pass) {
-    message.error('请输入主口令解锁')
-    return
-  }
-
-  const generation = ++loginGeneration
-  const startEpoch = store.sessionEpoch
-  loggingIn.value = true
-  store.manualLoginInProgress = true
-  cancelledByLeave = false
-  try {
-    const result = await commands.loginWithSavedCredentials(pass)
-    const alreadyCommittedToStore =
-      result.status === 'ok' &&
-      result.data.sessionEpoch > startEpoch &&
-      result.data.sessionEpoch === store.sessionEpoch &&
-      store.userProfile?.uid === result.data.profile.uid
-    if (
-      disposed ||
-      (!alreadyCommittedToStore &&
-        (cancelledByLeave ||
-          generation !== loginGeneration ||
-          (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)))
-    ) {
-      return
-    }
-    if (result.status === 'error') {
-      console.error(result.error)
-      message.error(formatCommandError(result.error))
-      return
-    }
-    const switched = store.applyLoginResult(result.data)
-    showLoginForm.value = false
-    useManualForm.value = false
-    quickUnlockPassphrase.value = ''
-    void store.refreshCredentialVault().catch(console.error)
-    if (!cancelledByLeave) {
-      const route = store.apiDomainPresets.find((preset) => preset.mode === switched)
-      message.success(switched ? `登录成功，已切换至${route?.label ?? switched}` : '登录成功')
-    }
-  } catch (error) {
-    if (generation === loginGeneration && !disposed) {
-      console.error(error)
-      message.error(`登录失败：${getErrorMessage(error)}`)
-    }
-  } finally {
-    if (generation === loginGeneration) {
-      loggingIn.value = false
-      store.manualLoginInProgress = false
-    }
-  }
-}
+// 表单初值只在 setup 时取一次，缓存复用会保留过期内容（清除账密后仍可被重新写回、
+// 会话过期后旧密码仍显示）。配置或会话变化时按最新状态重建表单。
+watch(
+  () => [store.accountFormRevision, store.config?.username, store.config?.password] as const,
+  () => {
+    if (loggingIn.value) return
+    username.value = store.config?.username ?? ''
+    password.value = store.config?.password ?? ''
+    remember.value = username.value !== '' && password.value !== ''
+  },
+)
 
 async function onLogin() {
-  if (store.config === undefined || loggingIn.value) return
+  if (store.config === undefined || loggingIn.value) {
+    return
+  }
   const cleanUsername = username.value.trim()
   const cleanPassword = password.value
   if (cleanUsername === '') {
@@ -249,29 +100,17 @@ async function onLogin() {
     message.error('请输入密码')
     return
   }
-  let chosenPassphrase: string | null = null
-  if (remember.value && usePassphrase.value) {
-    const pass = loginPassphrase.value.trim()
-    if (pass.length < 4) {
-      message.error('主口令至少需要 4 个字符')
-      return
-    }
-    if (pass !== loginPassphraseConfirm.value.trim()) {
-      message.error('两次输入的主口令不一致')
-      return
-    }
-    chosenPassphrase = pass
-  }
 
   const generation = ++loginGeneration
   const startEpoch = store.sessionEpoch
   const rememberChoice = remember.value
-  const autoLoginChoice = autoLogin.value
   loggingIn.value = true
   store.manualLoginInProgress = true
   cancelledByLeave = false
   try {
     const result = await commands.login(cleanUsername, cleanPassword)
+    // 若用户在后端 commit_login 完成瞬间切走了标签页（cancelLogin 晚于会话提交），
+    // 后端全局会话已切到新账号，此时必须同步完成表单收起与记住密码配置写入，防止跨账号凭据错位。
     const alreadyCommittedToStore =
       result.status === 'ok' &&
       result.data.sessionEpoch > startEpoch &&
@@ -283,29 +122,28 @@ async function onLogin() {
         (cancelledByLeave ||
           generation !== loginGeneration ||
           (result.status === 'ok' && result.data.sessionEpoch < store.sessionEpoch)))
-    ) {
+    )
       return
-    }
     if (result.status === 'error') {
       console.error(result.error)
       message.error(formatCommandError(result.error))
       return
     }
     const switched = store.applyLoginResult(result.data)
+    // 重新登录成功：收起登录表单、回到账号页
     showLoginForm.value = false
-    useManualForm.value = false
-    if (rememberChoice) {
-      const saveResult = await commands.saveCredentials(cleanUsername, cleanPassword, autoLoginChoice, chosenPassphrase)
-      if (saveResult.status === 'ok') {
-        store.applyCredentialVault(saveResult.data)
-      } else {
-        message.warning(`登录成功，但凭据加密保存失败：${saveResult.error.err_message}`)
-      }
-    }
-    clearSensitiveInputs()
     if (!cancelledByLeave) {
       const route = store.apiDomainPresets.find((preset) => preset.mode === switched)
       message.success(switched ? `登录成功，已切换至${route?.label ?? switched}` : '登录成功')
+    }
+    if (rememberChoice) {
+      store.config.username = cleanUsername
+      store.config.password = cleanPassword
+      store.config.autoLogin = true
+    } else {
+      store.config.username = ''
+      store.config.password = ''
+      store.config.autoLogin = false
     }
   } catch (error) {
     if (generation === loginGeneration && !disposed) {
@@ -325,20 +163,23 @@ async function handleLogout() {
   loggingOut.value = true
   try {
     const result = await store.runConfigMaintenance(async () => {
-      const logoutResult = await commands.logout()
+      if (store.config) {
+        store.config.username = ''
+        store.config.password = ''
+        store.config.autoLogin = false
+      }
+      const result = await commands.logout()
       store.applyConfig(await commands.getConfig(), true)
       store.applySession(await commands.getSession())
-      await store.refreshCredentialVault()
-      return logoutResult
+      return result
     })
-    if (result.status === 'error') {
-      message.error(result.error.err_message)
-    } else {
+    if (result.status === 'error') message.error(result.error.err_message)
+    else {
       showLoginForm.value = false
-      useManualForm.value = false
       username.value = ''
-      clearSensitiveInputs()
-      message.info('已退出登录并清除本地加密凭据')
+      password.value = ''
+      remember.value = false
+      message.info('已退出登录并清除记住密码')
     }
   } catch (error) {
     message.error(`退出登录失败：${getErrorMessage(error)}`)
@@ -355,192 +196,35 @@ async function cancelLogin() {
   }
 }
 
-async function toggleVaultAutoLogin(enabled: boolean) {
-  if (vaultBusy.value || !vault.value.hasCredentials) return
-  vaultBusy.value = true
-  try {
-    const result = await commands.setCredentialAutoLogin(enabled)
-    if (result.status === 'error') {
-      message.error(formatCommandError(result.error))
-      return
-    }
-    store.applyCredentialVault(result.data)
-    message.success(enabled ? '已开启自动登录' : '已关闭自动登录')
-  } catch (error) {
-    message.error(`更新自动登录设置失败：${getErrorMessage(error)}`)
-  } finally {
-    vaultBusy.value = false
-  }
-}
-
-async function handleLockVault() {
-  if (vaultBusy.value) return
-  vaultBusy.value = true
-  try {
-    const status = await commands.lockCredentialVault()
-    store.applyCredentialVault(status)
-    message.info('凭据保险箱已锁定并清除内存密钥')
-  } catch (error) {
-    message.error(`锁定保险箱失败：${getErrorMessage(error)}`)
-  } finally {
-    vaultBusy.value = false
-  }
-}
-
-async function handleClearVault() {
-  if (vaultBusy.value || !vault.value.hasCredentials) return
-  vaultBusy.value = true
-  try {
-    const result = await commands.clearSavedCredentials()
-    if (result.status === 'error') {
-      message.error(formatCommandError(result.error))
-      return
-    }
-    store.applyCredentialVault(result.data)
-    quickUnlockPassphrase.value = ''
-    useManualForm.value = false
-    message.success('已清除本地加密凭据')
-  } catch (error) {
-    message.error(`清除凭据失败：${getErrorMessage(error)}`)
-  } finally {
-    vaultBusy.value = false
-  }
-}
-
-async function submitVaultModal() {
-  const mode = vaultModalMode.value
-  if (!mode || vaultBusy.value) return
-
-  if (mode === 'unlock') {
-    const pass = modalCurrentPassphrase.value.trim()
-    if (!pass) {
-      message.error('请输入主口令')
-      return
-    }
-    vaultBusy.value = true
-    try {
-      const result = await commands.unlockCredentialVault(pass)
-      if (result.status === 'error') {
-        message.error(formatCommandError(result.error))
-        return
-      }
-      store.applyCredentialVault(result.data)
-      closeVaultModal()
-      message.success('凭据保险箱已解锁')
-    } catch (error) {
-      message.error(`解锁失败：${getErrorMessage(error)}`)
-    } finally {
-      vaultBusy.value = false
-    }
-    return
-  }
-
-  if (mode === 'set-passphrase' || mode === 'change-passphrase') {
-    const current = mode === 'change-passphrase' ? modalCurrentPassphrase.value.trim() : null
-    if (mode === 'change-passphrase' && !current) {
-      message.error('请输入当前主口令')
-      return
-    }
-    const nextPass = modalNewPassphrase.value.trim()
-    if (nextPass.length < 4) {
-      message.error('新主口令至少需要 4 个字符')
-      return
-    }
-    if (nextPass !== modalConfirmPassphrase.value.trim()) {
-      message.error('两次输入的主口令不一致')
-      return
-    }
-    vaultBusy.value = true
-    try {
-      const result = await commands.setCredentialMasterPassphrase(current, nextPass)
-      if (result.status === 'error') {
-        message.error(formatCommandError(result.error))
-        return
-      }
-      store.applyCredentialVault(result.data)
-      closeVaultModal()
-      message.success(mode === 'set-passphrase' ? '已启用主口令加密保护' : '主口令已更新并重新加密凭据')
-    } catch (error) {
-      message.error(`操作失败：${getErrorMessage(error)}`)
-    } finally {
-      vaultBusy.value = false
-    }
-    return
-  }
-
-  if (mode === 'disable-passphrase') {
-    const current = modalCurrentPassphrase.value.trim()
-    if (!current) {
-      message.error('请输入当前主口令')
-      return
-    }
-    vaultBusy.value = true
-    try {
-      const result = await commands.disableCredentialMasterPassphrase(current)
-      if (result.status === 'error') {
-        message.error(formatCommandError(result.error))
-        return
-      }
-      store.applyCredentialVault(result.data)
-      closeVaultModal()
-      message.success('已关闭主口令保护，切回本机自动加密')
-    } catch (error) {
-      message.error(`操作失败：${getErrorMessage(error)}`)
-    } finally {
-      vaultBusy.value = false
-    }
-    return
-  }
-
-  if (mode === 'save-current') {
-    const currentUser = userProfile.value?.username?.trim() ?? ''
-    if (!currentUser) {
-      message.error('当前账号信息不完整')
-      return
-    }
-    if (!modalAccountPassword.value) {
-      message.error('请输入当前账号密码')
-      return
-    }
-    let pass: string | null = null
-    if (modalUsePassphrase.value) {
-      const trimmed = modalNewPassphrase.value.trim()
-      if (trimmed.length < 4) {
-        message.error('主口令至少需要 4 个字符')
-        return
-      }
-      if (trimmed !== modalConfirmPassphrase.value.trim()) {
-        message.error('两次输入的主口令不一致')
-        return
-      }
-      pass = trimmed
-    }
-    vaultBusy.value = true
-    try {
-      const result = await commands.saveCredentials(currentUser, modalAccountPassword.value, modalAutoLogin.value, pass)
-      if (result.status === 'error') {
-        message.error(formatCommandError(result.error))
-        return
-      }
-      store.applyCredentialVault(result.data)
-      closeVaultModal()
-      message.success('账号凭据已加密存入保险箱')
-    } catch (error) {
-      message.error(`保存失败：${getErrorMessage(error)}`)
-    } finally {
-      vaultBusy.value = false
-    }
-  }
-}
-
 function openSettings() {
   store.openSettings()
+}
+
+async function clearUsernameAndPasswordInConfig() {
+  if (store.config === undefined) return
+  const previous = {
+    username: store.config.username,
+    password: store.config.password,
+    autoLogin: store.config.autoLogin,
+  }
+  store.config.username = ''
+  store.config.password = ''
+  store.config.autoLogin = false
+  try {
+    await store.saveConfigNow()
+    message.success('已清除配置文件中的记住密码')
+  } catch (error) {
+    store.config.username = previous.username
+    store.config.password = previous.password
+    store.config.autoLogin = previous.autoLogin
+    message.error(`清除记住密码未能保存：${getErrorMessage(error)}`)
+  }
 }
 </script>
 
 <template>
   <div class="profile-page jm-scroll">
-    <!-- 已登录：资料卡 + 签到 + 凭据保险箱 + 退出 -->
+    <!-- 已登录：资料卡 + 签到 + 退出登录 -->
     <template v-if="userProfile !== undefined && !showLoginForm">
       <section class="profile-hero">
         <div class="hero-top">
@@ -607,109 +291,13 @@ function openSettings() {
 
       <DailyCheckInCard />
 
-      <!-- 凭据保险箱 -->
-      <section class="vault-card" aria-label="凭据保险箱">
-        <div class="vault-head">
-          <span class="vault-icon" :class="`is-${vaultBadge.tone}`" aria-hidden="true">
-            <JmIcon :name="vaultBadge.icon" :size="18" variant="duotone" />
-          </span>
-          <div class="vault-meta">
-            <div class="vault-title-row">
-              <strong>凭据保险箱</strong>
-              <span class="vault-pill" :class="`is-${vaultBadge.tone}`">{{ vaultBadge.label }}</span>
-            </div>
-            <p class="vault-sub">{{ vaultSubtitle }}</p>
-          </div>
-        </div>
-
-        <template v-if="vault.hasCredentials">
-          <div class="vault-switch-row">
-            <div class="vault-switch-copy">
-              <span>自动登录</span>
-              <small v-if="vault.protectionMode === 'MasterPassphrase'">
-                主口令模式下冷启动保持锁定，需手动解锁后登录
-              </small>
-              <small v-else>冷启动自动解密本地凭据并保持会话</small>
-            </div>
-            <n-switch
-              size="small"
-              :value="vault.autoLogin"
-              :disabled="vaultBusy"
-              @update:value="toggleVaultAutoLogin" />
-          </div>
-
-          <div class="vault-actions">
-            <button
-              v-if="vault.protectionMode === 'DeviceKey'"
-              type="button"
-              class="vault-chip is-primary"
-              :disabled="vaultBusy"
-              @click="openVaultModal('set-passphrase')">
-              <JmIcon name="lock" :size="14" />
-              <span>设置主口令</span>
-            </button>
-            <template v-else-if="vault.protectionMode === 'MasterPassphrase'">
-              <button
-                v-if="!vault.locked"
-                type="button"
-                class="vault-chip"
-                :disabled="vaultBusy"
-                @click="handleLockVault">
-                <JmIcon name="lock" :size="14" />
-                <span>立即锁定</span>
-              </button>
-              <button
-                v-else
-                type="button"
-                class="vault-chip is-primary"
-                :disabled="vaultBusy"
-                @click="openVaultModal('unlock')">
-                <JmIcon name="unlock" :size="14" />
-                <span>解锁保险箱</span>
-              </button>
-              <button
-                type="button"
-                class="vault-chip"
-                :disabled="vaultBusy"
-                @click="openVaultModal('change-passphrase')">
-                <JmIcon name="key" :size="14" />
-                <span>修改主口令</span>
-              </button>
-              <button
-                type="button"
-                class="vault-chip"
-                :disabled="vaultBusy"
-                @click="openVaultModal('disable-passphrase')">
-                <JmIcon name="unlock" :size="14" />
-                <span>关闭主口令</span>
-              </button>
-            </template>
-            <button type="button" class="vault-chip is-danger" :disabled="vaultBusy" @click="handleClearVault">
-              <JmIcon name="trash" :size="14" />
-              <span>清除凭据</span>
-            </button>
-          </div>
-        </template>
-
-        <div v-else class="vault-actions">
-          <button
-            type="button"
-            class="vault-chip is-primary"
-            :disabled="vaultBusy"
-            @click="openVaultModal('save-current')">
-            <JmIcon name="key" :size="14" />
-            <span>加密保存当前账号</span>
-          </button>
-        </div>
-      </section>
-
       <button type="button" class="logout-row" :disabled="loggingIn || loggingOut" @click="handleLogout">
         <JmIcon name="log-out" :size="18" />
         <span>退出登录</span>
       </button>
     </template>
 
-    <!-- 未登录：保险箱一键登录 + 手动登录表单 + 设置入口 -->
+    <!-- 未登录：精简表单 + 设置入口 -->
     <template v-else>
       <section class="guest-hero">
         <span class="guest-mark" aria-hidden="true">
@@ -719,79 +307,21 @@ function openSettings() {
         <p v-if="userProfile !== undefined" class="relogin-tip">登录已过期，请重新登录</p>
       </section>
 
-      <!-- 已保存加密凭据：保险箱快捷解锁登录 -->
-      <section v-if="vault.hasCredentials" class="login-card vault-login-card">
-        <div class="vault-head">
-          <span class="vault-icon" :class="`is-${vaultBadge.tone}`" aria-hidden="true">
-            <JmIcon :name="vaultBadge.icon" :size="18" variant="duotone" />
-          </span>
-          <div class="vault-meta">
-            <div class="vault-title-row">
-              <strong>{{ vault.usernameHint || '已存账号' }}</strong>
-              <span class="vault-pill" :class="`is-${vaultBadge.tone}`">{{ vaultBadge.label }}</span>
-            </div>
-            <p class="vault-sub">{{ vault.cipherSuite }}{{ vault.kdf ? ` · ${vault.kdf}` : '' }}</p>
-          </div>
-        </div>
-
-        <FloatLabelInput
-          v-if="vault.protectionMode === 'MasterPassphrase' && vault.locked"
-          label="主口令"
-          v-model:value="quickUnlockPassphrase"
-          type="password"
-          @keydown.enter="onQuickVaultLogin" />
-
-        <n-button
-          type="primary"
-          class="submit-login-btn"
-          :loading="loggingIn"
-          :disabled="loggingIn || vaultBusy"
-          @click="onQuickVaultLogin">
-          <template #icon>
-            <JmIcon :name="vault.locked ? 'unlock' : 'log-in'" :size="18" />
-          </template>
-          {{ vault.locked ? '解锁并登录' : '使用已存凭据登录' }}
-        </n-button>
-        <n-button v-if="loggingIn" size="small" quaternary @click="cancelLogin">取消</n-button>
-
-        <div class="vault-login-links">
-          <button type="button" class="clear-cred-btn" @click="useManualForm = !useManualForm">
-            {{ useManualForm ? '收起账号密码输入' : '使用其他账号' }}
-          </button>
-          <button type="button" class="clear-cred-btn" :disabled="vaultBusy" @click="handleClearVault">
-            清除已存凭据
-          </button>
-        </div>
-      </section>
-
-      <!-- 手动账号密码登录表单 -->
-      <section v-if="!vault.hasCredentials || useManualForm" class="login-card">
+      <section class="login-card">
         <div class="form-fields">
           <FloatLabelInput label="用户名" v-model:value="username" @keydown.enter="onLogin" />
           <FloatLabelInput label="密码" v-model:value="password" type="password" @keydown.enter="onLogin" />
         </div>
-
         <div class="login-options">
-          <n-checkbox v-model:checked="remember">加密保存凭据</n-checkbox>
-          <n-checkbox v-if="remember" v-model:checked="autoLogin">自动登录</n-checkbox>
+          <n-checkbox v-model:checked="remember">记住密码</n-checkbox>
+          <button
+            v-if="hasSavedCredentials"
+            type="button"
+            class="clear-cred-btn"
+            @click="clearUsernameAndPasswordInConfig">
+            清除已存
+          </button>
         </div>
-
-        <div v-if="remember" class="passphrase-opt">
-          <n-checkbox v-model:checked="usePassphrase">使用主口令额外加密（AES-256-GCM）</n-checkbox>
-          <div v-if="usePassphrase" class="form-fields passphrase-fields">
-            <FloatLabelInput
-              label="主口令（至少 4 位）"
-              v-model:value="loginPassphrase"
-              type="password"
-              @keydown.enter="onLogin" />
-            <FloatLabelInput
-              label="确认主口令"
-              v-model:value="loginPassphraseConfirm"
-              type="password"
-              @keydown.enter="onLogin" />
-          </div>
-        </div>
-
         <n-button type="primary" class="submit-login-btn" :loading="loggingIn" :disabled="loggingIn" @click="onLogin">
           <template #icon><JmIcon name="log-in" :size="18" /></template>
           登录
@@ -808,90 +338,6 @@ function openSettings() {
         <JmIcon name="chevron-right" :size="16" class="row-chevron" />
       </button>
     </template>
-
-    <!-- 凭据保险箱操作弹窗 -->
-    <n-modal
-      :show="vaultModalMode !== null"
-      :mask-closable="!vaultBusy"
-      @update:show="(v: boolean) => !v && closeVaultModal()">
-      <div class="vault-modal" role="dialog" :aria-label="vaultModalTitle">
-        <header class="vault-modal-head">
-          <div class="vault-modal-title">
-            <JmIcon name="lock" :size="18" variant="duotone" class="vault-modal-icon" />
-            <strong>{{ vaultModalTitle }}</strong>
-          </div>
-          <button type="button" class="vault-modal-close" aria-label="关闭" @click="closeVaultModal">
-            <JmIcon name="close" :size="16" />
-          </button>
-        </header>
-
-        <div class="vault-modal-body">
-          <p v-if="vaultModalMode === 'set-passphrase'" class="vault-modal-tip">
-            启用后，本地凭据将使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密。请妥善记忆主口令，遗忘后仅可清除重登。
-          </p>
-          <p v-else-if="vaultModalMode === 'change-passphrase'" class="vault-modal-tip">
-            验证当前主口令后，将生成全新随机盐并重新加密已保存凭据。
-          </p>
-          <p v-else-if="vaultModalMode === 'disable-passphrase'" class="vault-modal-tip">
-            验证主口令后将切换回本机密钥自动加密模式，冷启动可恢复自动登录。
-          </p>
-          <p v-else-if="vaultModalMode === 'unlock'" class="vault-modal-tip">
-            输入主口令验证并解锁当前会话的凭据保险箱。
-          </p>
-          <p v-else-if="vaultModalMode === 'save-current'" class="vault-modal-tip">
-            当前账号：{{ userProfile?.username }}。密码仅在本地加密存储，不上传也不写入明文配置。
-          </p>
-
-          <FloatLabelInput
-            v-if="vaultModalMode === 'save-current'"
-            label="当前账号密码"
-            v-model:value="modalAccountPassword"
-            type="password"
-            @keydown.enter="submitVaultModal" />
-
-          <FloatLabelInput
-            v-if="
-              vaultModalMode === 'change-passphrase' ||
-              vaultModalMode === 'disable-passphrase' ||
-              vaultModalMode === 'unlock'
-            "
-            label="当前主口令"
-            v-model:value="modalCurrentPassphrase"
-            type="password"
-            @keydown.enter="submitVaultModal" />
-
-          <template v-if="vaultModalMode === 'save-current'">
-            <div class="login-options">
-              <n-checkbox v-model:checked="modalAutoLogin">自动登录</n-checkbox>
-              <n-checkbox v-model:checked="modalUsePassphrase">启用主口令</n-checkbox>
-            </div>
-          </template>
-
-          <template
-            v-if="
-              vaultModalMode === 'set-passphrase' ||
-              vaultModalMode === 'change-passphrase' ||
-              (vaultModalMode === 'save-current' && modalUsePassphrase)
-            ">
-            <FloatLabelInput
-              label="主口令（至少 4 位）"
-              v-model:value="modalNewPassphrase"
-              type="password"
-              @keydown.enter="submitVaultModal" />
-            <FloatLabelInput
-              label="确认主口令"
-              v-model:value="modalConfirmPassphrase"
-              type="password"
-              @keydown.enter="submitVaultModal" />
-          </template>
-        </div>
-
-        <footer class="vault-modal-foot">
-          <n-button quaternary :disabled="vaultBusy" @click="closeVaultModal">取消</n-button>
-          <n-button type="primary" :loading="vaultBusy" :disabled="vaultBusy" @click="submitVaultModal">确认</n-button>
-        </footer>
-      </div>
-    </n-modal>
   </div>
 </template>
 
@@ -1103,179 +549,6 @@ function openSettings() {
   transform: scale(0.92);
 }
 
-/* 凭据保险箱卡 */
-.vault-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin: 0 var(--jm-gutter);
-  padding: 15px 16px;
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-lg);
-  background: var(--jm-surface);
-  box-shadow: var(--jm-shadow-1);
-}
-
-.vault-head {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-}
-
-.vault-icon {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: var(--jm-r-md);
-  background: var(--jm-sunken);
-  color: var(--jm-text-3);
-}
-
-.vault-icon.is-safe {
-  background: rgba(16, 185, 129, 0.12);
-  color: #0f9b6e;
-}
-
-.vault-icon.is-accent {
-  background: var(--jm-accent-soft);
-  color: var(--jm-accent-deep);
-}
-
-.vault-icon.is-warn {
-  background: var(--jm-warning-soft);
-  color: var(--jm-warning);
-}
-
-.vault-meta {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.vault-title-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.vault-title-row strong {
-  color: var(--jm-text);
-  font-size: var(--jm-fs-body);
-  font-weight: 700;
-}
-
-.vault-pill {
-  padding: 1px 7px;
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-sunken);
-  color: var(--jm-text-3);
-  font-size: 10.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.vault-pill.is-safe {
-  background: rgba(16, 185, 129, 0.12);
-  color: #0f9b6e;
-}
-
-.vault-pill.is-accent {
-  background: var(--jm-accent-soft);
-  color: var(--jm-accent-deep);
-}
-
-.vault-pill.is-warn {
-  background: var(--jm-warning-soft);
-  color: var(--jm-warning);
-}
-
-.vault-sub {
-  margin: 0;
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.vault-switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--jm-line);
-}
-
-.vault-switch-copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.vault-switch-copy span {
-  color: var(--jm-text);
-  font-size: var(--jm-fs-sm);
-  font-weight: 600;
-}
-
-.vault-switch-copy small {
-  color: var(--jm-text-3);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.vault-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.vault-chip {
-  display: inline-flex;
-  height: 32px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 11px;
-  color: var(--jm-text-2);
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-pill);
-  background: var(--jm-surface);
-  font-size: var(--jm-fs-xs);
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    color var(--jm-dur-fast) var(--jm-ease-out),
-    border-color var(--jm-dur-fast) var(--jm-ease-out),
-    background-color var(--jm-dur-fast) var(--jm-ease-out),
-    transform var(--jm-dur-fast) var(--jm-ease-out);
-}
-
-.vault-chip:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.vault-chip:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-
-.vault-chip.is-primary {
-  color: var(--jm-brand);
-  border-color: var(--jm-brand-border);
-  background: var(--jm-brand-soft);
-}
-
-.vault-chip.is-danger {
-  color: var(--jm-danger);
-  border-color: var(--jm-danger-border);
-  background: var(--jm-danger-soft);
-}
-
 /* 行式入口 */
 .logout-row,
 .settings-row {
@@ -1381,44 +654,20 @@ function openSettings() {
   background: var(--jm-surface);
 }
 
-.vault-login-card {
-  border-color: var(--jm-brand-border);
-}
-
-.vault-login-links {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .form-fields {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
-.passphrase-opt {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 2px;
-}
-
-.passphrase-fields {
-  gap: 10px;
-}
-
 .login-options {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
   font-size: var(--jm-fs-xs);
 }
 
 .clear-cred-btn {
-  padding: 0;
   color: var(--jm-text-3);
   border: none;
   background: none;
@@ -1438,75 +687,5 @@ function openSettings() {
   box-shadow: 0 4px 14px rgba(251, 114, 153, 0.3);
   font-size: 15px;
   font-weight: 700;
-}
-
-/* 弹窗 */
-.vault-modal {
-  display: flex;
-  width: min(400px, calc(100vw - 32px));
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-xl);
-  background: var(--jm-surface);
-  box-shadow: var(--jm-shadow-2);
-}
-
-.vault-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.vault-modal-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--jm-text);
-  font-size: 16px;
-}
-
-.vault-modal-icon {
-  color: var(--jm-brand);
-}
-
-.vault-modal-close {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  color: var(--jm-text-3);
-  border: 0;
-  border-radius: var(--jm-r-pill);
-  background: transparent;
-  place-items: center;
-  cursor: pointer;
-}
-
-.vault-modal-close:hover {
-  background: var(--jm-sunken);
-  color: var(--jm-text);
-}
-
-.vault-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.vault-modal-tip {
-  margin: 0;
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-xs);
-  line-height: 1.55;
-}
-
-.vault-modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
 }
 </style>

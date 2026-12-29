@@ -123,28 +123,6 @@ export const commands = {
     typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths, expectedRoot, forReading })),
   removeLibraryComic: (comicId: number, deleteFiles: boolean, expectedRoot: string) =>
     typedError<null, CommandError>(__TAURI_INVOKE('remove_library_comic', { comicId, deleteFiles, expectedRoot })),
-  getCredentialVaultStatus: () => __TAURI_INVOKE<CredentialVaultStatus>('get_credential_vault_status'),
-  saveCredentials: (username: string, password: string, autoLogin: boolean, passphrase: string | null) =>
-    typedError<CredentialVaultStatus, CommandError>(
-      __TAURI_INVOKE('save_credentials', { username, password, autoLogin, passphrase }),
-    ),
-  loginWithSavedCredentials: (passphrase: string | null) =>
-    typedError<LoginRespData, CommandError>(__TAURI_INVOKE('login_with_saved_credentials', { passphrase })),
-  unlockCredentialVault: (passphrase: string) =>
-    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('unlock_credential_vault', { passphrase })),
-  lockCredentialVault: () => __TAURI_INVOKE<CredentialVaultStatus>('lock_credential_vault'),
-  setCredentialMasterPassphrase: (currentPassphrase: string | null, newPassphrase: string) =>
-    typedError<CredentialVaultStatus, CommandError>(
-      __TAURI_INVOKE('set_credential_master_passphrase', { currentPassphrase, newPassphrase }),
-    ),
-  disableCredentialMasterPassphrase: (currentPassphrase: string) =>
-    typedError<CredentialVaultStatus, CommandError>(
-      __TAURI_INVOKE('disable_credential_master_passphrase', { currentPassphrase }),
-    ),
-  setCredentialAutoLogin: (enabled: boolean) =>
-    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('set_credential_auto_login', { enabled })),
-  clearSavedCredentials: () =>
-    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('clear_saved_credentials')),
   getLibraryTags: (expectedRoot: string | null) =>
     typedError<LibraryTagsSnapshot, CommandError>(__TAURI_INVOKE('get_library_tags', { expectedRoot })),
   createLibraryTag: (name: string, color: string, expectedRoot: string) =>
@@ -166,9 +144,6 @@ export const events = {
   backgroundFailureEvent: makeEvent<BackgroundFailureEvent, BackgroundFailureEvent>('background-failure-event'),
   comicArchiveEvent: makeEvent<ComicArchiveEvent, ComicArchiveEvent>('comic-archive-event'),
   configChangedEvent: makeEvent<ConfigChangedEvent, ConfigChangedEvent>('config-changed-event'),
-  credentialVaultChangedEvent: makeEvent<CredentialVaultChangedEvent, CredentialVaultChangedEvent>(
-    'credential-vault-changed-event',
-  ),
   downloadAllFavoritesEvent: makeEvent<DownloadAllFavoritesEvent, DownloadAllFavoritesEvent>(
     'download-all-favorites-event',
   ),
@@ -466,22 +441,6 @@ export type Config = {
 
 export type ConfigChangedEvent = {
   config: Config
-}
-
-export type CredentialVaultChangedEvent = {
-  status: CredentialVaultStatus
-}
-
-/**  暴露给前端与诊断的脱敏状态快照（绝不包含密码明文或密钥材料）。 */
-export type CredentialVaultStatus = {
-  hasCredentials: boolean
-  usernameHint: string
-  protectionMode: VaultProtectionMode
-  locked: boolean
-  autoLogin: boolean
-  cipherSuite: string
-  kdf: string
-  updatedAt: number | null
 }
 
 /**
@@ -968,14 +927,6 @@ export type ValidatedDownloadDir = {
 }
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value }
-
-export type VaultProtectionMode =
-  /**  尚未保存登录凭据 */
-  | 'None'
-  /**  本机密钥自动加密（支持自动登录） */
-  | 'DeviceKey'
-  /**  主口令加密（需解锁口令方可解密登录） */
-  | 'MasterPassphrase'
 
 export type WeeklyType = {
   id?: string

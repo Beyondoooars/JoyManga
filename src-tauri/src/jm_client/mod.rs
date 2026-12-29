@@ -13,7 +13,7 @@ use reqwest_middleware::ClientWithMiddleware;
 use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::{Jitter, RetryTransientMiddleware};
 use serde_json::json;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_specta::Event;
 
 use crate::config::{ApiDomainMode, Config};
@@ -586,13 +586,6 @@ impl JmClient {
         next.auto_login = false;
         // 即使持久化失败也先使会话失效，调用方会明确收到保存错误。
         self.invalidate_session();
-        if let Some(vault) = self
-            .app
-            .try_state::<crate::credential_vault::CredentialVault>()
-        {
-            let status = vault.clear()?;
-            let _ = (crate::events::CredentialVaultChangedEvent { status }).emit(&self.app);
-        }
         let saved = crate::config_updates::commit(&self.app, &write_guard, next)?;
         drop(write_guard);
         crate::config_updates::publish(&self.app, &saved);
@@ -1216,8 +1209,8 @@ impl JmClient {
     ) -> anyhow::Result<()> {
         self.ensure_current_session(identity, "会话刷新")?;
         let _guard = self.auth_lock.lock().await;
-        // 等待期间可能已切换会话。在同一临界区核对身份、去重和读取加密保险箱凭据。
-        let (config, saved_creds, generation) = {
+        // 等待期间可能已切换会话。在同一临界区核对身份、去重和读取凭据。
+        let (config, generation) = {
             let config = self.app.get_config();
             let config = config.read();
             let state = self.session.read();
@@ -1225,35 +1218,18 @@ impl JmClient {
             if refresh_already_completed(&state, identity.epoch, login_revision) {
                 return Ok(());
             }
-            let vault_creds = self
-                .app
-                .try_state::<crate::credential_vault::CredentialVault>()
-                .and_then(|vault| vault.resolve_for_session_refresh());
-            let resolved = match vault_creds {
-                Some(creds) => Some(creds),
-                None if config.auto_login
-                    && !config.username.trim().is_empty()
-                    && !config.password.is_empty() =>
-                {
-                    Some(crate::credential_vault::SavedCredentials {
-                        username: config.username.clone(),
-                        password: config.password.clone(),
-                    })
-                }
-                None => None,
-            };
-            let creds = resolved
-                .filter(|c| state.login_account == c.username.trim())
-                .ok_or_else(|| anyhow!("登录已失效，请重新登录"))?;
-            (
-                config.clone(),
-                creds,
-                self.auth_generation.load(Ordering::SeqCst),
-            )
+            if !config.auto_login
+                || config.username.trim().is_empty()
+                || config.password.is_empty()
+                || state.login_account != config.username.trim()
+            {
+                return Err(anyhow!("登录已失效，请重新登录"));
+            }
+            (config.clone(), self.auth_generation.load(Ordering::SeqCst))
         };
         let mut cancellation = self.auth_cancel.subscribe();
         tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &saved_creds.username, &saved_creds.password, generation, Some(identity))) => {
+            result = tokio::time::timeout(Duration::from_secs(35), self.login_candidates(&config, &config.username, &config.password, generation, Some(identity))) => {
                 result.map_err(|_| anyhow!("刷新登录超时"))??; Ok(())
             },
             _ = cancellation.wait_for(|&cancel_gen| cancel_gen > generation) => {
