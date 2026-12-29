@@ -3,6 +3,8 @@ package com.joymanga.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -31,6 +33,20 @@ class MainActivity : TauriActivity() {
     private val storageHelper = AndroidStorageHelper(this, { appWebView }) { mainActivityState.current === this }
 
     private var volumeKeyPaging = false
+    private var darkSystemBars = false
+
+    private fun applySystemBarAppearance(dark: Boolean) {
+        darkSystemBars = dark
+        val barColor = if (dark) Color.parseColor("#121316") else Color.WHITE
+        window.statusBarColor = barColor
+        window.decorView.setBackgroundColor(barColor)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.navigationBarColor = barColor
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 界面恒为浅色：在 super.onCreate 之前锁成浅色，避免深色模式切换时触发首帧闪烁或二次重建。
@@ -287,7 +303,16 @@ class MainActivity : TauriActivity() {
                     controller.hide(WindowInsetsCompat.Type.systemBars())
                 } else {
                     controller.show(WindowInsetsCompat.Type.systemBars())
+                    applySystemBarAppearance(darkSystemBars)
                 }
+            }
+        }
+
+        /** 同步状态栏与导航栏深浅外观，使应用内一键深浅切换不留刺眼白边。 */
+        @JavascriptInterface fun setSystemBarTheme(dark: Boolean) {
+            runOnUiThread {
+                if (!isActiveBridge(boundWebView)) return@runOnUiThread
+                applySystemBarAppearance(dark)
             }
         }
 

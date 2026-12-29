@@ -8,10 +8,13 @@ import { useStore } from '../store.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { compactNumber, expProgress } from '../utils/dailyCheckIn.ts'
 import { useOnlineAvatar } from '../composables/useOnlineImage.ts'
+import { useLayoutTier } from '../composables/useLayoutTier.ts'
 import JmIcon from '../components/JmIcon.vue'
+import ThemeToggleButton from '../components/ThemeToggleButton.vue'
 
 const store = useStore()
 const message = useMessage()
+const { isPhone, isTablet } = useLayoutTier()
 // 模板里通过这个计算属性读取资料，避免 vue-tsc 3 在嵌套分支中丢失非空收窄
 const userProfile = computed(() => store.userProfile)
 const {
@@ -223,8 +226,8 @@ async function clearUsernameAndPasswordInConfig() {
 </script>
 
 <template>
-  <div class="profile-page jm-scroll">
-    <!-- 已登录：资料卡 + 签到 + 退出登录 -->
+  <div class="profile-page jm-scroll" :class="{ 'is-tablet': isTablet }">
+    <!-- 已登录：资料卡 + 签到（平板端全宽铺满、右上放置退出登录且无重复设置齿轮；手机端右上保留深浅切换与设置齿轮） -->
     <template v-if="userProfile !== undefined && !showLoginForm">
       <section class="profile-hero">
         <div class="hero-top">
@@ -247,14 +250,26 @@ async function clearUsernameAndPasswordInConfig() {
             </div>
             <span class="hero-uid">UID {{ userProfile?.uid }}</span>
           </div>
-          <button type="button" class="hero-settings" aria-label="打开设置" @click="store.openSettings()">
-            <JmIcon name="settings" :size="19" variant="duotone" />
+          <div v-if="isPhone" class="hero-actions">
+            <ThemeToggleButton />
+            <button type="button" class="hero-settings" aria-label="打开设置" @click="store.openSettings()">
+              <JmIcon name="settings" :size="18" variant="duotone" />
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="hero-logout-btn"
+            :disabled="loggingIn || loggingOut"
+            @click="handleLogout">
+            <JmIcon name="log-out" :size="16" />
+            <span>退出登录</span>
           </button>
         </div>
 
         <div class="hero-stats">
           <div class="hero-stat">
-            <span class="stat-value">
+            <span class="stat-value is-accent">
               <JmIcon name="coin" :size="15" variant="duotone" class="stat-coin" />
               {{ compactNumber(userProfile?.coin ?? 0) }}
             </span>
@@ -262,7 +277,7 @@ async function clearUsernameAndPasswordInConfig() {
           </div>
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
-            <span class="stat-value">
+            <span class="stat-value is-accent">
               <JmIcon name="trending-up" :size="15" class="stat-exp" />
               {{ exp.current }}
             </span>
@@ -270,7 +285,7 @@ async function clearUsernameAndPasswordInConfig() {
           </div>
           <span class="stat-divider" aria-hidden="true"></span>
           <div class="hero-stat">
-            <span class="stat-value">
+            <span class="stat-value is-brand">
               <JmIcon name="heart" :size="15" variant="duotone" class="stat-heart" />
               {{ compactNumber(userProfile?.album_favorites ?? 0) }}
             </span>
@@ -291,14 +306,17 @@ async function clearUsernameAndPasswordInConfig() {
 
       <DailyCheckInCard />
 
-      <button type="button" class="logout-row" :disabled="loggingIn || loggingOut" @click="handleLogout">
-        <JmIcon name="log-out" :size="18" />
+      <button v-if="isPhone" type="button" class="logout-row" :disabled="loggingIn || loggingOut" @click="handleLogout">
+        <JmIcon name="log-out" :size="17" />
         <span>退出登录</span>
       </button>
     </template>
 
-    <!-- 未登录：精简表单 + 设置入口 -->
+    <!-- 未登录：精简表单（手机端附底部设置入口；平板端设置由左侧导航进入） -->
     <template v-else>
+      <div v-if="isPhone" class="guest-topbar">
+        <ThemeToggleButton />
+      </div>
       <section class="guest-hero">
         <span class="guest-mark" aria-hidden="true">
           <JmIcon name="user" :size="26" variant="duotone" />
@@ -332,7 +350,7 @@ async function clearUsernameAndPasswordInConfig() {
         </n-button>
       </section>
 
-      <button type="button" class="settings-row" @click="openSettings">
+      <button v-if="isPhone" type="button" class="settings-row" @click="openSettings">
         <JmIcon name="settings" :size="18" />
         <span>设置</span>
         <JmIcon name="chevron-right" :size="16" class="row-chevron" />
@@ -345,25 +363,37 @@ async function clearUsernameAndPasswordInConfig() {
 .profile-page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   padding-top: var(--safe-top);
   padding-bottom: 28px;
   background: var(--jm-bg);
 }
 
-/* 资料卡 */
+.guest-topbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px var(--jm-gutter) 0;
+}
+
+/* 资料卡：纯粉蓝 6% 轻渐层，平板与手机均全宽自然铺满 */
 .profile-hero {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  margin: 12px var(--jm-gutter) 0;
+  margin: 14px var(--jm-gutter) 0;
   padding: 16px;
-  border: 1px solid var(--jm-brand-border);
+  border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-xl);
   background:
-    radial-gradient(120% 90% at 100% 0%, var(--jm-accent-soft) 0%, transparent 58%),
-    linear-gradient(135deg, var(--jm-brand-soft) 0%, var(--jm-surface) 62%);
+    radial-gradient(120% 90% at 100% 0%, rgba(0, 174, 236, 0.08) 0%, transparent 58%),
+    linear-gradient(135deg, rgba(251, 114, 153, 0.08) 0%, var(--jm-surface) 62%);
   box-shadow: var(--jm-shadow-1);
+}
+
+.profile-page.is-tablet .profile-hero {
+  margin-top: 20px;
+  padding: 22px 24px;
+  gap: 18px;
 }
 
 .hero-top {
@@ -425,12 +455,12 @@ async function clearUsernameAndPasswordInConfig() {
 
 .level-badge {
   flex: 0 0 auto;
-  padding: 2px 8px;
-  color: #fff;
+  padding: 2px 9px;
+  color: var(--jm-brand);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-pill);
-  background: linear-gradient(135deg, var(--jm-brand) 0%, var(--jm-brand-hover) 100%);
-  box-shadow: 0 2px 6px var(--jm-brand-ring);
-  font-size: 10.5px;
+  background: var(--jm-brand-soft);
+  font-size: var(--jm-fs-2xs);
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -439,10 +469,51 @@ async function clearUsernameAndPasswordInConfig() {
 .hero-uid {
   overflow: hidden;
   color: var(--jm-text-3);
-  font-size: 11.5px;
+  font-size: var(--jm-fs-sm);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hero-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  align-self: flex-start;
+}
+
+.hero-logout-btn {
+  display: inline-flex;
+  height: 38px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 0 14px;
+  color: var(--jm-text-2);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-surface);
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.hero-logout-btn:hover:not(:disabled) {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
+}
+
+.hero-logout-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .hero-stats {
@@ -450,9 +521,9 @@ async function clearUsernameAndPasswordInConfig() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--jm-r-lg);
-  background: rgba(255, 255, 255, 0.76);
+  background: var(--jm-sunken);
 }
 
 .hero-stat {
@@ -469,14 +540,22 @@ async function clearUsernameAndPasswordInConfig() {
   align-items: center;
   gap: 4px;
   color: var(--jm-text);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
 
+.stat-value.is-accent {
+  color: var(--jm-accent);
+}
+
+.stat-value.is-brand {
+  color: var(--jm-brand);
+}
+
 .stat-coin {
-  color: var(--jm-coin);
+  color: var(--jm-accent);
 }
 
 .stat-exp {
@@ -491,7 +570,7 @@ async function clearUsernameAndPasswordInConfig() {
   overflow: hidden;
   max-width: 100%;
   color: var(--jm-text-3);
-  font-size: 10.5px;
+  font-size: var(--jm-fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -504,39 +583,37 @@ async function clearUsernameAndPasswordInConfig() {
 }
 
 .exp-track {
-  height: 5px;
+  height: 6px;
   overflow: hidden;
   border-radius: var(--jm-r-pill);
-  background: rgba(23, 24, 28, 0.07);
+  background: var(--jm-sunken);
 }
 
 .exp-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--jm-accent) 0%, var(--jm-brand) 100%);
+  background: var(--jm-brand);
   transition: width var(--jm-dur-slow) var(--jm-ease-out);
 }
 
-/* 设置入口：资料卡右上角 */
+/* 设置入口：手机端资料卡右上角 */
 .hero-settings {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-icon-btn-size);
   flex: 0 0 auto;
-  margin-left: auto;
-  align-self: flex-start;
   padding: 0;
   color: var(--jm-text-2);
-  border: 0;
+  border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
-  box-shadow: var(--jm-shadow-1);
   cursor: pointer;
   place-items: center;
   transition:
     color var(--jm-dur-fast) var(--jm-ease-out),
     background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 

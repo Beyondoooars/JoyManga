@@ -269,8 +269,6 @@ async function cancelAll() {
 function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   if (state === 'Completed') {
     return 'success'
-  } else if (state === 'Paused') {
-    return 'warning'
   } else if (state === 'Failed') {
     return 'error'
   } else {
@@ -525,9 +523,17 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 }
 
 .task-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+@media (min-width: 1024px) and (min-height: 500px) {
+  .task-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
 }
 
 .task-card {
@@ -577,8 +583,8 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
 }
 
 .task-state-icon[data-state='Paused'] {
-  color: var(--jm-warning);
-  background: var(--jm-warning-soft);
+  color: var(--jm-text-2);
+  background: var(--jm-sunken);
 }
 
 .task-state-icon[data-state='Failed'] {

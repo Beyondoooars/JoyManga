@@ -28,6 +28,14 @@ Object.defineProperties(globalThis, {
 // Load the production Vue setup and template without a dev server or browser dependency.
 const vueLoader = registerHooks({
   load(url, context, nextLoad) {
+    if (url.includes('?raw')) {
+      const cleanPath = fileURLToPath(url.split('?')[0])
+      return {
+        format: 'module',
+        source: `export default ${JSON.stringify(readFileSync(cleanPath, 'utf8'))}`,
+        shortCircuit: true,
+      }
+    }
     if (!url.endsWith('.vue')) return nextLoad(url, context)
     const filename = fileURLToPath(url)
     const { descriptor, errors } = parse(readFileSync(filename, 'utf8'), { filename })
@@ -68,6 +76,7 @@ const { useAppBootstrap } = await import('../src/composables/useAppBootstrap.ts'
 const { READING_STORAGE_KEY } = await import('../src/utils/readingState.ts')
 const { default: SettingsDataPanel } = await import('../src/panes/settings/SettingsDataPanel.vue')
 const { default: SettingsNetworkPanel } = await import('../src/panes/settings/SettingsNetworkPanel.vue')
+const { default: SettingsPane } = await import('../src/panes/SettingsPane.vue')
 const { default: ReaderDialog } = await import('../src/dialogs/ReaderDialog.vue')
 const { default: WeeklyPane } = await import('../src/panes/WeeklyPane.vue')
 const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPane/components/DownloadedComicCard.vue')
@@ -484,7 +493,7 @@ test('a populated library toolbar opens the CBZ and folder pickers directly', as
   const importComics = t.mock.method(commands, 'importLocalComics', async () =>
     ok({ imported: 1, skipped: 0, errors: [], comicIds: [-20] }),
   )
-  const { root } = mount(t, DownloadedPane, {
+  const { root: libraryRoot } = mount(t, DownloadedPane, {
     prepare(store) {
       store.applyConfig(config, true)
       store.currentTabName = 'downloaded'
@@ -492,10 +501,30 @@ test('a populated library toolbar opens the CBZ and folder pickers directly', as
       store.downloadedComicsLoaded = true
     },
   })
-  assert.match(textOf(root), /已入库漫画/)
-  const toolbar = find(root, (el) => el.props.class === 'library-tools')
+  assert.match(textOf(libraryRoot), /已入库漫画/)
+  const toolbar = find(libraryRoot, (el) => el.props.class === 'library-tools')
+  assert.equal(
+    find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === '导入漫画'),
+    undefined,
+  )
+  assert.equal(
+    find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === '导入文件夹'),
+    undefined,
+  )
+  assert.ok(
+    find(libraryRoot, (el) => el.type === 'button' && String(el.props['aria-label'] ?? '').startsWith('切换书库排版')),
+  )
+
+  const { root } = mount(t, SettingsPane, {
+    prepare(store) {
+      store.applyConfig(config, true)
+      store.currentTabName = 'settings'
+    },
+  })
+  click(find(root, (el) => el.type === 'button' && /下载与存储/.test(textOf(el))))
+  await settle()
   for (const label of ['导入漫画', '导入文件夹']) {
-    click(find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === label))
+    click(find(root, (el) => el.type === 'button' && el.props['aria-label'] === label))
     await settle()
   }
   assert.deepEqual(
@@ -511,7 +540,7 @@ test('a populated library toolbar opens the CBZ and folder pickers directly', as
   )
 })
 
-test('a completed empty library scan keeps folder import available in the toolbar', async (t) => {
+test('a completed empty library scan keeps toolbar clean while storage settings locks concurrent imports', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const bridge = mockAndroid(t)
   bridge.hasAllFilesAccess = () => true
@@ -543,10 +572,18 @@ test('a completed empty library scan keeps folder import available in the toolba
   assert.match(textOf(emptyActions), /重新扫描.*更改位置/s)
   assert.doesNotMatch(textOf(emptyActions), /导入文件夹/)
 
-  const toolbar = find(root, (el) => el.props.class === 'library-tools')
-  const findToolbarButton = (label) => find(toolbar, (el) => el.type === 'button' && el.props['aria-label'] === label)
-  const folder = findToolbarButton('导入文件夹')
-  const cbz = findToolbarButton('导入漫画')
+  const { root: settingsRoot } = mount(t, SettingsPane, {
+    prepare(store) {
+      store.applyConfig(config, true)
+      store.currentTabName = 'settings'
+    },
+  })
+  click(find(settingsRoot, (el) => el.type === 'button' && /下载与存储/.test(textOf(el))))
+  await settle()
+  const findImportButton = (label) =>
+    find(settingsRoot, (el) => el.type === 'button' && el.props['aria-label'] === label)
+  const folder = findImportButton('导入文件夹')
+  const cbz = findImportButton('导入漫画')
   assert.equal(folder?.props.disabled, false)
   assert.equal(cbz?.props.disabled, false)
   click(folder)

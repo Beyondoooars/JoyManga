@@ -1,4 +1,4 @@
-export type LibraryTagColorId = 'pink' | 'blue' | 'teal' | 'amber' | 'purple' | 'slate'
+export type LibraryTagColorId = 'pink' | 'blue' | 'slate'
 
 export interface LibraryTagColorSpec {
   id: LibraryTagColorId
@@ -13,50 +13,26 @@ export const LIBRARY_TAG_COLORS: readonly LibraryTagColorSpec[] = [
   {
     id: 'pink',
     label: '樱粉',
-    dot: '#fb7299',
-    text: '#c93b6b',
-    bg: '#fff0f4',
-    border: 'rgba(251, 114, 153, 0.3)',
+    dot: 'var(--jm-brand)',
+    text: 'var(--jm-brand)',
+    bg: 'var(--jm-brand-soft)',
+    border: 'var(--jm-brand-border)',
   },
   {
     id: 'blue',
     label: '晴蓝',
-    dot: '#00aeec',
-    text: '#0284b8',
-    bg: '#eef9fe',
-    border: 'rgba(0, 174, 236, 0.3)',
-  },
-  {
-    id: 'teal',
-    label: '青绿',
-    dot: '#0d9488',
-    text: '#0f766e',
-    bg: '#edfbf8',
-    border: 'rgba(13, 148, 136, 0.28)',
-  },
-  {
-    id: 'amber',
-    label: '琥珀',
-    dot: '#d97706',
-    text: '#b45309',
-    bg: '#fef7ea',
-    border: 'rgba(217, 119, 6, 0.28)',
-  },
-  {
-    id: 'purple',
-    label: '堇紫',
-    dot: '#7c3aed',
-    text: '#6d28d9',
-    bg: '#f5f0ff',
-    border: 'rgba(124, 58, 237, 0.28)',
+    dot: 'var(--jm-accent)',
+    text: 'var(--jm-accent)',
+    bg: 'var(--jm-accent-soft)',
+    border: 'var(--jm-accent-border)',
   },
   {
     id: 'slate',
     label: '岩灰',
-    dot: '#64748b',
-    text: '#475569',
-    bg: '#f1f4f8',
-    border: 'rgba(100, 116, 139, 0.28)',
+    dot: 'var(--jm-text-3)',
+    text: 'var(--jm-text-2)',
+    bg: 'var(--jm-sunken)',
+    border: 'var(--jm-line-strong)',
   },
 ] as const
 

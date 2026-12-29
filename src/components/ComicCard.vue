@@ -201,7 +201,7 @@ const {
   height: 100%;
   color: var(--jm-text-4);
   place-items: center;
-  background: linear-gradient(145deg, #f4f5f8, #eaecf1);
+  background: var(--jm-sunken);
 }
 
 /* 已入库：左下角小徽标，不用整块色带遮挡封面 */

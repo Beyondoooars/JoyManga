@@ -6,10 +6,12 @@ import LibraryTagsDialog from '../../dialogs/LibraryTagsDialog.vue'
 import { useStore } from '../../store.ts'
 import { NCheckbox, useDialog, useMessage } from 'naive-ui'
 import JmIcon from '../../components/JmIcon.vue'
+import ThemeToggleButton from '../../components/ThemeToggleButton.vue'
 import ProgressesPane from '../ProgressesPane/ProgressesPane.vue'
 import { getErrorMessage } from '../../utils/errors.ts'
-import { hasAllFilesAccess, requestAllFilesAccessAndWait, withAndroidSelection } from '../../utils/androidStorage.ts'
+import { hasAllFilesAccess, requestAllFilesAccessAndWait } from '../../utils/androidStorage.ts'
 import { isAndroid } from '../../composables/useIsMobile.ts'
+import { useLayoutTier } from '../../composables/useLayoutTier.ts'
 import { filterLibrary } from '../../utils/librarySearch.ts'
 import { libraryTagPillStyle } from '../../utils/libraryTags.ts'
 import { libraryApi } from '../../libraryApi.ts'
@@ -20,10 +22,10 @@ const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
 const { openDialogWithBack } = useDialogBack()
+const { isPhone, isTablet, libraryDensityMeta, libraryColumns, cycleLibraryDensity } = useLayoutTier()
 
 const checkedIds = ref<Set<number>>(new Set())
 const loading = ref(false)
-const importing = ref(false)
 const searchQuery = ref('')
 const libraryFilter = ref<'all' | 'reading' | 'bookmarks' | 'imported'>('all')
 const selectedTagId = ref<string | null>(null)
@@ -179,43 +181,8 @@ watch(
   },
 )
 
-async function importComics(directory = false) {
-  if (importing.value) return
-  const expectedRoot = store.authoritativeConfig?.downloadDir
-  if (!expectedRoot) {
-    message.error('书库目录尚未就绪')
-    return
-  }
-  importing.value = true
-  // Android 通过 SAF 选择文件/目录；应用只面向 Android，不再有桌面分支。
-  try {
-    await withAndroidSelection(directory ? 'directory' : 'cbz', (paths) => executeImport(paths, expectedRoot))
-  } catch (error) {
-    message.error(`选择文件失败：${getErrorMessage(error)}`)
-  } finally {
-    importing.value = false
-  }
-}
-
-async function executeImport(paths: string[], expectedRoot: string) {
-  if (!paths || paths.length === 0) return
-  importing.value = true
-  try {
-    const report = await libraryApi.importComics(paths, expectedRoot)
-    if (report.imported > 0) message.success(`导入 ${report.imported} 本，跳过 ${report.skipped} 项`)
-    else if (report.errors.length === 0) message.info(report.skipped > 0 ? '所选漫画已在书库中' : '没有可导入的漫画')
-    if (report.errors.length) {
-      await openDialogWithBack(dialog, {
-        title: report.imported > 0 ? '部分文件未能导入' : '文件未能导入',
-        content: report.errors.join('\n'),
-        positiveText: '知道了',
-      })
-    }
-  } catch (error) {
-    message.error(`导入失败：${getErrorMessage(error)}`)
-  } finally {
-    importing.value = false
-  }
+function handleCycleDensity() {
+  cycleLibraryDensity()
 }
 
 // 书库为空或被跳过了文件时，后端能给出具体原因（目录不存在/不可读/文件损坏）。
@@ -511,6 +478,14 @@ const pendingCount = computed(() => {
         <button
           type="button"
           class="jm-icon-btn"
+          :aria-label="`切换书库排版：当前${libraryDensityMeta.label}（${libraryColumns} 列）`"
+          :title="`${libraryDensityMeta.label}（${libraryColumns} 列），点击切换`"
+          @click="handleCycleDensity">
+          <JmIcon :name="libraryDensityMeta.icon" :size="18" />
+        </button>
+        <button
+          type="button"
+          class="jm-icon-btn"
           :class="{ 'is-active': selectedTagId !== null }"
           aria-label="管理自定义标签"
           title="管理自定义标签"
@@ -524,8 +499,12 @@ const pendingCount = computed(() => {
           aria-label="刷新书库"
           title="刷新书库"
           @click="refreshLibrary">
-          <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
+          <JmIcon name="refresh" :size="18" :class="{ 'jm-spin': loading }" />
         </button>
+        <ThemeToggleButton v-if="isPhone" />
+      </div>
+      <div v-else-if="isPhone" class="segment-actions">
+        <ThemeToggleButton />
       </div>
     </div>
 
@@ -554,8 +533,8 @@ const pendingCount = computed(() => {
         </button>
       </div>
 
-      <!-- 搜索 + 筛选 -->
-      <div class="library-tools">
+      <!-- 搜索 + 筛选（已移除常驻导入按钮，低频导入位于设置 → 下载与存储） -->
+      <div class="library-tools" :class="{ 'is-tablet': isTablet }">
         <div class="search-box">
           <JmIcon name="search" :size="16" class="search-lead-icon" aria-hidden="true" />
           <input
@@ -575,26 +554,8 @@ const pendingCount = computed(() => {
           :aria-expanded="filterSheetOpen"
           aria-label="筛选与排序"
           @click="filterSheetOpen = !filterSheetOpen">
-          <JmIcon name="filter" :size="16" />
+          <JmIcon name="filter" :size="15" />
           <span>{{ activeFilterLabel }}</span>
-        </button>
-        <button
-          type="button"
-          class="jm-icon-btn add-btn"
-          aria-label="导入漫画"
-          title="导入漫画"
-          :disabled="importing"
-          @click="importComics(false)">
-          <JmIcon name="plus" :size="19" />
-        </button>
-        <button
-          type="button"
-          class="jm-icon-btn add-btn"
-          aria-label="导入文件夹"
-          title="导入文件夹"
-          :disabled="importing"
-          @click="importComics(true)">
-          <JmIcon name="folder-open" :size="19" aria-hidden="true" />
         </button>
       </div>
 
@@ -774,17 +735,17 @@ const pendingCount = computed(() => {
               <button type="button" class="jm-btn" @click="openStorageSettings">更改位置</button>
             </template>
             <template v-else>
-              <button type="button" class="jm-btn is-primary" :disabled="importing" @click="importComics(false)">
-                <JmIcon name="image" :size="17" />
-                导入 CBZ
+              <button type="button" class="jm-btn is-primary" @click="openStorageSettings">
+                <JmIcon name="folder-open" :size="16" />
+                管理书库与导入
               </button>
-              <button type="button" class="jm-btn" :disabled="importing" @click="importComics(true)">导入文件夹</button>
+              <button type="button" class="jm-btn" :disabled="loading" @click="refreshLibrary">刷新书库</button>
             </template>
           </div>
         </div>
 
         <!-- 封面墙 -->
-        <div v-else class="library-grid">
+        <div v-else class="library-grid" :style="{ '--jm-grid-cols': String(libraryColumns) }">
           <DownloadedComicCard
             v-for="comic in currentPageComics"
             :key="comic.id"
@@ -992,14 +953,14 @@ const pendingCount = computed(() => {
 
 .search-box {
   display: flex;
-  height: 40px;
+  height: var(--jm-control-h);
   min-width: 0;
   flex: 1;
   align-items: center;
   gap: 7px;
   padding: 0 10px 0 12px;
   border: 1px solid transparent;
-  border-radius: var(--jm-r-md);
+  border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
   transition:
     border-color var(--jm-dur-base) var(--jm-ease-out),
@@ -1045,14 +1006,14 @@ const pendingCount = computed(() => {
 
 .search-clear {
   display: grid;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   padding: 0;
   color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-pill);
-  background: rgba(23, 24, 28, 0.06);
+  background: var(--jm-line);
   place-items: center;
   cursor: pointer;
   transition:
@@ -1067,14 +1028,14 @@ const pendingCount = computed(() => {
 
 .filter-trigger {
   display: inline-flex;
-  height: 40px;
+  height: var(--jm-control-h);
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
   padding: 0 12px;
   color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-md);
+  border-radius: var(--jm-r-pill);
   background: var(--jm-surface);
   font-size: var(--jm-fs-sm);
   font-weight: 600;
@@ -1353,16 +1314,9 @@ const pendingCount = computed(() => {
 
 .library-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 16px 10px;
+  grid-template-columns: repeat(var(--jm-grid-cols, 3), minmax(0, 1fr));
+  gap: var(--jm-grid-gap-y) var(--jm-grid-gap-x);
   padding: 14px var(--jm-gutter) 8px;
-}
-
-@media (min-width: 720px) {
-  .library-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 20px 14px;
-  }
 }
 
 .diagnosis-list {

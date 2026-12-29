@@ -719,6 +719,10 @@ onUnmounted(() => {
         </div>
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
+        <div class="settings-panel-head">
+          <strong>本书阅读设置</strong>
+          <span>仅对本书生效</span>
+        </div>
         <div class="setting-block">
           <span class="setting-label">阅读方式</span>
           <div class="setting-grid" role="group" aria-label="本书阅读方式">
@@ -748,6 +752,13 @@ onUnmounted(() => {
               {{ label }}
             </button>
           </div>
+        </div>
+        <div v-if="store.config" class="setting-switch-row">
+          <div class="setting-switch-copy">
+            <strong>屏幕常亮</strong>
+            <span>阅读期间保持唤醒</span>
+          </div>
+          <n-switch v-model:value="store.config.keepScreenOn" aria-label="屏幕常亮" />
         </div>
       </aside>
       <main class="reader-body">
@@ -866,10 +877,19 @@ onUnmounted(() => {
         @close="panel = null"
         @select="selectPreview" />
 
-      <!-- Window Footer (悬浮叠层：显隐不挤压漫画正文高度) -->
+      <!-- Window Footer (悬浮叠层：平板居中悬浮胶囊，手机底栏单手控制) -->
       <footer class="reader-footer" :class="{ 'is-hidden': !hudVisible }">
         <div class="footer-controls">
           <div class="page-slider-area" v-if="chapterData && chapterData.totalImages > 0">
+            <button
+              type="button"
+              class="pager-step-btn"
+              title="上一页"
+              aria-label="上一页"
+              :disabled="currentPage <= 1 && !chapterData.prevChapter"
+              @click="prevPage">
+              <JmIcon name="chevron-left" :size="15" />
+            </button>
             <n-slider
               v-model:value="sliderPage"
               :min="1"
@@ -879,6 +899,15 @@ onUnmounted(() => {
               :format-tooltip="(val: number) => `${val} / ${chapterData?.totalImages || 0}`"
               class="page-slider"
               @update-value="onSliderUpdate" />
+            <button
+              type="button"
+              class="pager-step-btn"
+              title="下一页"
+              aria-label="下一页"
+              :disabled="currentPage >= chapterData.totalImages && !chapterData.nextChapter"
+              @click="nextPage">
+              <JmIcon name="chevron-right" :size="15" />
+            </button>
             <button
               type="button"
               class="page-indicator"
@@ -901,6 +930,51 @@ onUnmounted(() => {
 .reader-settings {
   display: grid;
   gap: 14px;
+}
+
+.settings-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-panel-head strong {
+  color: var(--jm-reader-text);
+  font-size: var(--jm-fs-body);
+  font-weight: 700;
+}
+
+.settings-panel-head span {
+  color: var(--jm-brand);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+}
+
+.setting-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--jm-reader-line);
+}
+
+.setting-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setting-switch-copy strong {
+  color: var(--jm-reader-text);
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
+}
+
+.setting-switch-copy span {
+  color: var(--jm-reader-text-2);
+  font-size: var(--jm-fs-2xs);
 }
 
 .setting-block {
@@ -1034,10 +1108,10 @@ onUnmounted(() => {
   right: 12px;
   left: 12px;
   z-index: 19;
-  color: #f6c98e;
-  border: 1px solid rgba(217, 131, 0, 0.35);
+  color: var(--jm-brand);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-sm);
-  background: rgba(54, 41, 22, 0.94);
+  background: rgba(25, 27, 32, 0.94);
   padding: 8px 14px;
   font-size: var(--jm-fs-xs);
 }
@@ -1547,6 +1621,62 @@ onUnmounted(() => {
 
 .page-indicator strong {
   color: #fff;
+}
+
+.pager-step-btn {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--jm-reader-text-2);
+  border: 1px solid var(--jm-reader-line);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-reader-elevated);
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.pager-step-btn:hover:not(:disabled) {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+}
+
+.pager-step-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.pager-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+@media (min-width: 640px) and (min-height: 500px) {
+  .reader-footer {
+    left: 50%;
+    right: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(620px, calc(100vw - 48px));
+    height: 54px;
+    padding: 0 14px;
+    border: 1px solid var(--jm-reader-line-strong);
+    border-radius: var(--jm-r-pill);
+    transform: translateX(-50%);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  }
+
+  .reader-footer.is-hidden {
+    transform: translate(-50%, 140%);
+  }
+
+  .page-slider-area {
+    max-width: none;
+  }
 }
 
 /* Mobile Fullscreen & Safe Area Overrides */

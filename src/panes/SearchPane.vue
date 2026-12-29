@@ -5,7 +5,9 @@ import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import WeeklyPane from './WeeklyPane.vue'
 import JmIcon from '../components/JmIcon.vue'
+import ThemeToggleButton from '../components/ThemeToggleButton.vue'
 import { useStore } from '../store.ts'
+import { useLayoutTier } from '../composables/useLayoutTier.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 import {
@@ -20,6 +22,7 @@ import type { SearchContentTag } from '../utils/searchTags.ts'
 
 const store = useStore()
 const message = useMessage()
+const { isPhone } = useLayoutTier()
 
 type DiscoverView = 'weekly' | 'search'
 type LanguageFilter = Exclude<SearchFilter, 'fullColor'>
@@ -136,6 +139,7 @@ const resultSummary = computed(() => {
 const SEARCH_HISTORY_KEY = 'joymanga_search_history'
 const searchHistory = ref<string[]>([])
 const historyOpen = ref(false)
+const historyCollapsed = ref(false)
 
 function loadHistory() {
   try {
@@ -502,7 +506,7 @@ function retryFailedStream() {
           <JmIcon name="arrow-left" :size="18" />
         </button>
         <div class="search-field">
-          <JmIcon name="search" :size="17" class="search-lead-icon" aria-hidden="true" />
+          <JmIcon name="search" :size="16" class="search-lead-icon" aria-hidden="true" />
           <input
             v-model="searchInput"
             class="search-input"
@@ -520,17 +524,40 @@ function retryFailedStream() {
             class="search-clear"
             aria-label="清空搜索"
             @click="clearSearch">
-            <JmIcon name="close" :size="15" />
+            <JmIcon name="close" :size="14" />
           </button>
         </div>
+        <button
+          type="button"
+          class="search-submit-btn"
+          :disabled="searching"
+          @click="startSearch(searchInput, sortSelected)">
+          搜索
+        </button>
+        <ThemeToggleButton v-if="isPhone && view === 'weekly'" />
       </div>
 
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
         <div class="history-head">
-          <span>最近</span>
+          <div class="history-title-group">
+            <span>最近搜索</span>
+            <button
+              type="button"
+              class="history-toggle-chip"
+              :aria-expanded="!historyCollapsed"
+              @mousedown.prevent
+              @click="historyCollapsed = !historyCollapsed">
+              <span>{{ historyCollapsed ? '展开' : '收起' }}</span>
+              <JmIcon
+                name="chevron-down"
+                :size="12"
+                class="history-chevron"
+                :class="{ 'is-expanded': !historyCollapsed }" />
+            </button>
+          </div>
           <button type="button" class="jm-link" @mousedown.prevent @click="clearHistory">清空</button>
         </div>
-        <div class="history-chips">
+        <div v-if="!historyCollapsed" class="history-chips">
           <div v-for="hist in matchingHistory" :key="hist" class="history-chip-item">
             <button type="button" class="history-chip" @mousedown.prevent @click="handleHistoryClick(hist)">
               <span class="jm-truncate">{{ hist }}</span>
@@ -729,14 +756,14 @@ function retryFailedStream() {
 
 .search-exit-btn {
   display: grid;
-  width: 40px;
-  height: 44px;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-control-h);
   flex: 0 0 auto;
   padding: 0;
   color: var(--jm-text-2);
   border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-md);
-  background: var(--jm-surface);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
   place-items: center;
   cursor: pointer;
   transition:
@@ -758,19 +785,52 @@ function retryFailedStream() {
 
 .search-field {
   display: flex;
-  height: 44px;
+  height: var(--jm-control-h);
   min-width: 0;
   flex: 1;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px 0 13px;
+  gap: 7px;
+  padding: 0 10px 0 13px;
   border: 1px solid transparent;
-  border-radius: var(--jm-r-md);
+  border-radius: var(--jm-r-pill);
   background: var(--jm-sunken);
   transition:
     background-color var(--jm-dur-base) var(--jm-ease-out),
     border-color var(--jm-dur-base) var(--jm-ease-out),
     box-shadow var(--jm-dur-base) var(--jm-ease-out);
+}
+
+.search-submit-btn {
+  display: inline-flex;
+  height: var(--jm-control-h);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  color: #fff;
+  border: 1px solid var(--jm-brand);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-brand);
+  font-size: var(--jm-fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    opacity var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.search-submit-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.search-submit-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.search-submit-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .search-lead-icon {
@@ -811,14 +871,14 @@ function retryFailedStream() {
 
 .search-clear {
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   padding: 0;
   color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-pill);
-  background: rgba(23, 24, 28, 0.06);
+  background: var(--jm-line);
   place-items: center;
   cursor: pointer;
   transition:
@@ -838,13 +898,13 @@ function retryFailedStream() {
 
 .history-panel {
   position: absolute;
-  top: calc(100% - 4px);
+  top: calc(100% - 2px);
   right: var(--jm-gutter);
   left: var(--jm-gutter);
   padding: 12px;
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-lg);
-  background: var(--jm-surface);
+  background: var(--jm-elevated);
   box-shadow: var(--jm-shadow-2);
   animation: history-pop-in 180ms var(--jm-ease-out);
 }
@@ -860,16 +920,39 @@ function retryFailedStream() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 8px;
-  color: var(--jm-text-3);
+  gap: 8px;
+  color: var(--jm-text);
   font-size: var(--jm-fs-xs);
 }
 
-.history-head span {
-  display: flex;
+.history-title-group {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.history-toggle-chip {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 3px;
+  padding: 0 8px;
+  color: var(--jm-brand);
+  border: 0;
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-brand-soft);
+  font-size: var(--jm-fs-2xs);
   font-weight: 600;
+  cursor: pointer;
+}
+
+.history-chevron {
+  transition: transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.history-chevron.is-expanded {
+  transform: rotate(180deg);
 }
 
 .history-chips {
@@ -877,6 +960,7 @@ function retryFailedStream() {
   max-height: 168px;
   flex-wrap: wrap;
   gap: 7px;
+  margin-top: 9px;
   overflow-y: auto;
 }
 

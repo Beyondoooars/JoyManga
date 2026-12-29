@@ -28,6 +28,7 @@ declare global {
       exitApp(): void
       setKeepScreenOn(enabled: boolean): void
       setImmersiveMode(enabled: boolean): void
+      setSystemBarTheme?(dark: boolean): void
       requestReaderFocus?(): void
       setVolumeKeyPaging(enabled: boolean): void
       downloadsPath(): string
@@ -187,6 +188,16 @@ export function copyTextViaAndroidBridge(text: string): boolean {
       : false
   } catch {
     return false
+  }
+}
+
+/** 同步 Android 原生状态栏与导航栏深浅外观；非 Android 或旧桥安全忽略。 */
+export function setAndroidSystemBarTheme(dark: boolean): void {
+  if (!isAndroid) return
+  try {
+    window.JmAndroid?.setSystemBarTheme?.(dark)
+  } catch (error) {
+    console.error('同步系统栏主题失败', error)
   }
 }
 

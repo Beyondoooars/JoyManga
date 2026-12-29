@@ -403,7 +403,7 @@ function dayClass(day: DailyCheckInRecordDay) {
 .check-in-bonus-fill {
   height: 100%;
   border-radius: var(--jm-r-pill);
-  background: linear-gradient(90deg, var(--jm-brand) 0%, var(--jm-accent) 100%);
+  background: var(--jm-brand);
   transition: width var(--jm-dur-slow) var(--jm-ease-out);
 }
 
@@ -412,8 +412,9 @@ function dayClass(day: DailyCheckInRecordDay) {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 6px 12px;
-  color: var(--jm-text-3);
+  color: var(--jm-text-2);
   font-size: var(--jm-fs-xs);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -423,10 +424,36 @@ function dayClass(day: DailyCheckInRecordDay) {
   gap: 4px;
 }
 
+.check-in-bonus-legend > span:first-child {
+  color: var(--jm-accent);
+}
+
+.check-in-bonus-legend > span:last-child {
+  color: var(--jm-brand);
+}
+
 .check-in-btn {
-  align-self: flex-start;
+  width: 100%;
+  min-height: var(--jm-btn-h);
   border-radius: var(--jm-r-pill);
   padding: 0 20px;
+  font-weight: 700;
+}
+
+@media (min-width: 640px) and (min-height: 500px) {
+  .check-in-card {
+    padding: 20px 24px;
+    gap: 14px;
+  }
+
+  .check-in-calendar {
+    gap: 8px;
+  }
+
+  .check-in-day {
+    height: 40px;
+    font-size: 13px;
+  }
 }
 
 /* 已签到时按钮处于禁用态：naive 默认给 50% 透明度，白字在浅粉底上几乎看不清。

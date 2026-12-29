@@ -147,39 +147,40 @@ async function run() {
     :disabled="running"
     :title="folderId === 0 ? '把全部收藏加入下载队列' : '把当前收藏夹加入下载队列'"
     @click="run">
-    <JmIcon name="download" :size="16" :class="{ 'jm-spin': running }" />
-    <span>{{ folderId === 0 ? '全部下载' : '下载本夹' }}</span>
+    <JmIcon name="download" :size="15" :class="{ 'jm-spin': running }" />
+    <span>下载全部</span>
   </button>
 </template>
 
 <style scoped>
 .download-all {
   display: inline-flex;
-  height: 32px;
+  height: var(--jm-control-h);
   flex: 0 0 auto;
   align-items: center;
-  gap: 4px;
-  padding: 0 11px;
-  color: var(--jm-accent-deep);
-  border: 1px solid var(--jm-accent-border);
+  justify-content: center;
+  gap: 5px;
+  padding: 0 14px;
+  color: #fff;
+  border: 1px solid var(--jm-accent);
   border-radius: var(--jm-r-pill);
-  background: var(--jm-accent-soft);
-  font-size: var(--jm-fs-xs);
+  background: var(--jm-accent);
+  font-size: var(--jm-fs-sm);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color var(--jm-dur-fast) var(--jm-ease-out),
-    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    opacity var(--jm-dur-fast) var(--jm-ease-out),
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .download-all:hover:not(:disabled) {
-  background: rgba(0, 174, 236, 0.16);
+  opacity: 0.92;
 }
 
 .download-all:active:not(:disabled) {
   transform: scale(0.96);
+  opacity: 0.86;
 }
 
 .download-all:disabled {

@@ -670,7 +670,7 @@ async function saveAssignments() {
 .pill-partial {
   padding: 1px 5px;
   border-radius: var(--jm-r-pill);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--jm-surface);
   font-size: 10px;
   font-weight: 700;
 }

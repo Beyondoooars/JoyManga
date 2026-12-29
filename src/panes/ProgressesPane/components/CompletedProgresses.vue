@@ -152,9 +152,17 @@ async function showComicDir(comic: Comic) {
 }
 
 .completed-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+@media (min-width: 1024px) and (min-height: 500px) {
+  .completed-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
 }
 
 .completed-card {

@@ -380,7 +380,7 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   height: 100%;
   color: var(--jm-text-4);
   place-items: center;
-  background: linear-gradient(145deg, #f4f5f8, #eaecf1);
+  background: var(--jm-sunken);
 }
 
 @supports not (aspect-ratio: 3 / 4) {

@@ -469,7 +469,7 @@ pub struct LibraryTagsSnapshot {
     pub comic_tags: BTreeMap<String, Vec<String>>,
 }
 
-pub(crate) const VALID_TAG_COLORS: &[&str] = &["pink", "blue", "teal", "amber", "purple", "slate"];
+pub(crate) const VALID_TAG_COLORS: &[&str] = &["pink", "blue", "slate"];
 const MAX_LIBRARY_TAGS: usize = 64;
 const MAX_TAG_NAME_CHARS: usize = 24;
 const MAX_TAGS_PER_COMIC: usize = 20;
@@ -1480,7 +1480,7 @@ mod tests {
         // 不同书库互不干扰
         assert!(catalog.create_tag(&root_b, "精品收藏", "blue").is_ok());
 
-        let snap2 = catalog.create_tag(&root_a, "待补完", "teal").unwrap();
+        let snap2 = catalog.create_tag(&root_a, "待补完", "blue").unwrap();
         let tag_b = snap2.tags[1].id.clone();
 
         // 批量打标签并去重
@@ -1503,10 +1503,10 @@ mod tests {
 
         // 修改名称和颜色保持关联 ID 不变
         let renamed = catalog
-            .update_tag(&root_a, &tag_a, "年度必看", "amber")
+            .update_tag(&root_a, &tag_a, "年度必看", "slate")
             .unwrap();
         assert_eq!(renamed.tags[0].name, "年度必看");
-        assert_eq!(renamed.tags[0].color, "amber");
+        assert_eq!(renamed.tags[0].color, "slate");
         assert_eq!(renamed.comic_tags.get("1001").unwrap()[0], tag_a);
 
         // 移除漫画记录时清除关联并支持事务撤销恢复

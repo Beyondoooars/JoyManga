@@ -671,6 +671,19 @@ const defs = {
     ],
     solid: false,
   },
+  'layout-compact': {
+    shapes: [
+      { tag: 'rect', attrs: { x: '2', y: '2', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '6.625', y: '2', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '11.25', y: '2', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '2', y: '6.625', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '6.625', y: '6.625', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '11.25', y: '6.625', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '2', y: '11.25', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '6.625', y: '11.25', width: '2.75', height: '2.75', rx: '0.65' } },
+      { tag: 'rect', attrs: { x: '11.25', y: '11.25', width: '2.75', height: '2.75', rx: '0.65' } },
+    ],
+  },
   'layout-grid': {
     shapes: [
       { tag: 'rect', attrs: { x: '2.25', y: '2.25', width: '4.5', height: '4.5', rx: '1.1' } },
@@ -1027,6 +1040,105 @@ const defs = {
           'fill-opacity': '0.22',
           stroke: 'none',
         },
+      },
+    ],
+    solid: false,
+  },
+  'layout-large': {
+    shapes: [
+      { tag: 'rect', attrs: { x: '2.25', y: '2.25', width: '4.75', height: '11.5', rx: '1.2' } },
+      { tag: 'rect', attrs: { x: '9', y: '2.25', width: '4.75', height: '11.5', rx: '1.2' } },
+    ],
+    tint: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '2.25',
+          y: '2.25',
+          width: '4.75',
+          height: '11.5',
+          rx: '1.2',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: '9',
+          y: '2.25',
+          width: '4.75',
+          height: '11.5',
+          rx: '1.2',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
+  },
+  moon: {
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M13.2 9.95 A5.5 5.5 0 0 1 6.05 2.8 A5.6 5.6 0 1 0 13.2 9.95 Z',
+        },
+      },
+    ],
+    tint: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M13.2 9.95 A5.5 5.5 0 0 1 6.05 2.8 A5.6 5.6 0 1 0 13.2 9.95 Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: true,
+  },
+  'panel-left': {
+    shapes: [
+      { tag: 'rect', attrs: { x: '2', y: '2.5', width: '12', height: '11', rx: '1.75' } },
+      { tag: 'line', attrs: { x1: '6', y1: '2.5', x2: '6', y2: '13.5' } },
+    ],
+    tint: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '2',
+          y: '2.5',
+          width: '4',
+          height: '11',
+          rx: '1.25',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
+  },
+  sun: {
+    shapes: [
+      { tag: 'circle', attrs: { cx: '8', cy: '8', r: '3' } },
+      { tag: 'line', attrs: { x1: '8', y1: '1.75', x2: '8', y2: '3.25' } },
+      { tag: 'line', attrs: { x1: '8', y1: '12.75', x2: '8', y2: '14.25' } },
+      { tag: 'line', attrs: { x1: '1.75', y1: '8', x2: '3.25', y2: '8' } },
+      { tag: 'line', attrs: { x1: '12.75', y1: '8', x2: '14.25', y2: '8' } },
+      { tag: 'line', attrs: { x1: '3.58', y1: '3.58', x2: '4.64', y2: '4.64' } },
+      { tag: 'line', attrs: { x1: '11.36', y1: '11.36', x2: '12.42', y2: '12.42' } },
+      { tag: 'line', attrs: { x1: '12.42', y1: '3.58', x2: '11.36', y2: '4.64' } },
+      { tag: 'line', attrs: { x1: '4.64', y1: '11.36', x2: '3.58', y2: '12.42' } },
+    ],
+    tint: [
+      {
+        tag: 'circle',
+        attrs: { cx: '8', cy: '8', r: '3', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
       },
     ],
     solid: false,

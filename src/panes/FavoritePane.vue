@@ -5,12 +5,14 @@ import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'
-import FavoriteUpdates from '../components/FavoriteUpdates.vue'
+import ThemeToggleButton from '../components/ThemeToggleButton.vue'
 import JmIcon from '../components/JmIcon.vue'
+import { useLayoutTier } from '../composables/useLayoutTier.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 
 const store = useStore()
 const message = useMessage()
+const { isPhone, isTablet } = useLayoutTier()
 
 const emit = defineEmits<{ (e: 'open-login'): void }>()
 
@@ -214,33 +216,54 @@ function pickFolder(folderId: number) {
     </div>
 
     <template v-else>
-      <!-- 工具栏：收藏夹（含总数） + 同步 -->
-      <div class="favorite-toolbar">
-        <button
-          type="button"
-          class="folder-trigger"
-          :aria-expanded="folderMenuOpen"
-          :aria-label="`收藏夹：${activeFolderLabel}`"
-          @click="folderMenuOpen = !folderMenuOpen">
-          <JmIcon name="folder" :size="17" variant="duotone" class="folder-icon" />
-          <span class="jm-truncate">{{ activeFolderLabel }}</span>
-          <span v-if="store.getFavoriteResult" class="folder-count">{{ store.getFavoriteResult.total }}</span>
-          <JmIcon
-            v-if="folders.length > 0"
-            name="chevron-down"
-            :size="14"
-            class="folder-chevron"
-            :class="{ 'is-open': folderMenuOpen }" />
-        </button>
-        <button
-          type="button"
-          class="jm-icon-btn"
-          :disabled="loading || syncing"
-          aria-label="同步收藏夹"
-          title="同步收藏夹"
-          @click="syncFavoriteFolder">
-          <JmIcon name="sync" :size="19" :class="{ 'jm-spin': syncing }" />
-        </button>
+      <!-- 工具栏：平板单行整合，手机紧凑两行 -->
+      <div class="favorite-header" :class="{ 'is-tablet': isTablet }">
+        <div class="favorite-toolbar">
+          <button
+            type="button"
+            class="folder-trigger"
+            :aria-expanded="folderMenuOpen"
+            :aria-label="`收藏夹：${activeFolderLabel}`"
+            @click="folderMenuOpen = !folderMenuOpen">
+            <JmIcon name="folder" :size="16" variant="duotone" class="folder-icon" />
+            <span class="jm-truncate">{{ activeFolderLabel }}</span>
+            <span v-if="store.getFavoriteResult" class="folder-count">{{ store.getFavoriteResult.total }}</span>
+            <JmIcon
+              v-if="folders.length > 0"
+              name="chevron-down"
+              :size="14"
+              class="folder-chevron"
+              :class="{ 'is-open': folderMenuOpen }" />
+          </button>
+          <button
+            type="button"
+            class="jm-icon-btn"
+            :disabled="loading || syncing"
+            aria-label="同步收藏夹"
+            title="同步收藏夹"
+            @click="syncFavoriteFolder">
+            <JmIcon name="sync" :size="18" :class="{ 'jm-spin': syncing }" />
+          </button>
+          <ThemeToggleButton v-if="isPhone" />
+        </div>
+
+        <div class="favorite-actions">
+          <div class="sort-row" role="group" aria-label="排序方式">
+            <button
+              v-for="option in sortOptions"
+              :key="option.value"
+              type="button"
+              class="sort-chip"
+              :class="{ 'is-active': sortSelected === option.value }"
+              :disabled="loading"
+              @click="getFavourite(folderIdSelected, 1, option.value)">
+              {{ option.label }}
+            </button>
+          </div>
+          <div class="favorite-download-actions">
+            <DownloadAllFavoriteButton :folder-id="folderIdSelected" />
+          </div>
+        </div>
       </div>
 
       <div v-if="folderMenuOpen && folders.length > 0" class="folder-sheet">
@@ -260,32 +283,6 @@ function pickFolder(folderId: number) {
           @click="pickFolder(folder.value)">
           {{ folder.label }}
         </button>
-      </div>
-
-      <div class="favorite-actions">
-        <div class="sort-row" role="group" aria-label="排序方式">
-          <button
-            v-for="option in sortOptions"
-            :key="option.value"
-            type="button"
-            class="sort-chip"
-            :class="{ 'is-active': sortSelected === option.value }"
-            :disabled="loading"
-            @click="getFavourite(folderIdSelected, 1, option.value)">
-            {{ option.label }}
-          </button>
-        </div>
-        <div class="favorite-download-actions">
-          <FavoriteUpdates
-            v-if="store.userProfile?.uid"
-            :key="JSON.stringify([store.userProfile.uid, store.sessionEpoch, folderIdSelected])"
-            :uid="store.userProfile.uid"
-            :folder-id="folderIdSelected"
-            :label="activeFolderLabel"
-            :epoch="store.sessionEpoch"
-            :disabled="loading || syncing" />
-          <DownloadAllFavoriteButton :folder-id="folderIdSelected" />
-        </div>
       </div>
 
       <div class="jm-scroll favorite-scroll">
@@ -382,27 +379,46 @@ function pickFolder(folderId: number) {
   background: var(--jm-surface);
 }
 
+.favorite-header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: calc(10px + var(--safe-top)) var(--jm-gutter) 10px;
+  border-bottom: 1px solid var(--jm-line);
+  background: var(--jm-surface);
+}
+
+.favorite-header.is-tablet {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: calc(12px + var(--safe-top)) var(--jm-gutter) 12px;
+}
+
 .favorite-toolbar {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
-  padding: calc(10px + var(--safe-top)) var(--jm-gutter) 8px;
-  background: var(--jm-surface);
+}
+
+.favorite-header.is-tablet .favorite-toolbar {
+  flex: 0 1 auto;
 }
 
 .folder-trigger {
   display: flex;
-  height: 44px;
+  height: var(--jm-control-h);
   min-width: 0;
   flex: 1;
   align-items: center;
-  gap: 8px;
-  padding: 0 14px;
+  gap: 7px;
+  padding: 0 12px;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
-  border-radius: var(--jm-r-md);
-  background: var(--jm-surface);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
   font-size: var(--jm-fs-body);
   font-weight: 600;
   text-align: left;
@@ -413,13 +429,17 @@ function pickFolder(folderId: number) {
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
+.favorite-header.is-tablet .folder-trigger {
+  min-width: 180px;
+  max-width: 280px;
+}
+
 .folder-trigger:hover {
   border-color: var(--jm-line-strong);
 }
 
 .folder-trigger:active {
   transform: scale(0.99);
-  background: var(--jm-sunken);
 }
 
 .folder-icon {
@@ -429,7 +449,7 @@ function pickFolder(folderId: number) {
 
 .folder-count {
   margin-left: auto;
-  padding: 2px 8px;
+  padding: 1px 7px;
   color: var(--jm-brand);
   border-radius: var(--jm-r-pill);
   background: var(--jm-brand-soft);
@@ -452,8 +472,10 @@ function pickFolder(folderId: number) {
   display: flex;
   flex: 0 0 auto;
   gap: 7px;
-  padding: 0 var(--jm-gutter) 10px;
+  padding: 8px var(--jm-gutter);
   overflow-x: auto;
+  border-bottom: 1px solid var(--jm-line);
+  background: var(--jm-surface);
   scrollbar-width: none;
   animation: folder-slide-in 180ms var(--jm-ease-out);
 }
@@ -500,34 +522,34 @@ function pickFolder(folderId: number) {
 
 .favorite-actions {
   display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 0 var(--jm-gutter) 10px;
-  border-bottom: 1px solid var(--jm-line);
-  background: var(--jm-surface);
 }
 
 .sort-row {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
 }
 
 .sort-chip {
-  height: 32px;
-  padding: 0 11px;
+  height: calc(var(--jm-control-h) - 6px);
+  padding: 0 12px;
   color: var(--jm-text-2);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--jm-r-pill);
-  background: var(--jm-sunken);
+  background: transparent;
   font-size: var(--jm-fs-xs);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   transition:
     color var(--jm-dur-fast) var(--jm-ease-out),
-    border-color var(--jm-dur-fast) var(--jm-ease-out),
     background-color var(--jm-dur-fast) var(--jm-ease-out),
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
@@ -537,13 +559,8 @@ function pickFolder(folderId: number) {
 }
 
 .sort-chip.is-active {
-  color: var(--jm-brand);
-  border-color: var(--jm-brand-border);
-  background: var(--jm-brand-soft);
-}
-
-.favorite-actions > :last-child {
-  margin-left: auto;
+  color: #fff;
+  background: var(--jm-brand);
 }
 
 .favorite-scroll {
@@ -552,6 +569,6 @@ function pickFolder(folderId: number) {
 }
 
 .cover-grid {
-  padding: 12px var(--jm-gutter) 8px;
+  padding: 14px var(--jm-gutter) 8px;
 }
 </style>

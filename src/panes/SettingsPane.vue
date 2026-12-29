@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
@@ -9,6 +9,10 @@ import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
+import { useTheme } from '../composables/useTheme.ts'
+import { useLayoutTier } from '../composables/useLayoutTier.ts'
+import { withAndroidSelection } from '../utils/androidStorage.ts'
+import { libraryApi } from '../libraryApi.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 import { formatNetworkSummary } from '../utils/networkDraft.ts'
 import { FIT_MODE_LABELS } from '../utils/readerZoom.ts'
@@ -22,14 +26,77 @@ const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
 const { openDialogWithBack } = useDialogBack()
+const { isDark, setTheme } = useTheme()
+const { isTablet } = useLayoutTier()
 const emit = defineEmits<{ (e: 'back'): void }>()
 
 const showStoragePicker = ref(false)
 const showThirdPartyNotices = ref(false)
+const importing = ref(false)
+type SettingsPanelId = 'network' | 'reading' | 'storage' | 'general' | 'data'
 // 扁平化五大分类：网络与线路 / 阅读与操控 / 下载与存储 / 浏览与通用 / 数据与关于
-const openPanel = ref<'network' | 'reading' | 'storage' | 'general' | 'data' | null>(null)
+const openPanel = ref<SettingsPanelId | null>(isTablet.value ? 'network' : null)
 const networkPanelRef = ref<InstanceType<typeof SettingsNetworkPanel> | null>(null)
 let disposed = false
+
+watch(
+  isTablet,
+  (tablet) => {
+    if (tablet && openPanel.value === null) {
+      openPanel.value = 'network'
+    }
+  },
+  { immediate: true },
+)
+
+const activePanel = computed<SettingsPanelId | null>(() =>
+  isTablet.value ? (openPanel.value ?? 'network') : openPanel.value,
+)
+
+function selectPanel(next: SettingsPanelId) {
+  if (openPanel.value === 'network' && next !== 'network') {
+    networkPanelRef.value?.flushCleanDraftsOnLeave()
+  }
+  openPanel.value = next
+}
+
+async function importLocalComics(directory = false) {
+  if (importing.value) return
+  const expectedRoot = store.authoritativeConfig?.downloadDir ?? store.config?.downloadDir
+  if (!expectedRoot) {
+    message.error('书库目录尚未就绪')
+    return
+  }
+  importing.value = true
+  try {
+    await withAndroidSelection(directory ? 'directory' : 'cbz', (paths) => executeImport(paths, expectedRoot))
+  } catch (error) {
+    message.error(`选择文件失败：${getErrorMessage(error)}`)
+  } finally {
+    importing.value = false
+  }
+}
+
+async function executeImport(paths: string[], expectedRoot: string) {
+  if (!paths || paths.length === 0) return
+  importing.value = true
+  try {
+    const report = await libraryApi.importComics(paths, expectedRoot)
+    if (report.imported > 0) message.success(`导入 ${report.imported} 本，跳过 ${report.skipped} 项`)
+    else if (report.errors.length === 0) message.info(report.skipped > 0 ? '所选漫画已在书库中' : '没有可导入的漫画')
+    if (report.errors.length) {
+      await openDialogWithBack(dialog, {
+        title: report.imported > 0 ? '部分文件未能导入' : '文件未能导入',
+        content: report.errors.join('\n'),
+        positiveText: '知道了',
+      })
+    }
+  } catch (error) {
+    message.error(`导入失败：${getErrorMessage(error)}`)
+  } finally {
+    importing.value = false
+  }
+}
 
 const appVersion = ref('')
 
@@ -50,7 +117,7 @@ useBackHandler(() => {
     showStoragePicker.value = false
     return true
   }
-  if (openPanel.value !== null) {
+  if (!isTablet.value && openPanel.value !== null) {
     leaveSubPanel()
     return true
   }
@@ -213,7 +280,7 @@ function chooseDownloadDir(path: string) {
 }
 
 const panelTitle = computed(() => {
-  switch (openPanel.value) {
+  switch (activePanel.value) {
     case 'network':
       return '网络与线路'
     case 'reading':
@@ -252,159 +319,246 @@ const generalSummary = computed(() => {
 </script>
 
 <template>
-  <div v-if="store.config" class="settings-page">
-    <PageHeader :title="panelTitle" @back="goBack" />
+  <div v-if="store.config" class="settings-page" :class="{ 'is-tablet': isTablet }">
+    <PageHeader v-if="!isTablet" :title="panelTitle" @back="goBack" />
 
-    <div class="settings-scroll">
-      <!-- 一级：五大扁平分类 -->
-      <template v-if="openPanel === null">
+    <div class="settings-layout">
+      <!-- 左侧导航（平板常驻 Master 栏；手机仅在一级列表态显示） -->
+      <aside v-if="isTablet || activePanel === null" class="settings-master">
+        <h2 v-if="isTablet" class="master-heading">应用设置</h2>
+
+        <!-- 手机端顶部深浅主题快捷卡（两段式切换胶囊，零歧义） -->
+        <div v-if="!isTablet" class="group">
+          <div class="row theme-row">
+            <span class="row-icon is-brand">
+              <JmIcon :name="isDark ? 'moon' : 'sun'" :size="18" variant="duotone" />
+            </span>
+            <div class="row-copy">
+              <strong>深浅主题</strong>
+              <span>一键切换深浅外观</span>
+            </div>
+            <div class="theme-segment" role="group" aria-label="切换深浅主题">
+              <button
+                type="button"
+                class="theme-seg-btn"
+                :class="{ 'is-active': !isDark }"
+                :aria-pressed="!isDark"
+                @click="setTheme('light')">
+                浅色
+              </button>
+              <button
+                type="button"
+                class="theme-seg-btn"
+                :class="{ 'is-active': isDark }"
+                :aria-pressed="isDark"
+                @click="setTheme('dark')">
+                深色
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="group">
-          <button type="button" class="nav-row" @click="openPanel = 'network'">
-            <span class="row-icon is-accent"><JmIcon name="wifi" :size="19" variant="duotone" /></span>
+          <button
+            type="button"
+            class="nav-row"
+            :class="{ 'is-selected': isTablet && activePanel === 'network' }"
+            @click="selectPanel('network')">
+            <span class="row-icon is-accent"><JmIcon name="wifi" :size="18" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>网络与线路</strong>
               <span>{{ networkSummary }}</span>
             </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+            <JmIcon v-if="!isTablet" name="chevron-right" :size="16" aria-hidden="true" />
           </button>
-          <button type="button" class="nav-row" @click="openPanel = 'reading'">
-            <span class="row-icon is-brand"><JmIcon name="book-open-text" :size="19" variant="duotone" /></span>
+          <button
+            type="button"
+            class="nav-row"
+            :class="{ 'is-selected': isTablet && activePanel === 'reading' }"
+            @click="selectPanel('reading')">
+            <span class="row-icon is-brand"><JmIcon name="book-open-text" :size="18" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>阅读与操控</strong>
               <span>{{ readingSummary }}</span>
             </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+            <JmIcon v-if="!isTablet" name="chevron-right" :size="16" aria-hidden="true" />
           </button>
-          <button type="button" class="nav-row" @click="openPanel = 'storage'">
-            <span class="row-icon is-brand"><JmIcon name="folder" :size="19" variant="duotone" /></span>
+          <button
+            type="button"
+            class="nav-row"
+            :class="{ 'is-selected': isTablet && activePanel === 'storage' }"
+            @click="selectPanel('storage')">
+            <span class="row-icon is-accent"><JmIcon name="folder" :size="18" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>下载与存储</strong>
               <span>{{ store.config.downloadDir }}</span>
             </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+            <JmIcon v-if="!isTablet" name="chevron-right" :size="16" aria-hidden="true" />
           </button>
-          <button type="button" class="nav-row" @click="openPanel = 'general'">
-            <span class="row-icon is-accent"><JmIcon name="sliders" :size="19" variant="duotone" /></span>
+          <button
+            type="button"
+            class="nav-row"
+            :class="{ 'is-selected': isTablet && activePanel === 'general' }"
+            @click="selectPanel('general')">
+            <span class="row-icon is-brand"><JmIcon name="sliders" :size="18" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>浏览与通用</strong>
               <span>{{ generalSummary }}</span>
             </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+            <JmIcon v-if="!isTablet" name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </div>
 
         <div class="group">
-          <button type="button" class="nav-row" @click="openPanel = 'data'">
-            <span class="row-icon is-neutral"><JmIcon name="database" :size="19" variant="duotone" /></span>
+          <button
+            type="button"
+            class="nav-row"
+            :class="{ 'is-selected': isTablet && activePanel === 'data' }"
+            @click="selectPanel('data')">
+            <span class="row-icon is-neutral"><JmIcon name="database" :size="18" variant="duotone" /></span>
             <div class="nav-copy">
               <strong>数据与关于</strong>
               <span>备份、缓存清理{{ appVersion ? ` · v${appVersion}` : '' }}</span>
             </div>
-            <JmIcon name="chevron-right" :size="16" aria-hidden="true" />
+            <JmIcon v-if="!isTablet" name="chevron-right" :size="16" aria-hidden="true" />
           </button>
         </div>
-      </template>
+      </aside>
 
-      <!-- 二级：阅读与操控 -->
-      <template v-else-if="openPanel === 'reading'">
-        <section class="group">
-          <div class="field">
-            <label class="field-label">阅读方式</label>
-            <n-select v-model:value="readingMode" :options="readingModeOptions" />
-          </div>
-          <div v-if="readingMode === 'Paginated'" class="field">
-            <label class="field-label">翻页方向</label>
-            <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
-          </div>
-          <div class="field">
-            <label class="field-label">默认图片适配</label>
-            <n-select v-model:value="defaultFitMode" :options="fitModeOptions" />
-          </div>
-        </section>
+      <!-- 右侧明细（平板常驻全宽铺满；手机仅在进入二级面板时显示） -->
+      <section v-if="isTablet || activePanel !== null" class="settings-detail">
+        <header v-if="isTablet" class="detail-header">
+          <h1>{{ panelTitle }}</h1>
+        </header>
 
-        <section class="group">
-          <div class="row">
-            <div class="row-copy"><strong>默认沉浸全屏</strong></div>
-            <n-switch v-model:value="readerFullscreen" aria-label="默认沉浸全屏" />
-          </div>
-          <div class="row">
-            <div class="row-copy"><strong>屏幕常亮</strong></div>
-            <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
-          </div>
-          <div v-if="isAndroid" class="row">
-            <div class="row-copy"><strong>音量键翻页</strong></div>
-            <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
-          </div>
-          <div v-if="isAndroid && volumeKeyPaging" class="row">
-            <div class="row-copy">
-              <strong>反转音量键方向</strong>
-              <span>音量加翻下一页，音量减翻上一页</span>
+        <!-- 二级：阅读与操控 -->
+        <template v-if="activePanel === 'reading'">
+          <section class="group">
+            <div class="field">
+              <label class="field-label">阅读方式</label>
+              <n-select v-model:value="readingMode" :options="readingModeOptions" />
             </div>
-            <n-switch v-model:value="invertVolumePaging" aria-label="反转音量键方向" />
-          </div>
-        </section>
-      </template>
-
-      <!-- 二级：下载与存储 -->
-      <template v-else-if="openPanel === 'storage'">
-        <section class="group">
-          <div class="field">
-            <PathField v-model:value="store.config.downloadDir" label="漫画书库" />
-            <n-button secondary size="small" block @click="showStoragePicker = true">更改位置</n-button>
-          </div>
-          <div v-if="isAndroid" class="row">
-            <div class="row-copy">
-              <strong>仅 Wi-Fi 下载</strong>
+            <div v-if="readingMode === 'Paginated'" class="field">
+              <label class="field-label">翻页方向</label>
+              <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
             </div>
-            <n-switch v-model:value="downloadOnlyWifi" aria-label="仅 Wi-Fi 下载" />
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <label class="field-label">同时下载章节</label>
-              <span class="field-val">{{ chapterConcurrency }}</span>
+            <div class="field">
+              <label class="field-label">默认图片适配</label>
+              <n-select v-model:value="defaultFitMode" :options="fitModeOptions" />
             </div>
-            <n-slider v-model:value="chapterConcurrency" :min="1" :max="10" :step="1" />
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <label class="field-label">单话并发图片</label>
-              <span class="field-val">{{ imgConcurrency }}</span>
+          </section>
+
+          <section class="group">
+            <div class="row">
+              <div class="row-copy"><strong>默认沉浸全屏</strong></div>
+              <n-switch v-model:value="readerFullscreen" aria-label="默认沉浸全屏" />
             </div>
-            <n-slider v-model:value="imgConcurrency" :min="1" :max="50" :step="1" />
-          </div>
-          <StorageLocationDialog v-model:show="showStoragePicker" @select="chooseDownloadDir" />
-        </section>
-      </template>
+            <div class="row">
+              <div class="row-copy"><strong>屏幕常亮</strong></div>
+              <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
+            </div>
+            <div v-if="isAndroid" class="row">
+              <div class="row-copy"><strong>音量键翻页</strong></div>
+              <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
+            </div>
+            <div v-if="isAndroid && volumeKeyPaging" class="row">
+              <div class="row-copy">
+                <strong>反转音量键方向</strong>
+                <span>音量加翻下一页，音量减翻上一页</span>
+              </div>
+              <n-switch v-model:value="invertVolumePaging" aria-label="反转音量键方向" />
+            </div>
+          </section>
+        </template>
 
-      <!-- 二级：浏览与通用 -->
-      <template v-else-if="openPanel === 'general'">
-        <section class="group">
-          <div class="field">
-            <label class="field-label">默认搜索排序</label>
-            <n-select v-model:value="defaultSearchSort" :options="searchSortOptions" />
-          </div>
-          <div class="field">
-            <label class="field-label">默认搜索语言</label>
-            <n-select v-model:value="defaultSearchLanguage" :options="searchLanguageOptions" />
-          </div>
-          <div class="row">
-            <div class="row-copy"><strong>启动时自动检查更新</strong></div>
-            <n-switch v-model:value="autoCheckUpdate" aria-label="启动时自动检查更新" />
-          </div>
-        </section>
-      </template>
+        <!-- 二级：下载与存储（含低频本地导入入口） -->
+        <template v-else-if="activePanel === 'storage'">
+          <section class="group">
+            <div class="field">
+              <PathField v-model:value="store.config.downloadDir" label="漫画书库" />
+              <n-button secondary size="small" block @click="showStoragePicker = true">更改位置</n-button>
+            </div>
+            <div v-if="isAndroid" class="row">
+              <div class="row-copy">
+                <strong>仅 Wi-Fi 下载</strong>
+              </div>
+              <n-switch v-model:value="downloadOnlyWifi" aria-label="仅 Wi-Fi 下载" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label">同时下载章节</label>
+                <span class="field-val">{{ chapterConcurrency }}</span>
+              </div>
+              <n-slider v-model:value="chapterConcurrency" :min="1" :max="10" :step="1" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label">单话并发图片</label>
+                <span class="field-val">{{ imgConcurrency }}</span>
+              </div>
+              <n-slider v-model:value="imgConcurrency" :min="1" :max="50" :step="1" />
+            </div>
+            <StorageLocationDialog v-model:show="showStoragePicker" @select="chooseDownloadDir" />
+          </section>
 
-      <!-- 保留 KeepAlive 期间的激活/失活钩子，并显式传入二级面板可见态以协同草稿归并、测速取消与体积刷新 -->
-      <SettingsNetworkPanel
-        ref="networkPanelRef"
-        v-show="openPanel === 'network'"
-        :panel-active="openPanel === 'network'" />
-      <SettingsDataPanel
-        v-show="openPanel === 'data'"
-        v-model:show-third-party-notices="showThirdPartyNotices"
-        :app-version="appVersion"
-        :panel-active="openPanel === 'data'" />
-      <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />
+          <section class="group">
+            <div class="field">
+              <label class="field-label">本地漫画导入</label>
+              <p class="import-hint">可在系统文件管理器直接用 JoyManga 打开 CBZ，或在此手动导入文件与目录。</p>
+              <div class="import-actions">
+                <button
+                  type="button"
+                  class="jm-btn"
+                  :disabled="importing"
+                  aria-label="导入漫画"
+                  @click="importLocalComics(false)">
+                  <JmIcon name="plus" :size="16" />
+                  导入漫画
+                </button>
+                <button
+                  type="button"
+                  class="jm-btn"
+                  :disabled="importing"
+                  aria-label="导入文件夹"
+                  @click="importLocalComics(true)">
+                  <JmIcon name="folder-open" :size="16" />
+                  导入文件夹
+                </button>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <!-- 二级：浏览与通用 -->
+        <template v-else-if="activePanel === 'general'">
+          <section class="group">
+            <div class="field">
+              <label class="field-label">默认搜索排序</label>
+              <n-select v-model:value="defaultSearchSort" :options="searchSortOptions" />
+            </div>
+            <div class="field">
+              <label class="field-label">默认搜索语言</label>
+              <n-select v-model:value="defaultSearchLanguage" :options="searchLanguageOptions" />
+            </div>
+            <div class="row">
+              <div class="row-copy"><strong>启动时自动检查更新</strong></div>
+              <n-switch v-model:value="autoCheckUpdate" aria-label="启动时自动检查更新" />
+            </div>
+          </section>
+        </template>
+
+        <!-- 保留 KeepAlive 期间的激活/失活钩子，并显式传入二级面板可见态以协同草稿归并、测速取消与体积刷新 -->
+        <SettingsNetworkPanel
+          ref="networkPanelRef"
+          v-show="activePanel === 'network'"
+          :panel-active="activePanel === 'network'" />
+        <SettingsDataPanel
+          v-show="activePanel === 'data'"
+          v-model:show-third-party-notices="showThirdPartyNotices"
+          :app-version="appVersion"
+          :panel-active="activePanel === 'data'" />
+        <ThirdPartyNoticesDialog v-model:show="showThirdPartyNotices" />
+      </section>
     </div>
   </div>
 </template>
@@ -420,13 +574,135 @@ const generalSummary = computed(() => {
   background: var(--jm-bg);
 }
 
-.settings-scroll {
+.settings-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-page.is-tablet .settings-layout {
+  flex-direction: row;
+}
+
+.settings-master {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
   padding: 12px var(--jm-gutter) 28px;
+}
+
+.settings-page.is-tablet .settings-master {
+  flex: 0 0 260px;
+  padding: calc(18px + var(--safe-top)) 16px 28px;
+  border-right: 1px solid var(--jm-line);
+  background: var(--jm-surface);
+}
+
+.master-heading {
+  margin: 0 0 14px;
+  padding: 0 8px;
+  color: var(--jm-text);
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
+}
+
+.settings-page.is-tablet .settings-master .group {
+  border: 0;
+  padding: 0;
+  margin-bottom: 8px;
+  background: transparent;
+}
+
+.settings-page.is-tablet .nav-row.is-selected {
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
+}
+
+.settings-page.is-tablet .nav-row.is-selected .nav-copy strong {
+  color: var(--jm-brand);
+}
+
+.settings-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 12px var(--jm-gutter) 28px;
+}
+
+.settings-page.is-tablet .settings-detail {
+  padding: calc(18px + var(--safe-top)) var(--jm-gutter) 32px;
+}
+
+.detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.detail-header h1 {
+  margin: 0;
+  color: var(--jm-text);
+  font-size: var(--jm-fs-title);
+  font-weight: 700;
+}
+
+.theme-row {
+  gap: 10px;
+}
+
+.theme-segment {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
+}
+
+.theme-seg-btn {
+  height: 28px;
+  padding: 0 12px;
+  color: var(--jm-text-2);
+  border: 0;
+  border-radius: var(--jm-r-pill);
+  background: transparent;
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.theme-seg-btn.is-active {
+  color: #fff;
+  background: var(--jm-brand);
+}
+
+.import-hint {
+  margin: 0;
+  color: var(--jm-text-3);
+  font-size: var(--jm-fs-xs);
+  line-height: 1.5;
+}
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.import-actions .jm-btn {
+  flex: 1 1 130px;
 }
 
 .row-icon {
@@ -467,14 +743,14 @@ const generalSummary = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
-/* 触控尺寸：控件统一 46dp */
+/* 自适应控件尺寸：手机 38px 轻巧紧凑，平板 44px 舒适易点 */
 .settings-page :deep(.n-base-selection),
 .settings-page :deep(.n-input) {
-  --n-height: 46px !important;
-  min-height: 46px;
+  --n-height: var(--jm-btn-h) !important;
+  min-height: var(--jm-btn-h);
 }
 
 .settings-page :deep(.n-button:not(.inline-action-btn)) {
-  min-height: 42px;
+  min-height: var(--jm-btn-h);
 }
 </style>

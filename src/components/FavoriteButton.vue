@@ -114,7 +114,7 @@ async function act() {
   padding: 0;
   border-color: transparent;
   border-radius: var(--jm-r-pill);
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--jm-cover-btn-bg);
   box-shadow: 0 2px 8px rgba(15, 17, 21, 0.16);
   backdrop-filter: blur(6px);
 }
@@ -126,7 +126,7 @@ async function act() {
 }
 
 .favorite-button.is-icon.is-selected {
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--jm-cover-btn-active-bg);
   box-shadow: 0 2px 10px rgba(251, 114, 153, 0.32);
 }
 

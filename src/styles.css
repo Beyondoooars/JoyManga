@@ -1,7 +1,8 @@
 /* ==========================================================================
-   JoyManga 设计系统 v4
-   统一色彩、主题、字体（Google Sans + 微软雅黑/系统无衬线中文）、动效与组件原语。
-   粉 (#FB7299) = 选中态 / 主操作；青蓝 (#00AEEC) = 下载与信息；沉浸式阅读器统一深色色板。
+   JoyManga 设计系统
+   统一色彩、浅/深双主题、手机/平板自适应字阶与组件原语。
+   全站唯一双色号：樱粉 (#FB7299) + 晴蓝 (#00AEEC) 配合中性灰阶；
+   沉浸式阅读器锁定极夜暗色 (#0D0E10)。严格兼容 Android 7.0+ WebView (Chromium 87)。
    ========================================================================== */
 
 @font-face {
@@ -12,58 +13,65 @@
   font-display: swap;
 }
 
-:root {
-  /* --- 品牌粉（主操作 / 选中态） --- */
+:root,
+:root[data-theme='light'] {
+  /* --- 品牌樱粉（唯一粉色色号 #FB7299，柔底与边框均由透明度衍生） --- */
   --jm-brand: #fb7299;
-  --jm-brand-hover: #ff8cb0;
-  --jm-brand-press: #e45b84;
-  --jm-brand-text-deep: #d9557f;
-  --jm-brand-soft: #fff0f5;
-  --jm-brand-tint: rgba(251, 114, 153, 0.12);
+  --jm-brand-hover: #fb7299;
+  --jm-brand-press: #fb7299;
+  --jm-brand-text-deep: #fb7299;
+  --jm-brand-soft: rgba(251, 114, 153, 0.12);
+  --jm-brand-tint: rgba(251, 114, 153, 0.18);
   --jm-brand-border: rgba(251, 114, 153, 0.32);
   --jm-brand-ring: rgba(251, 114, 153, 0.36);
 
-  /* --- 强调蓝（下载 / 传输 / 信息态） --- */
+  /* --- 强调晴蓝（唯一蓝色色号 #00AEEC，柔底与边框均由透明度衍生） --- */
   --jm-accent: #00aeec;
-  --jm-accent-press: #009cd3;
-  --jm-accent-deep: #0e84b4;
-  --jm-accent-soft: rgba(0, 174, 236, 0.1);
+  --jm-accent-press: #00aeec;
+  --jm-accent-deep: #00aeec;
+  --jm-accent-soft: rgba(0, 174, 236, 0.12);
+  --jm-accent-tint: rgba(0, 174, 236, 0.18);
   --jm-accent-border: rgba(0, 174, 236, 0.3);
-  --jm-accent-shadow: 0 6px 18px rgba(0, 174, 236, 0.28);
+  --jm-accent-shadow: 0 6px 16px rgba(0, 174, 236, 0.24);
 
-  /* --- 状态语义色 --- */
-  --jm-coin: #d99a00;
-  --jm-success: #1f9d63;
-  --jm-warning: #d98300;
-  --jm-warning-soft: rgba(217, 131, 0, 0.12);
-  --jm-warning-border: rgba(217, 131, 0, 0.28);
-  --jm-danger: #de3b3b;
-  --jm-danger-soft: rgba(222, 59, 59, 0.1);
-  --jm-danger-border: rgba(222, 59, 59, 0.28);
+  /* --- 状态语义色（严格收口到粉/蓝双色，不引入杂色） --- */
+  --jm-coin: #00aeec;
+  --jm-success: #00aeec;
+  --jm-warning: #fb7299;
+  --jm-warning-soft: rgba(251, 114, 153, 0.12);
+  --jm-warning-border: rgba(251, 114, 153, 0.32);
+  --jm-danger: #fb7299;
+  --jm-danger-soft: rgba(251, 114, 153, 0.12);
+  --jm-danger-border: rgba(251, 114, 153, 0.32);
 
-  /* --- 浅色主站表面与文字 --- */
-  --jm-bg: #f5f6f8;
+  /* --- 浅色主站表面与中性文字 --- */
+  --jm-bg: #f4f5f7;
   --jm-surface: #ffffff;
-  --jm-sunken: #f1f2f4;
-  --jm-line: #e8eaee;
-  --jm-line-strong: #dde0e5;
+  --jm-elevated: #ffffff;
+  --jm-sunken: #eef0f3;
+  --jm-line: #e5e7ec;
+  --jm-line-strong: #d5d9e0;
   --jm-text: #17181c;
-  --jm-text-2: #565c66;
-  --jm-text-3: #8a9099;
-  --jm-text-4: #b3b8c0;
-  --jm-backdrop: rgba(15, 17, 21, 0.48);
+  --jm-text-2: #525863;
+  --jm-text-3: #7a818d;
+  --jm-text-4: #a6acb6;
+  --jm-backdrop: rgba(15, 17, 21, 0.45);
+  --jm-skeleton-bg: #eaedf2;
+  --jm-skeleton-shimmer: rgba(255, 255, 255, 0.65);
+  --jm-cover-btn-bg: rgba(255, 255, 255, 0.88);
+  --jm-cover-btn-active-bg: rgba(255, 255, 255, 0.96);
 
-  /* --- 沉浸式阅读器统一深色表面 --- */
-  --jm-reader-bg: #141518;
-  --jm-reader-bar: rgba(20, 21, 24, 0.92);
-  --jm-reader-surface: #1e2025;
-  --jm-reader-elevated: #282b32;
+  /* --- 沉浸式阅读器独立极夜暗色层 --- */
+  --jm-reader-bg: #0d0e10;
+  --jm-reader-bar: rgba(13, 14, 16, 0.9);
+  --jm-reader-surface: #191b20;
+  --jm-reader-elevated: #24272f;
   --jm-reader-hover: rgba(255, 255, 255, 0.08);
   --jm-reader-line: rgba(255, 255, 255, 0.1);
   --jm-reader-line-strong: rgba(255, 255, 255, 0.18);
-  --jm-reader-text: #eceef2;
-  --jm-reader-text-2: #9ba1ab;
-  --jm-reader-text-3: #686e78;
+  --jm-reader-text: #f0f2f5;
+  --jm-reader-text-2: #9ca3af;
+  --jm-reader-text-3: #6b7280;
 
   /* --- 圆角体系 --- */
   --jm-r-xs: 6px;
@@ -71,26 +79,28 @@
   --jm-r-md: 12px;
   --jm-r-lg: 16px;
   --jm-r-xl: 20px;
-  --jm-r-pill: 999px;
+  --jm-r-pill: 9999px;
 
   /* --- 阴影层级 --- */
   --jm-shadow-1: 0 1px 2px rgba(23, 24, 28, 0.05);
   --jm-shadow-2: 0 6px 20px rgba(23, 24, 28, 0.07);
   --jm-shadow-dock: 0 -4px 18px rgba(23, 24, 28, 0.06);
   --jm-shadow-modal: 0 16px 48px rgba(15, 17, 21, 0.16);
-  --jm-shadow-brand: 0 8px 20px rgba(251, 114, 153, 0.24);
+  --jm-shadow-brand: 0 6px 16px rgba(251, 114, 153, 0.24);
 
-  /* --- 字体与标准字阶 --- */
+  /* --- 字体与 6 级自适应字阶（默认 Compact 手机端） --- */
   --jm-font-sans:
-    'Google Sans', 'Microsoft YaHei', '微软雅黑', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans CJK SC',
+    'Google Sans', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', '微软雅黑', 'Noto Sans CJK SC',
     'Noto Sans SC', system-ui, -apple-system, sans-serif;
   --jm-font-mono: 'Google Sans', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --jm-fs-title: 17px;
-  --jm-fs-md: 15.5px;
+  --jm-fs-lg: 15px;
+  --jm-fs-md: 15px;
   --jm-fs-body: 14px;
-  --jm-fs-sm: 12.5px;
-  --jm-fs-xs: 11.5px;
-  --jm-fs-2xs: 10.5px;
+  --jm-fs-card: 13px;
+  --jm-fs-sm: 12px;
+  --jm-fs-xs: 12px;
+  --jm-fs-2xs: 11px;
 
   /* --- 动效时长与曲线 --- */
   --jm-dur-fast: 140ms;
@@ -99,9 +109,15 @@
   --jm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --jm-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* --- 布局与安全区 --- */
+  /* --- 布局与手机端紧凑触控尺度 --- */
   --jm-gutter: 16px;
-  --jm-nav-h: 58px;
+  --jm-nav-h: 56px;
+  --jm-control-h: 36px;
+  --jm-btn-h: 38px;
+  --jm-icon-btn-size: 34px;
+  --jm-grid-gap-y: 14px;
+  --jm-grid-gap-x: 10px;
+  --jm-grid-cols: 3;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
@@ -113,6 +129,87 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-text-size-adjust: 100%;
+}
+
+:root[data-theme='dark'] {
+  --jm-brand: #fb7299;
+  --jm-brand-hover: #fb7299;
+  --jm-brand-press: #fb7299;
+  --jm-brand-text-deep: #fb7299;
+  --jm-brand-soft: rgba(251, 114, 153, 0.16);
+  --jm-brand-tint: rgba(251, 114, 153, 0.24);
+  --jm-brand-border: rgba(251, 114, 153, 0.36);
+  --jm-brand-ring: rgba(251, 114, 153, 0.42);
+
+  --jm-accent: #00aeec;
+  --jm-accent-press: #00aeec;
+  --jm-accent-deep: #00aeec;
+  --jm-accent-soft: rgba(0, 174, 236, 0.16);
+  --jm-accent-tint: rgba(0, 174, 236, 0.24);
+  --jm-accent-border: rgba(0, 174, 236, 0.34);
+  --jm-accent-shadow: 0 6px 18px rgba(0, 174, 236, 0.24);
+
+  --jm-coin: #00aeec;
+  --jm-success: #00aeec;
+  --jm-warning: #fb7299;
+  --jm-warning-soft: rgba(251, 114, 153, 0.16);
+  --jm-warning-border: rgba(251, 114, 153, 0.36);
+  --jm-danger: #fb7299;
+  --jm-danger-soft: rgba(251, 114, 153, 0.16);
+  --jm-danger-border: rgba(251, 114, 153, 0.36);
+
+  --jm-bg: #121316;
+  --jm-surface: #1a1c21;
+  --jm-elevated: #23262d;
+  --jm-sunken: #2b2f38;
+  --jm-line: #2c303a;
+  --jm-line-strong: #3b404d;
+  --jm-text: #eceef2;
+  --jm-text-2: #a3a9b5;
+  --jm-text-3: #767c89;
+  --jm-text-4: #555b66;
+  --jm-backdrop: rgba(0, 0, 0, 0.65);
+  --jm-skeleton-bg: #23262d;
+  --jm-skeleton-shimmer: rgba(255, 255, 255, 0.08);
+  --jm-cover-btn-bg: rgba(26, 28, 33, 0.78);
+  --jm-cover-btn-active-bg: rgba(26, 28, 33, 0.92);
+
+  --jm-shadow-1: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --jm-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --jm-shadow-dock: 0 -4px 20px rgba(0, 0, 0, 0.38);
+  --jm-shadow-modal: 0 18px 52px rgba(0, 0, 0, 0.56);
+  --jm-shadow-brand: 0 6px 18px rgba(251, 114, 153, 0.26);
+}
+
+/* 平板竖屏 Medium (>= 640px 且高 >= 500px) */
+@media (min-width: 640px) and (min-height: 500px) {
+  :root {
+    --jm-fs-title: 20px;
+    --jm-fs-lg: 17px;
+    --jm-fs-md: 17px;
+    --jm-fs-body: 15px;
+    --jm-fs-card: 14px;
+    --jm-fs-sm: 13px;
+    --jm-fs-xs: 12px;
+    --jm-fs-2xs: 12px;
+    --jm-gutter: 24px;
+    --jm-control-h: 42px;
+    --jm-btn-h: 44px;
+    --jm-icon-btn-size: 42px;
+    --jm-grid-gap-y: 20px;
+    --jm-grid-gap-x: 16px;
+    --jm-grid-cols: 4;
+  }
+}
+
+/* 平板横屏 Expanded (>= 1024px 且高 >= 500px) */
+@media (min-width: 1024px) and (min-height: 500px) {
+  :root {
+    --jm-gutter: 32px;
+    --jm-grid-gap-y: 22px;
+    --jm-grid-gap-x: 18px;
+    --jm-grid-cols: 6;
+  }
 }
 
 * {
@@ -131,6 +228,9 @@ body,
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
+  transition:
+    background-color 180ms var(--jm-ease-out),
+    color 180ms var(--jm-ease-out);
 }
 
 input,
@@ -217,33 +317,35 @@ a:focus-visible,
   white-space: nowrap;
 }
 
-/* 图标按钮：视觉 40，触控设备 44 */
+/* 图标按钮：手机 34px 紧凑利落，平板 42px 舒展易点 */
 .jm-icon-btn {
   display: inline-flex;
-  width: 40px;
-  height: 40px;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-icon-btn-size);
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   padding: 0;
   color: var(--jm-text-2);
-  border: 1px solid transparent;
+  border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-sm);
-  background: transparent;
+  background: var(--jm-surface);
   cursor: pointer;
   transition:
     color var(--jm-dur-fast) var(--jm-ease-out),
     background-color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
     transform var(--jm-dur-fast) var(--jm-ease-out);
 }
 
 .jm-icon-btn:hover:not(:disabled) {
   color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
 }
 
 .jm-icon-btn:active:not(:disabled) {
-  transform: scale(0.93);
+  transform: scale(0.94);
   background: var(--jm-brand-tint);
 }
 
@@ -252,21 +354,14 @@ a:focus-visible,
   cursor: not-allowed;
 }
 
-@media (pointer: coarse) {
-  .jm-icon-btn {
-    width: 44px;
-    height: 44px;
-  }
-}
-
-/* 按钮 */
+/* 通用按钮：手机 38px，平板 44px */
 .jm-btn {
   display: inline-flex;
-  min-height: 44px;
+  min-height: var(--jm-btn-h);
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 16px;
+  padding: 0 15px;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-md);
@@ -300,18 +395,27 @@ a:focus-visible,
 }
 
 .jm-btn.is-primary:hover:not(:disabled) {
-  border-color: var(--jm-brand-hover);
-  background: var(--jm-brand-hover);
+  opacity: 0.92;
 }
 
 .jm-btn.is-primary:active:not(:disabled) {
-  border-color: var(--jm-brand-press);
-  background: var(--jm-brand-press);
+  opacity: 0.86;
+}
+
+.jm-btn.is-accent {
+  color: #fff;
+  border-color: var(--jm-accent);
+  background: var(--jm-accent);
+  box-shadow: var(--jm-accent-shadow);
+}
+
+.jm-btn.is-accent:hover:not(:disabled) {
+  opacity: 0.92;
 }
 
 .jm-btn.is-ghost {
-  color: var(--jm-brand-text-deep);
-  border-color: transparent;
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
   background: var(--jm-brand-soft);
   box-shadow: none;
 }
@@ -328,7 +432,7 @@ a:focus-visible,
 
 /* 文本链接按钮 */
 .jm-link {
-  padding: 6px 4px;
+  padding: 5px 4px;
   color: var(--jm-text-2);
   border: 0;
   border-radius: var(--jm-r-xs);
@@ -351,18 +455,39 @@ a:focus-visible,
   opacity: 0.78;
 }
 
-/* 封面网格：手机上 3 列，平板自动加列 */
-.cover-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 16px 10px;
+/* 手机端右上角统一深浅一键切换圆钮 */
+.jm-theme-btn {
+  display: inline-flex;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-icon-btn-size);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--jm-brand);
+  border: 1px solid var(--jm-brand-border);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-brand-soft);
+  cursor: pointer;
+  transition:
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out),
+    opacity var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-@media (min-width: 720px) {
-  .cover-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 20px 14px;
-  }
+.jm-theme-btn:hover {
+  background: var(--jm-brand-tint);
+}
+
+.jm-theme-btn:active {
+  transform: scale(0.93);
+}
+
+/* 封面网格：手机 3 列 / 平板竖屏 4 列 / 平板横屏 6 列，书库页可由 --jm-grid-cols 动态覆写 */
+.cover-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--jm-grid-cols, 3), minmax(0, 1fr));
+  gap: var(--jm-grid-gap-y) var(--jm-grid-gap-x);
 }
 
 /* 统一分页条 */
@@ -370,14 +495,14 @@ a:focus-visible,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  padding: 14px 16px 20px;
+  gap: 12px;
+  padding: 14px var(--jm-gutter) 20px;
 }
 
 .jm-pager-btn {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-icon-btn-size);
   padding: 0;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
@@ -407,16 +532,13 @@ a:focus-visible,
   cursor: not-allowed;
 }
 
-@media (pointer: coarse) {
-  .jm-pager-btn {
-    width: 42px;
-    height: 42px;
-  }
-}
-
 .jm-pager-info {
-  min-width: 72px;
+  min-width: 68px;
+  padding: 4px 12px;
   color: var(--jm-text-2);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-surface);
   font-size: var(--jm-fs-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -437,12 +559,12 @@ a:focus-visible,
 
 .jm-empty-icon {
   display: grid;
-  width: 64px;
-  height: 64px;
-  margin-bottom: 16px;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 14px;
   color: var(--jm-brand);
   place-items: center;
-  border: 1px solid var(--jm-brand-tint);
+  border: 1px solid var(--jm-brand-border);
   border-radius: var(--jm-r-xl);
   background: var(--jm-brand-soft);
 }
@@ -461,7 +583,7 @@ a:focus-visible,
 }
 
 .jm-empty p {
-  max-width: 300px;
+  max-width: 320px;
   margin: 8px 0 0;
   color: var(--jm-text-3);
   font-size: var(--jm-fs-sm);
@@ -474,15 +596,15 @@ a:focus-visible,
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
-/* 骨架屏（GPU 合成层流光，避免每帧 background-position 重绘） */
+/* 骨架屏（深浅双主题适配，GPU 合成层流光） */
 .jm-skeleton {
   position: relative;
   overflow: hidden;
   border-radius: var(--jm-r-md);
-  background: #edf0f4;
+  background: var(--jm-skeleton-bg);
 }
 
 .jm-skeleton::after {
@@ -492,7 +614,7 @@ a:focus-visible,
   right: 0;
   bottom: 0;
   left: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, var(--jm-skeleton-shimmer) 50%, transparent 100%);
   transform: translateX(-100%);
   animation: jm-shimmer 1.35s var(--jm-ease-in-out) infinite;
 }

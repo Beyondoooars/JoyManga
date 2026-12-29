@@ -31,7 +31,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 <style scoped>
 .page-header {
   display: flex;
-  min-height: 56px;
+  min-height: 52px;
   flex: 0 0 auto;
   align-items: center;
   gap: 10px;
@@ -42,8 +42,8 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 
 .back-btn {
   display: grid;
-  width: 40px;
-  height: 40px;
+  width: var(--jm-icon-btn-size);
+  height: var(--jm-icon-btn-size);
   flex: 0 0 auto;
   place-items: center;
   padding: 0;
@@ -103,12 +103,5 @@ const emit = defineEmits<{ (e: 'back'): void }>()
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
-}
-
-@media (pointer: coarse) {
-  .back-btn {
-    width: 44px;
-    height: 44px;
-  }
 }
 </style>

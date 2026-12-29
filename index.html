@@ -8,6 +8,17 @@
     <meta name="theme-color" content="#ffffff" />
     <link rel="icon" type="image/png" href="/src/assets/icon.png" />
     <title>JoyManga</title>
+    <script>
+      try {
+        if (localStorage.getItem('joymanga_theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark')
+          document.documentElement.style.colorScheme = 'dark'
+          document.documentElement.style.backgroundColor = '#121316'
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) meta.setAttribute('content', '#121316')
+        }
+      } catch (e) {}
+    </script>
   </head>
 
   <body>
