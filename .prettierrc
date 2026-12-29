@@ -4,6 +4,6 @@
   "singleQuote": true,
   "semi": false,
   "bracketSameLine": true,
-  "endOfLine": "auto",
+  "endOfLine": "lf",
   "htmlWhitespaceSensitivity": "ignore"
 }

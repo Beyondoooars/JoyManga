@@ -1,18 +1,16 @@
-//! 登录凭据（账号与密码）的本地加密存储。
+//! 登录凭据的本地加密原语（基于 `ring`）。
 //!
-//! `config.json` 是明文 JSON，直接写账号或密码会让任何能读到文件的工具（备份、
-//! 文件管理器、云同步）看到明文。这里用 AES-256-GCM 加密后以 `enc:v1:<base64>`
-//! 形式落盘：
+//! 统一提供两层加密能力：
+//! 1. 历史配置字段兼容格式 `enc:v1:<base64>`（HKDF-SHA256 + AES-256-GCM，由本机安装盐派生）；
+//! 2. 新版独立凭据保险箱（v2）：
+//!    - 本机自动加密模式（`DeviceKey`）：安装随机盐 + HKDF-SHA256 + AES-256-GCM；
+//!    - 主口令保护模式（`MasterPassphrase`）：随机 16 字节盐 + PBKDF2-HMAC-SHA256（210,000 次迭代）+ AES-256-GCM。
 //!
-//! - 密钥由本机稳定标识经 HKDF-SHA256 派生，不落盘，换设备无法解密（预期行为）；
-//! - 每次加密使用新的随机 nonce，相同密码两次加密的密文不同；
-//! - 解密失败（密钥变化、文件被改）返回错误而非静默清空，由调用方决定如何提示；
-//! - 历史明文账号/密码原样读出，保存时自动转为密文。
-//!
-//! 这是**本机静态存储保护**，不是防止拿到本机 root 权限的攻击者：密钥派生材料同样
-//! 在本机。目标是让凭据不再以明文出现在配置、备份与日志里。
-//!
-//! 加密与派生的底层算法都来自 `ring`（AES-256-GCM、HKDF-SHA256），不自行实现。
+//! 所有底层密码学原语均来自经过审计的 `ring`，不自行发明加密算法；派生密钥使用
+//! [`SecretKey`] 封装并在释放时覆写清零内存。
+
+use std::num::NonZeroU32;
+use std::sync::atomic::{compiler_fence, Ordering};
 
 use anyhow::{anyhow, ensure, Context};
 use base64::engine::general_purpose;
@@ -20,15 +18,77 @@ use base64::Engine as _;
 use parking_lot::RwLock;
 use ring::aead;
 use ring::hkdf;
+use ring::pbkdf2;
 use ring::rand::{SecureRandom, SystemRandom};
 
-/// 密文前缀。带版本号，方便以后换算法时识别旧格式。
+/// 历史配置字段密文前缀。
 const CIPHER_PREFIX: &str = "enc:v1:";
-/// GCM nonce 长度（96 位，`ring` 要求）。
-const NONCE_LEN: usize = 12;
-/// GCM 认证标签长度。
+/// AES-256-GCM nonce 长度（96 位，`ring` 要求）。
+pub const NONCE_LEN: usize = 12;
+/// AES-256-GCM 认证标签长度。
 const TAG_LEN: usize = 16;
+/// 主口令模式 PBKDF2 盐长度（128 位）。
+pub const PASSPHRASE_SALT_LEN: usize = 16;
+/// 主口令模式 PBKDF2-HMAC-SHA256 迭代次数（兼顾移动端解锁延迟与抗暴力破解强度；单元测试降低以保持调试构建执行速度）。
+#[cfg(not(test))]
+pub const PBKDF2_ITERATIONS: u32 = 210_000;
+#[cfg(test)]
+pub const PBKDF2_ITERATIONS: u32 = 2_000;
+/// 密码套件展示名称。
+pub const CIPHER_SUITE: &str = "AES-256-GCM";
+pub const KDF_DEVICE: &str = "HKDF-SHA256";
+pub const KDF_PASSPHRASE: &str = "PBKDF2-HMAC-SHA256";
 const SALT_FILE_NAME: &str = ".credential-salt";
+
+/// 释放时安全覆写清零的 256 位对称密钥。
+pub struct SecretKey([u8; 32]);
+
+impl SecretKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: `byte` 是本结构体独占的有效可变引用，volatile 写入避免编译器优化掉清零操作。
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+/// 释放时安全覆写清零的临时字节缓冲区（用于承载解密后的明文 JSON）。
+pub struct ZeroizingBytes(Vec<u8>);
+
+impl ZeroizingBytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: `byte` 是本 Vec 独占的有效可变元素引用。
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
 
 /// 本次安装生成的随机凭据盐（`<base64>|<os>`），避免 Android 等无 HOME 环境下所有设备共用同一密钥。
 static INSTALL_SALT: RwLock<Option<String>> = RwLock::new(None);
@@ -81,21 +141,6 @@ pub fn is_encrypted(stored: &str) -> bool {
     stored.starts_with(CIPHER_PREFIX)
 }
 
-/// 由本机标识经 HKDF-SHA256 派生 32 字节密钥，不落盘。
-fn derive_key(machine: &str) -> anyhow::Result<[u8; 32]> {
-    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, machine.as_bytes());
-    let material = salt.extract(b"joymanga-credential-v1");
-    // 账号与密码共用同一派生密钥；保留旧 info 字符串，避免已落盘的密码无法解密。
-    let info: [&[u8]; 1] = [b"config-password"];
-    let okm = material
-        .expand(&info, KeyLength)
-        .map_err(|_| anyhow!("派生凭据密钥失败"))?;
-    let mut key = [0u8; 32];
-    okm.fill(&mut key)
-        .map_err(|_| anyhow!("派生凭据密钥失败"))?;
-    Ok(key)
-}
-
 /// `hkdf` 要求实现 `KeyType`，这里只需要固定的 32 字节。
 struct KeyLength;
 impl hkdf::KeyType for KeyLength {
@@ -104,34 +149,136 @@ impl hkdf::KeyType for KeyLength {
     }
 }
 
-fn random_nonce() -> anyhow::Result<[u8; NONCE_LEN]> {
-    let mut nonce = [0u8; NONCE_LEN];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| anyhow!("生成随机数失败"))?;
-    Ok(nonce)
+fn derive_hkdf_key(
+    machine: &str,
+    domain_salt: &[u8],
+    info_label: &[u8],
+) -> anyhow::Result<SecretKey> {
+    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, machine.as_bytes());
+    let material = salt.extract(domain_salt);
+    let info: [&[u8]; 1] = [info_label];
+    let okm = material
+        .expand(&info, KeyLength)
+        .map_err(|_| anyhow!("派生凭据密钥失败"))?;
+    let mut key = [0u8; 32];
+    okm.fill(&mut key)
+        .map_err(|_| anyhow!("派生凭据密钥失败"))?;
+    Ok(SecretKey::from_bytes(key))
 }
 
-/// 加密凭据；空字符串原样返回（未设置账号时不必加密空值）。
+/// 由本机标识经 HKDF-SHA256 派生 v1 兼容密钥。
+fn derive_legacy_v1_key(machine: &str) -> anyhow::Result<SecretKey> {
+    derive_hkdf_key(machine, b"joymanga-credential-v1", b"config-password")
+}
+
+/// 派生新版凭据保险箱（`DeviceKey` 模式）的 256 位密钥。
+pub fn derive_device_vault_key() -> anyhow::Result<SecretKey> {
+    derive_hkdf_key(
+        &active_machine_salt(),
+        b"joymanga-credential-vault-v2",
+        b"vault-device-key",
+    )
+}
+
+/// 派生新版凭据保险箱（`MasterPassphrase` 模式）的 256 位密钥（PBKDF2-HMAC-SHA256）。
+pub fn derive_passphrase_key(
+    passphrase: &str,
+    salt: &[u8],
+    iterations: u32,
+) -> anyhow::Result<SecretKey> {
+    let count = NonZeroU32::new(iterations).ok_or_else(|| anyhow!("密钥派生迭代次数无效"))?;
+    ensure!(salt.len() >= PASSPHRASE_SALT_LEN, "密钥派生盐长度不足");
+    let mut key = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        count,
+        salt,
+        passphrase.as_bytes(),
+        &mut key,
+    );
+    Ok(SecretKey::from_bytes(key))
+}
+
+/// 生成密码学安全随机字节数组。
+pub fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
+    let mut buf = [0u8; N];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| anyhow!("生成随机数失败"))?;
+    Ok(buf)
+}
+
+/// 使用 AES-256-GCM 与 AAD 密封任意明文字节，返回 `(nonce, ciphertext_with_tag)`。
+pub fn seal_with_key(
+    key: &SecretKey,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> anyhow::Result<([u8; NONCE_LEN], Vec<u8>)> {
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key.as_bytes())
+        .map_err(|_| anyhow!("初始化加密算法失败"))?;
+    let less_safe = aead::LessSafeKey::new(unbound);
+    let nonce_bytes = random_bytes::<NONCE_LEN>()?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut in_out = plaintext.to_vec();
+    less_safe
+        .seal_in_place_append_tag(nonce, aead::Aad::from(aad), &mut in_out)
+        .map_err(|_| anyhow!("加密凭据失败"))?;
+    Ok((nonce_bytes, in_out))
+}
+
+/// 使用 AES-256-GCM 与 AAD 解封密文，返回释放时自动清零的明文包装。
+pub fn open_with_key(
+    key: &SecretKey,
+    aad: &[u8],
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+) -> anyhow::Result<ZeroizingBytes> {
+    ensure!(ciphertext.len() >= TAG_LEN, "凭据密文长度异常，可能已损坏");
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key.as_bytes())
+        .map_err(|_| anyhow!("初始化解密算法失败"))?;
+    let less_safe = aead::LessSafeKey::new(unbound);
+    let mut in_out = ciphertext.to_vec();
+    let plain_len = less_safe
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(*nonce),
+            aead::Aad::from(aad),
+            &mut in_out,
+        )
+        .map_err(|_| anyhow!("凭据解密失败：密钥不匹配或密文已损坏"))?
+        .len();
+    in_out.truncate(plain_len);
+    Ok(ZeroizingBytes::new(in_out))
+}
+
+/// 对账号名做 Unicode 字符级脱敏，供锁定状态提示展示。
+pub fn mask_username(username: &str) -> String {
+    let trimmed = username.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    match chars.len() {
+        1 => "*".to_string(),
+        2 => format!("{}*", chars[0]),
+        3..=4 => format!("{}**{}", chars[0], chars[chars.len() - 1]),
+        _ => format!(
+            "{}{}***{}{}",
+            chars[0],
+            chars[1],
+            chars[chars.len() - 2],
+            chars[chars.len() - 1]
+        ),
+    }
+}
+
+/// 加密凭据（v1 格式，供旧配置兼容与状态事务备份使用）；空字符串原样返回。
 pub fn encrypt(plaintext: &str, machine: &str) -> anyhow::Result<String> {
     if plaintext.is_empty() {
         return Ok(String::new());
     }
-    let key = derive_key(machine)?;
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
-        .map_err(|_| anyhow!("初始化加密算法失败"))?;
-    let key = aead::LessSafeKey::new(unbound);
-    let nonce_bytes = random_nonce()?;
-    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
-    // 前缀作为 AAD：把版本号绑进认证范围，篡改版本前缀会导致校验失败。
-    let mut in_out = plaintext.as_bytes().to_vec();
-    key.seal_in_place_append_tag(
-        nonce,
-        aead::Aad::from(CIPHER_PREFIX.as_bytes()),
-        &mut in_out,
-    )
-    .map_err(|_| anyhow!("加密凭据失败"))?;
-    // in_out = 密文 || tag，与解密时 split_at 的布局保持一致
+    let key = derive_legacy_v1_key(machine)?;
+    let (nonce_bytes, in_out) =
+        seal_with_key(&key, CIPHER_PREFIX.as_bytes(), plaintext.as_bytes())?;
     let mut payload = Vec::with_capacity(NONCE_LEN + in_out.len());
     payload.extend_from_slice(&nonce_bytes);
     payload.extend_from_slice(&in_out);
@@ -141,7 +288,7 @@ pub fn encrypt(plaintext: &str, machine: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// 解密凭据。非加密格式（历史明文配置）原样返回，便于一次性迁移。
+/// 解密凭据（v1 格式）。非加密格式（历史明文配置）原样返回，便于一次性迁移。
 pub fn decrypt(stored: &str, machine: &str) -> anyhow::Result<String> {
     let Some(encoded) = stored.strip_prefix(CIPHER_PREFIX) else {
         return Ok(stored.to_string());
@@ -156,22 +303,17 @@ pub fn decrypt(stored: &str, machine: &str) -> anyhow::Result<String> {
     let (nonce_bytes, ciphertext) = payload.split_at(NONCE_LEN);
     let mut nonce_bytes_array = [0u8; NONCE_LEN];
     nonce_bytes_array.copy_from_slice(nonce_bytes);
-    let key = derive_key(machine)?;
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
-        .map_err(|_| anyhow!("初始化解密算法失败"))?;
-    let key = aead::LessSafeKey::new(unbound);
-    let mut in_out = ciphertext.to_vec();
-    let plaintext = key
-        .open_in_place(
-            aead::Nonce::assume_unique_for_key(nonce_bytes_array),
-            aead::Aad::from(CIPHER_PREFIX.as_bytes()),
-            &mut in_out,
-        )
-        .map_err(|_| anyhow!("凭据解密失败：密钥不匹配或密文已损坏"))?;
-    String::from_utf8(plaintext.to_vec()).context("凭据明文不是有效的 UTF-8")
+    let key = derive_legacy_v1_key(machine)?;
+    let plain = open_with_key(
+        &key,
+        CIPHER_PREFIX.as_bytes(),
+        &nonce_bytes_array,
+        ciphertext,
+    )?;
+    String::from_utf8(plain.as_slice().to_vec()).context("凭据明文不是有效的 UTF-8")
 }
 
-/// 供配置层使用：用当前安装专属密钥加密。
+/// 供配置层使用：用当前安装专属密钥加密（v1 格式）。
 pub fn encrypt_for_this_machine(plaintext: &str) -> anyhow::Result<String> {
     encrypt(plaintext, &active_machine_salt())
 }
@@ -214,7 +356,6 @@ mod tests {
     fn same_plaintext_encrypts_differently_each_time() {
         let first = encrypt("secret", MACHINE).unwrap();
         let second = encrypt("secret", MACHINE).unwrap();
-        // 随机 nonce：密文不应相同，否则能看出两个账号用了同一个密码
         assert_ne!(first, second);
         assert_eq!(decrypt(&first, MACHINE).unwrap(), "secret");
         assert_eq!(decrypt(&second, MACHINE).unwrap(), "secret");
@@ -242,7 +383,6 @@ mod tests {
 
     #[test]
     fn legacy_plaintext_is_returned_unchanged() {
-        // 历史配置里是明文密码：迁移期必须能读出来，不能当成损坏
         assert_eq!(
             decrypt("plain-password", MACHINE).unwrap(),
             "plain-password"
@@ -253,6 +393,29 @@ mod tests {
     fn empty_value_stays_empty() {
         assert_eq!(encrypt("", MACHINE).unwrap(), "");
         assert_eq!(decrypt("", MACHINE).unwrap(), "");
+    }
+
+    #[test]
+    fn passphrase_kdf_and_aead_roundtrip_and_reject_wrong_passphrase() {
+        let salt = random_bytes::<PASSPHRASE_SALT_LEN>().unwrap();
+        let key = derive_passphrase_key("MyPass#2026", &salt, 10_000).unwrap();
+        let aad = b"joymanga:vault:v2:passphrase";
+        let (nonce, cipher) = seal_with_key(&key, aad, b"top-secret-payload").unwrap();
+        let opened = open_with_key(&key, aad, &nonce, &cipher).unwrap();
+        assert_eq!(opened.as_slice(), b"top-secret-payload");
+
+        let wrong_key = derive_passphrase_key("WrongPass#2026", &salt, 10_000).unwrap();
+        assert!(open_with_key(&wrong_key, aad, &nonce, &cipher).is_err());
+        assert!(open_with_key(&key, b"wrong-aad", &nonce, &cipher).is_err());
+    }
+
+    #[test]
+    fn mask_username_handles_ascii_and_unicode() {
+        assert_eq!(mask_username(""), "");
+        assert_eq!(mask_username("a"), "*");
+        assert_eq!(mask_username("ab"), "a*");
+        assert_eq!(mask_username("猫狗鸟"), "猫**鸟");
+        assert_eq!(mask_username("alice123"), "al***23");
     }
 
     #[test]

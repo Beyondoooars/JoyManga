@@ -1,15 +1,28 @@
+use std::sync::OnceLock;
+
 use anyhow::Context;
 use events::{
-    BackgroundFailureEvent, DownloadAllFavoritesEvent, DownloadSpeedEvent, DownloadTaskEvent,
+    BackgroundFailureEvent, CredentialVaultChangedEvent, DownloadAllFavoritesEvent,
+    DownloadSpeedEvent, DownloadTaskEvent,
 };
 use parking_lot::RwLock;
 use tauri::{Manager, WebviewWindowBuilder, Wry};
 
-// TODO: 用prelude来消除警告
 use crate::commands::*;
 use crate::config::{Config, ConfigStorage};
+use crate::credential_vault::CredentialVault;
 use crate::download_manager::DownloadManager;
 use crate::jm_client::JmClient;
+
+static GLOBAL_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub(crate) fn register_global_app_handle(app: &tauri::AppHandle) {
+    let _ = GLOBAL_APP_HANDLE.set(app.clone());
+}
+
+pub(crate) fn global_app_handle() -> Option<&'static tauri::AppHandle> {
+    GLOBAL_APP_HANDLE.get()
+}
 
 mod archive_finalize;
 mod archive_intents;
@@ -22,6 +35,7 @@ mod config_updates;
 mod cover_cache;
 mod crash;
 mod credential_cipher;
+mod credential_vault;
 mod diagnostics;
 mod disk_cache;
 mod domain_health;
@@ -111,6 +125,20 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             set_network_vpn,
             import_local_comics,
             remove_library_comic,
+            get_credential_vault_status,
+            save_credentials,
+            login_with_saved_credentials,
+            unlock_credential_vault,
+            lock_credential_vault,
+            set_credential_master_passphrase,
+            disable_credential_master_passphrase,
+            set_credential_auto_login,
+            clear_saved_credentials,
+            get_library_tags,
+            create_library_tag,
+            update_library_tag,
+            delete_library_tag,
+            set_comic_tags,
         ])
         .events(tauri_specta::collect_events![
             DownloadSpeedEvent,
@@ -122,6 +150,7 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             crate::events::SessionChangedEvent,
             crate::events::FavoriteChangedEvent,
             crate::events::ComicArchiveEvent,
+            CredentialVaultChangedEvent,
         ])
 }
 
@@ -149,7 +178,8 @@ fn is_internal_webview_url(url: &tauri::Url) -> bool {
         // 收窄主 WebView 中 window.JmAndroid 桥接对象的顶层导航暴露面。
         "http" | "https" => match url.host_str() {
             Some("tauri.localhost" | "jmimg.localhost" | "ipc.localhost") => true,
-            Some("localhost") => url.port().is_none_or(|port| port == 5005),
+            // 仅在开发调试构建放行 Vite dev server（localhost:5005），Release 包完全禁止导航到本机端口。
+            Some("localhost") if cfg!(debug_assertions) => url.port() == Some(5005),
             _ => false,
         },
         _ => false,
@@ -166,9 +196,9 @@ fn open_in_system_browser(app: &tauri::AppHandle, url: &tauri::Url) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 最先安装崩溃兜底：后续任何初始化步骤 panic 都能留下记录（release 无控制台）。
-    // 此时配置目录尚未确定，先写系统临时目录；ConfigStorage 建好后改写到日志目录。
+    // 最先安装崩溃兜底与统一的 ring TLS 密码提供者。
     crash::install(&std::env::temp_dir());
+    tls::ensure_crypto_provider();
 
     let builder = ipc_builder();
 
@@ -208,7 +238,9 @@ pub fn run() {
             builder.mount_events(app);
 
             let config_storage = ConfigStorage::new(app.handle())?;
+            register_global_app_handle(app.handle());
             credential_cipher::init_install_salt(config_storage.base_dir());
+            let credential_vault = CredentialVault::load(config_storage.base_dir());
             // 崩溃报告与滚动日志同目录（书库下的 logs），启动时书库路径还没从配置读出来，
             // 先放在配置目录，等 logger::init 时再改到书库；见下方 set_dir 调用。
             crash::set_dir(config_storage.logs_dir());
@@ -228,7 +260,13 @@ pub fn run() {
             crate::commands::reader_commands::install_commit_hook();
             let intent_store_path =
                 crate::archive_intents::intents_path(config_storage.config_path());
-            let config = RwLock::new(Config::new(&config_storage)?);
+            let mut initial_config = Config::new(&config_storage)?;
+            if let Ok(true) = credential_vault.migrate_from_legacy_config(&mut initial_config) {
+                if let Err(error) = initial_config.save_to_path(config_storage.config_path()) {
+                    tracing::warn!(%error, "迁移旧凭据后清理配置写回失败");
+                }
+            }
+            let config = RwLock::new(initial_config);
             let download_dir = config.read().download_dir.clone();
             let journal_dir = config_storage
                 .config_path()
@@ -253,6 +291,7 @@ pub fn run() {
                 }
             });
             app.manage(config_storage);
+            app.manage(credential_vault);
             app.manage(config);
             app.manage(crate::library_catalog::DownloadedLibraryCache::new());
             let startup_notices = crate::download_queue::StartupNotices::default();
@@ -283,7 +322,6 @@ pub fn run() {
             logger::init(app.handle())?;
             let download_manager = DownloadManager::new(app.handle().clone())?;
             app.manage(download_manager);
-            commands::screen_commands::register_global_app_handle(app.handle());
             app.state::<DownloadManager>().restore_pending()?;
 
             let window_config = app.config().app.windows.first().context("缺少主窗口配置")?;

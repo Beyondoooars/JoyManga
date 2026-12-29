@@ -10,12 +10,12 @@ internal object NativeRuntimeBridge {
         return hash
     }
 
-    fun syncNetworkState(metered: Boolean, vpnActive: Boolean, networkKey: String?) {
+    fun syncNetworkState(seq: Long, metered: Boolean, vpnActive: Boolean, networkKey: String?) {
         val trimmed = networkKey?.trim().orEmpty()
         val hasKey = trimmed.isNotEmpty()
         val hash = if (hasKey) fnv1a64(trimmed) else 0L
         try {
-            nativeSyncNetworkState(metered, vpnActive, hasKey, hash)
+            nativeSyncNetworkState(seq, metered, vpnActive, hasKey, hash)
         } catch (_: UnsatisfiedLinkError) {
             // JVM 单元测试未加载 libjoymanga_lib.so 时静默忽略
         }
@@ -27,8 +27,15 @@ internal object NativeRuntimeBridge {
         -1
     }
 
+    fun cancelCurrentDownload(): Boolean = try {
+        nativeCancelCurrentDownload()
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
     @JvmStatic
     private external fun nativeSyncNetworkState(
+        seq: Long,
         metered: Boolean,
         vpnActive: Boolean,
         hasKey: Boolean,
@@ -37,4 +44,7 @@ internal object NativeRuntimeBridge {
 
     @JvmStatic
     private external fun nativeActiveDownloadCount(): Int
+
+    @JvmStatic
+    private external fun nativeCancelCurrentDownload(): Boolean
 }

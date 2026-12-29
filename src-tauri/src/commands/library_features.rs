@@ -58,7 +58,7 @@ pub async fn import_local_comics(
             .map_err(|err| CommandError::from("导入失败", err))?;
         let records_path = catalog_path(&app);
         let worker = app.clone();
-        tokio::task::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             import::import_batch(
                 &paths,
                 &root,

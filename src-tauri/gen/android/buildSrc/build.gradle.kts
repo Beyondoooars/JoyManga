@@ -4,9 +4,9 @@ plugins {
 
 gradlePlugin {
     plugins {
-        create("pluginsForCoolKids") {
+        create("rustPlugin") {
             id = "rust"
-            implementationClass = "RustPlugin"
+            implementationClass = "com.joymanga.build.RustPlugin"
         }
     }
 }
@@ -21,4 +21,3 @@ dependencies {
     // 与根 build.gradle.kts 的 AGP 版本保持一致。
     implementation("com.android.tools.build:gradle:8.10.1")
 }
-

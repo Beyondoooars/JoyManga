@@ -9,6 +9,9 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.ViewCompat
@@ -130,10 +133,12 @@ class MainActivity : TauriActivity() {
         if (volumeKeyPaging && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event?.repeatCount == 0) {
                 val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) "prev" else "next"
-                appWebView?.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('jm-volume-page', {detail:'$direction'}))",
-                    null,
-                )
+                try {
+                    appWebView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('jm-volume-page', {detail:'$direction'}))",
+                        null,
+                    )
+                } catch (_: RuntimeException) {}
             }
             return true
         }
@@ -180,6 +185,9 @@ class MainActivity : TauriActivity() {
         storageHelper.onActivityResult(requestCode, resultCode, data)
     }
 
+    private fun isActiveBridge(boundWebView: WebView): Boolean =
+        mainActivityState.current === this && appWebView === boundWebView && !isDestroyed && !isFinishing
+
     inner class AndroidBridge(private val boundWebView: WebView) {
         @JavascriptInterface fun isMetered(): Boolean = networkTracker.isMetered()
         @JavascriptInterface fun isVpnActive(): Boolean = networkTracker.isVpnActive()
@@ -200,26 +208,44 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface fun exportDocuments(id: String, path: String) = storageHelper.exportDocuments(boundWebView, id, path)
         @JavascriptInterface fun inactiveStagingBytes(): Long = storageHelper.inactiveStagingBytes()
         @JavascriptInterface fun clearNativeCache() {
-            storageHelper.clearInactiveStaging()
+            // 运行在 JavaBridge 后台线程：先同步清理非活跃暂存，再异步清 WebView 磁盘缓存，
+            // 避免前端紧接着调用 inactiveStagingBytes() 读到尚未删除完毕的旧字节数。
+            storageHelper.clearInactiveStagingSync()
             runOnUiThread {
+                if (!isActiveBridge(boundWebView)) return@runOnUiThread
                 try {
                     boundWebView.clearCache(true)
                 } catch (_: RuntimeException) {}
             }
         }
-        @JavascriptInterface fun copyText(text: String): Boolean = try {
-            val clipboard = getSystemService(ClipboardManager::class.java)
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("JoyManga", text))
-                true
-            } else {
+        @JavascriptInterface fun copyText(text: String): Boolean {
+            val copied = AtomicBoolean(false)
+            val latch = CountDownLatch(1)
+            runOnUiThread {
+                try {
+                    val clipboard = getSystemService(ClipboardManager::class.java)
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("JoyManga", text))
+                        copied.set(true)
+                    }
+                } catch (_: RuntimeException) {
+                } finally {
+                    latch.countDown()
+                }
+            }
+            return try {
+                latch.await(300, TimeUnit.MILLISECONDS) && copied.get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
                 false
             }
-        } catch (_: RuntimeException) {
-            false
         }
 
-        @JavascriptInterface fun exitApp() { runOnUiThread { moveTaskToBack(true) } }
+        @JavascriptInterface fun exitApp() {
+            runOnUiThread {
+                if (isActiveBridge(boundWebView)) moveTaskToBack(true)
+            }
+        }
 
         @JavascriptInterface fun downloadStatus(active: Int, speed: String, current: Int, total: Int) =
             downloadStatusWithCompletion(active, speed, current, total, notifyCompleted = false)
@@ -232,9 +258,7 @@ class MainActivity : TauriActivity() {
             notifyCompleted: Boolean,
         ) {
             runOnUiThread {
-                if (mainActivityState.current !== this@MainActivity || appWebView !== boundWebView ||
-                    isDestroyed || isFinishing
-                ) return@runOnUiThread
+                if (!isActiveBridge(boundWebView)) return@runOnUiThread
                 AndroidDownloadNotifications.report(this@MainActivity, active, speed, current, total, notifyCompleted)
             }
         }
@@ -242,6 +266,7 @@ class MainActivity : TauriActivity() {
         /** 阅读时保持屏幕常亮；关闭后恢复系统默认息屏策略。 */
         @JavascriptInterface fun setKeepScreenOn(enabled: Boolean) {
             runOnUiThread {
+                if (!isActiveBridge(boundWebView)) return@runOnUiThread
                 if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
@@ -254,6 +279,7 @@ class MainActivity : TauriActivity() {
         /** 阅读器沉浸式全屏：隐藏状态栏与导航栏，内容延伸到屏幕边缘。 */
         @JavascriptInterface fun setImmersiveMode(enabled: Boolean) {
             runOnUiThread {
+                if (!isActiveBridge(boundWebView)) return@runOnUiThread
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 if (enabled) {
                     controller.systemBarsBehavior =
@@ -267,7 +293,9 @@ class MainActivity : TauriActivity() {
 
         /** 音量键翻页：由前端根据设置开启，原生侧只在开启时接管按键。 */
         @JavascriptInterface fun setVolumeKeyPaging(enabled: Boolean) {
-            runOnUiThread { volumeKeyPaging = enabled }
+            runOnUiThread {
+                if (isActiveBridge(boundWebView)) volumeKeyPaging = enabled
+            }
         }
     }
 }

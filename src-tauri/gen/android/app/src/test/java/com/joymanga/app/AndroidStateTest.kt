@@ -532,6 +532,20 @@ class AndroidStateTest {
         assertEquals("manga", safeFileName(".manga"))
         assertEquals("Vol.01.5.cbz", safeFileName("..Vol.01\u0000\u001F.5.CBZ"))
         assertEquals("file", safeFileName("...\u0007\u007F"))
+
+        // 3 字节中文字符 + .cbz 后缀：截断后总 UTF-8 字节数不超过 180 且保留后缀
+        val longCjk = "漫".repeat(80) + ".cbz"
+        val truncatedCjk = safeFileName(longCjk)
+        assertTrue(truncatedCjk.endsWith(".cbz"))
+        assertTrue(truncatedCjk.toByteArray(Charsets.UTF_8).size <= 180)
+        assertEquals(58, truncatedCjk.removeSuffix(".cbz").length)
+
+        // 4 字节 Emoji 代理对：不能在高低代理中间切裂，保持合法 UTF-8
+        val longEmoji = "\uD83D\uDCDA".repeat(60) + ".cbz"
+        val truncatedEmoji = safeFileName(longEmoji)
+        assertTrue(truncatedEmoji.endsWith(".cbz"))
+        assertTrue(truncatedEmoji.toByteArray(Charsets.UTF_8).size <= 180)
+        assertFalse(truncatedEmoji.any { Character.isHighSurrogate(it) && !truncatedEmoji.contains('\uDCDA') })
     }
 
     @Test

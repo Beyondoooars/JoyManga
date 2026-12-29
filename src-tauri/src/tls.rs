@@ -1,13 +1,17 @@
-//! TLS 根证书策略。
+//! TLS 根证书与密码提供者策略。
+
+/// 安装进程级 rustls 密码提供者（统一复用 `ring`，避免 Android Release 重复编入 `aws-lc-rs`）。
+pub(crate) fn ensure_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
 
 /// 创建使用应用默认根证书配置的 HTTP 客户端构建器。
 ///
-/// reqwest 0.13 的 `rustls` feature 默认使用 rustls-platform-verifier。Android 上该
-/// 校验器还要求应用额外打包 Kotlin 组件并在运行时初始化，否则第一次 HTTPS 请求会在
-/// `global()` 处 panic。Android 端没有打包这些组件，因此改用内置的 Mozilla 根证书，
-/// 与升级前 reqwest 0.12 的 `rustls-tls`（webpki-roots）行为一致；桌面端仍使用系统
-/// 证书库，以便跟随操作系统的根证书更新。
+/// reqwest 0.13 的 `rustls-no-provider` 默认走 rustls-platform-verifier；Android 端不打包
+/// 额外的平台校验 Kotlin 组件，因此改用内置 Mozilla 根证书（与 `webpki-root-certs` 一致）；
+/// 桌面端沿用系统证书库以便跟随操作系统根证书更新。
 pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+    ensure_crypto_provider();
     #[cfg(target_os = "android")]
     {
         static MOZILLA_ROOT_CERTS: std::sync::OnceLock<Vec<reqwest::Certificate>> =

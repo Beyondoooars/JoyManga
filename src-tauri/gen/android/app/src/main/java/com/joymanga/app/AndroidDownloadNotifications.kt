@@ -28,6 +28,7 @@ internal object AndroidDownloadNotifications {
     private var update: Runnable? = null
     private var activityHandoff: Runnable? = null
     private var foregroundService: DownloadService? = null
+    @Volatile private var channelCreated = false
     val progress: DownloadProgress? get() = state.progress
     val isServiceStartPending: Boolean get() = state.serviceStartPending
 
@@ -39,12 +40,21 @@ internal object AndroidDownloadNotifications {
     fun onActivityDestroyed(context: Context, changingConfigurations: Boolean) {
         when (mainActivityState.downloadOwner(changingConfigurations)) {
             ActivityLifecycleState.DownloadOwner.ACTIVITY -> Unit
-            ActivityLifecycleState.DownloadOwner.NONE -> clear(context)
+            ActivityLifecycleState.DownloadOwner.NONE -> {
+                // 若 Rust 侧仍有在途下载，保留 DownloadService 由其后台看门狗与独立网络跟踪器接管，
+                // 避免系统回收后台 Activity 时撤掉前台服务保护与 WakeLock。
+                if (progress != null && NativeRuntimeBridge.activeDownloadCount() > 0) return
+                clear(context)
+            }
             ActivityLifecycleState.DownloadOwner.RECREATING -> {
                 onActivityCreated()
                 val handoff = Runnable {
                     activityHandoff = null
-                    if (!mainActivityState.hasLiveActivities) clear(context)
+                    if (!mainActivityState.hasLiveActivities &&
+                        !(progress != null && NativeRuntimeBridge.activeDownloadCount() > 0)
+                    ) {
+                        clear(context)
+                    }
                 }
                 activityHandoff = handoff
                 handler.postDelayed(handoff, ACTIVITY_HANDOFF_MS)
@@ -96,6 +106,22 @@ internal object AndroidDownloadNotifications {
         onActivityCreated()
         state.reset()
         stopOngoing(context)
+    }
+
+    /** 锁屏/后台期间由 DownloadService 看门狗检测到全部在途下载结束：收敛前台服务并补发完成通知。 */
+    fun completeFromBackground(context: Context) {
+        val hadActiveProgress = progress != null
+        clear(context)
+        if (hadActiveProgress) {
+            postNotification(context, DONE_ID) {
+                notificationBuilder(context)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("下载完成")
+                    .setContentText("点击查看下载与传输")
+                    .setAutoCancel(true)
+                    .build()
+            }
+        }
     }
 
     fun onStartCommandReceived() {
@@ -203,6 +229,7 @@ internal object AndroidDownloadNotifications {
         .setOngoing(true)
         .build()
 
+    @Suppress("DEPRECATION")
     fun ongoingNotification(context: Context, progress: DownloadProgress, canCancel: Boolean): Notification {
         val (active, speed, current, total) = progress
         val builder = notificationBuilder(context)
@@ -231,11 +258,15 @@ internal object AndroidDownloadNotifications {
         return builder.build()
     }
 
+    @Suppress("DEPRECATION")
     private fun notificationBuilder(context: Context): Notification.Builder {
         val builder = if (Build.VERSION.SDK_INT >= 26) {
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "漫画下载", NotificationManager.IMPORTANCE_LOW),
-            )
+            if (!channelCreated) {
+                context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                    NotificationChannel(CHANNEL, "漫画下载", NotificationManager.IMPORTANCE_LOW),
+                )
+                channelCreated = true
+            }
             Notification.Builder(context, CHANNEL)
         } else {
             Notification.Builder(context)
@@ -246,18 +277,13 @@ internal object AndroidDownloadNotifications {
         )
     }
 
-    @Suppress("DEPRECATION")
-    private fun currentVersionName(activity: MainActivity): String = try {
-        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
-    } catch (_: PackageManager.NameNotFoundException) {
-        ""
-    }
+    private fun currentVersionName(): String = BuildConfig.VERSION_NAME
 
     private fun requestPermissionIfNeeded(activity: MainActivity) {
         if (Build.VERSION.SDK_INT < 33 ||
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) return
-        val version = currentVersionName(activity)
+        val version = currentVersionName()
         val prefs = activity.getSharedPreferences("joymanga_permissions", Context.MODE_PRIVATE)
         if (prefs.getString("notifications_prompted_version", null) == version) return
         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
@@ -266,7 +292,7 @@ internal object AndroidDownloadNotifications {
     fun onRequestPermissionsResult(activity: MainActivity, requestCode: Int, grantResults: IntArray) {
         if (requestCode != REQUEST_NOTIFICATION_PERMISSION || grantResults.isEmpty()) return
         val prefs = activity.getSharedPreferences("joymanga_permissions", Context.MODE_PRIVATE)
-        prefs.edit().putString("notifications_prompted_version", currentVersionName(activity)).apply()
+        prefs.edit().putString("notifications_prompted_version", currentVersionName()).apply()
         if (grantResults[0] == PackageManager.PERMISSION_GRANTED && progress != null) {
             refresh(activity.applicationContext)
         }

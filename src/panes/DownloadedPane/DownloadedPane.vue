@@ -2,6 +2,7 @@
 import type { Comic } from '../../bindings.ts'
 import { computed, h, onActivated, onDeactivated, onMounted, onScopeDispose, ref, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
+import LibraryTagsDialog from '../../dialogs/LibraryTagsDialog.vue'
 import { useStore } from '../../store.ts'
 import { NCheckbox, useDialog, useMessage } from 'naive-ui'
 import JmIcon from '../../components/JmIcon.vue'
@@ -10,6 +11,7 @@ import { getErrorMessage } from '../../utils/errors.ts'
 import { hasAllFilesAccess, requestAllFilesAccessAndWait, withAndroidSelection } from '../../utils/androidStorage.ts'
 import { isAndroid } from '../../composables/useIsMobile.ts'
 import { filterLibrary } from '../../utils/librarySearch.ts'
+import { libraryTagPillStyle } from '../../utils/libraryTags.ts'
 import { libraryApi } from '../../libraryApi.ts'
 import { useDialogBack } from '../../composables/useDialogBack.ts'
 import { useBackHandler } from '../../composables/useAndroidBack.ts'
@@ -24,8 +26,12 @@ const loading = ref(false)
 const importing = ref(false)
 const searchQuery = ref('')
 const libraryFilter = ref<'all' | 'reading' | 'bookmarks' | 'imported'>('all')
+const selectedTagId = ref<string | null>(null)
 const sortOrder = ref<'added' | 'read' | 'title'>('added')
 const filterSheetOpen = ref(false)
+const tagsDialogOpen = ref(false)
+const tagsDialogMode = ref<'manage' | 'assign'>('manage')
+const tagsDialogComics = ref<Comic[]>([])
 
 const PAGE_SIZE = 24
 
@@ -58,6 +64,27 @@ const sortOptions = [
   { value: 'title' as const, label: '标题' },
 ]
 
+const tagComicCounts = computed(() => {
+  const counts = new Map<string, number>()
+  const comicIdSet = new Set(store.downloadedComics.map((comic) => String(comic.id)))
+  for (const [comicId, tagIds] of Object.entries(store.comicTagsMap)) {
+    if (!comicIdSet.has(comicId)) continue
+    for (const tagId of tagIds) {
+      counts.set(tagId, (counts.get(tagId) ?? 0) + 1)
+    }
+  }
+  return counts
+})
+
+watch(
+  () => store.libraryTags,
+  (tags) => {
+    if (selectedTagId.value !== null && !tags.some((tag) => tag.id === selectedTagId.value)) {
+      selectedTagId.value = null
+    }
+  },
+)
+
 const activeFilterLabel = computed(
   () => filters.value.find((filter) => filter.value === libraryFilter.value)?.label ?? '全部',
 )
@@ -70,7 +97,12 @@ const filteredComics = computed(() => {
     comics = comics.filter((comic) => store.bookmarkedComicIds.has(comic.id))
   else if (libraryFilter.value === 'imported') comics = comics.filter((comic) => comic.id < 0)
 
-  comics = filterLibrary(comics, searchQuery.value)
+  if (selectedTagId.value !== null) {
+    const tagId = selectedTagId.value
+    comics = comics.filter((comic) => store.comicTagsMap[String(comic.id)]?.includes(tagId))
+  }
+
+  comics = filterLibrary(comics, searchQuery.value, (comicId) => store.getComicTags(comicId).map((tag) => tag.name))
   if (sortOrder.value === 'title')
     return [...comics].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
   if (sortOrder.value === 'read') {
@@ -98,7 +130,7 @@ watchEffect(() => {
   if (currentPage.value > pageCount.value) currentPage.value = pageCount.value
 })
 
-watch([libraryFilter, sortOrder, searchQuery], () => {
+watch([libraryFilter, selectedTagId, sortOrder, searchQuery], () => {
   currentPage.value = 1
   checkedIds.value.clear()
 })
@@ -222,7 +254,10 @@ async function performLibraryRefresh(manual = false) {
   let succeeded = false
   try {
     const refreshed = await store.refreshDownloadedComics()
-    if (refreshed) await store.refreshLibraryDiagnosis()
+    if (refreshed) {
+      await store.refreshLibraryDiagnosis()
+      void store.refreshLibraryTags(store.downloadedLibraryRoot)
+    }
     succeeded = refreshed
   } catch (error) {
     if (manual) message.error(`刷新书库失败：${getErrorMessage(error)}`)
@@ -313,12 +348,29 @@ function openStorageSettings() {
   store.openSettings()
 }
 
+function openManageTags() {
+  tagsDialogComics.value = []
+  tagsDialogMode.value = 'manage'
+  tagsDialogOpen.value = true
+}
+
+function openAssignTags(comics: Comic[]) {
+  if (comics.length === 0) return
+  tagsDialogComics.value = comics
+  tagsDialogMode.value = 'assign'
+  tagsDialogOpen.value = true
+}
+
+function toggleTagFilter(tagId: string) {
+  selectedTagId.value = selectedTagId.value === tagId ? null : tagId
+}
+
 watch(
   () => store.authoritativeConfig?.downloadDir,
   (path, previous) => {
     if (path !== previous) {
       checkedIds.value.clear()
-      store.invalidateDownloadedLibrary({ clear: true })
+      selectedTagId.value = null
     }
   },
 )
@@ -455,16 +507,26 @@ const pendingCount = computed(() => {
           </span>
         </button>
       </div>
-      <button
-        v-if="store.downloadedSubTab === 'library'"
-        type="button"
-        class="jm-icon-btn"
-        :disabled="loading"
-        aria-label="刷新书库"
-        title="刷新书库"
-        @click="refreshLibrary">
-        <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
-      </button>
+      <div v-if="store.downloadedSubTab === 'library'" class="segment-actions">
+        <button
+          type="button"
+          class="jm-icon-btn"
+          :class="{ 'is-active': selectedTagId !== null }"
+          aria-label="管理自定义标签"
+          title="管理自定义标签"
+          @click="openManageTags">
+          <JmIcon name="tag" :size="18" :variant="selectedTagId !== null ? 'duotone' : 'outline'" />
+        </button>
+        <button
+          type="button"
+          class="jm-icon-btn"
+          :disabled="loading"
+          aria-label="刷新书库"
+          title="刷新书库"
+          @click="refreshLibrary">
+          <JmIcon name="refresh" :size="19" :class="{ 'jm-spin': loading }" />
+        </button>
+      </div>
     </div>
 
     <!-- 传输页 -->
@@ -509,7 +571,7 @@ const pendingCount = computed(() => {
         <button
           type="button"
           class="filter-trigger"
-          :class="{ 'is-active': libraryFilter !== 'all' }"
+          :class="{ 'is-active': libraryFilter !== 'all' || selectedTagId !== null }"
           :aria-expanded="filterSheetOpen"
           aria-label="筛选与排序"
           @click="filterSheetOpen = !filterSheetOpen">
@@ -536,6 +598,34 @@ const pendingCount = computed(() => {
         </button>
       </div>
 
+      <!-- 自定义标签快捷筛选条 -->
+      <div v-if="store.libraryTags.length > 0" class="tag-filter-bar" role="group" aria-label="自定义标签筛选">
+        <button
+          type="button"
+          class="tag-bar-chip"
+          :class="{ 'is-active': selectedTagId === null }"
+          @click="selectedTagId = null">
+          全部标签
+        </button>
+        <button
+          v-for="tag in store.libraryTags"
+          :key="tag.id"
+          type="button"
+          class="tag-bar-chip is-colored"
+          :class="{ 'is-active': selectedTagId === tag.id }"
+          :style="libraryTagPillStyle(tag.color)"
+          :aria-pressed="selectedTagId === tag.id"
+          @click="toggleTagFilter(tag.id)">
+          <i class="tag-bar-dot" aria-hidden="true"></i>
+          <span>{{ tag.name }}</span>
+          <span class="tag-bar-count">{{ tagComicCounts.get(tag.id) ?? 0 }}</span>
+        </button>
+        <button type="button" class="tag-bar-chip is-manage" @click="openManageTags">
+          <JmIcon name="edit" :size="13" />
+          <span>管理</span>
+        </button>
+      </div>
+
       <!-- 筛选与排序抽屉 -->
       <div v-if="filterSheetOpen" class="filter-sheet">
         <div class="filter-group">
@@ -550,6 +640,37 @@ const pendingCount = computed(() => {
               @click="libraryFilter = filter.value">
               {{ filter.label }}
               <span class="chip-count">{{ filter.count }}</span>
+            </button>
+          </div>
+        </div>
+        <div class="filter-group">
+          <div class="filter-label-row">
+            <span class="filter-label">自定义标签</span>
+            <button type="button" class="jm-link" @click="openManageTags">管理标签</button>
+          </div>
+          <div class="filter-chips">
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ 'is-active': selectedTagId === null }"
+              @click="selectedTagId = null">
+              不限
+            </button>
+            <button
+              v-for="tag in store.libraryTags"
+              :key="tag.id"
+              type="button"
+              class="filter-chip is-tag-chip"
+              :class="{ 'is-active': selectedTagId === tag.id }"
+              :style="libraryTagPillStyle(tag.color)"
+              @click="toggleTagFilter(tag.id)">
+              <i class="tag-bar-dot" aria-hidden="true"></i>
+              <span>{{ tag.name }}</span>
+              <span class="chip-count">{{ tagComicCounts.get(tag.id) ?? 0 }}</span>
+            </button>
+            <button v-if="store.libraryTags.length === 0" type="button" class="filter-chip" @click="openManageTags">
+              <JmIcon name="plus" :size="13" />
+              <span>新建标签</span>
             </button>
           </div>
         </div>
@@ -569,7 +690,7 @@ const pendingCount = computed(() => {
         </div>
       </div>
 
-      <!-- 选择模式工具条：移动端大拇指热区，极简批量删除 -->
+      <!-- 选择模式工具条：移动端大拇指热区，支持批量标签与批量删除 -->
       <div v-if="selectionMode" class="selection-bar">
         <button type="button" class="sel-close" aria-label="退出选择" title="退出选择" @click="clearSelection">
           <JmIcon name="close" :size="16" />
@@ -582,6 +703,14 @@ const pendingCount = computed(() => {
           :title="allChecked ? '取消全选' : '全选'"
           @click="toggleSelectAll">
           {{ allChecked ? '取消' : '全选' }}
+        </button>
+        <button
+          type="button"
+          class="sel-icon is-brand"
+          title="批量编辑所选漫画的标签"
+          @click="openAssignTags([...checkedComics])">
+          <JmIcon name="tag" :size="15" />
+          标签
         </button>
         <button type="button" class="sel-icon is-danger" title="删除所选漫画" @click="deleteDownloadedComics">
           <JmIcon name="trash" :size="16" />
@@ -605,10 +734,11 @@ const pendingCount = computed(() => {
           </div>
           <strong v-if="store.libraryRefreshError && !store.downloadedComicsLoaded">无法读取书库</strong>
           <strong v-else-if="searchQuery.trim()">无匹配漫画</strong>
+          <strong v-else-if="selectedTagId !== null">该标签下暂无漫画</strong>
           <strong v-else-if="libraryFilter !== 'all'">暂无漫画</strong>
           <strong v-else>书库为空</strong>
           <p v-if="libraryProblem">{{ libraryProblem }}</p>
-          <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
+          <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all' && selectedTagId === null">
             <p>{{ diagnosis.message }}</p>
             <ul v-if="diagnosis.skipped.length" class="diagnosis-list">
               <li v-for="item in diagnosis.skipped" :key="item">{{ item }}</li>
@@ -627,6 +757,10 @@ const pendingCount = computed(() => {
               <button v-if="store.libraryRefreshError" type="button" class="jm-btn" @click="openStorageSettings">
                 更改位置
               </button>
+            </template>
+            <template v-else-if="selectedTagId !== null">
+              <button type="button" class="jm-btn is-primary" @click="selectedTagId = null">查看全部漫画</button>
+              <button type="button" class="jm-btn" @click="openManageTags">管理标签</button>
             </template>
             <template v-else-if="diagnosis && !searchQuery.trim() && libraryFilter === 'all'">
               <button
@@ -660,6 +794,7 @@ const pendingCount = computed(() => {
             :selection-mode="selectionMode"
             @toggle-check="toggleCheck"
             @long-press="toggleCheck"
+            @edit-tags="openAssignTags([$event])"
             @delete="confirmDeleteComics([$event])" />
         </div>
 
@@ -684,6 +819,8 @@ const pendingCount = computed(() => {
         </nav>
       </div>
     </template>
+
+    <LibraryTagsDialog v-model:show="tagsDialogOpen" :mode="tagsDialogMode" :comics="tagsDialogComics" />
   </div>
 </template>
 
@@ -705,6 +842,17 @@ const pendingCount = computed(() => {
   gap: 10px;
   padding: calc(10px + var(--safe-top)) var(--jm-gutter) 8px;
   background: var(--jm-surface);
+}
+
+.segment-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.segment-actions .jm-icon-btn.is-active {
+  color: var(--jm-brand);
+  background: var(--jm-brand-soft);
 }
 
 .segment {
@@ -977,11 +1125,101 @@ const pendingCount = computed(() => {
   gap: 7px;
 }
 
+.filter-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .filter-label {
   color: var(--jm-text-3);
   font-size: var(--jm-fs-2xs);
   font-weight: 700;
   letter-spacing: 0.04em;
+}
+
+/* 自定义标签筛选条 */
+.tag-filter-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 8px var(--jm-gutter);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--jm-line);
+  background: var(--jm-surface);
+  scrollbar-width: none;
+}
+
+.tag-filter-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.tag-bar-chip {
+  display: inline-flex;
+  height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 0 11px;
+  color: var(--jm-text-2);
+  border: 1px solid transparent;
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
+  font-size: var(--jm-fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.tag-bar-chip:active {
+  transform: scale(0.96);
+}
+
+.tag-bar-chip.is-active {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
+}
+
+.tag-bar-chip.is-colored.is-active,
+.filter-chip.is-tag-chip.is-active {
+  color: var(--tag-text);
+  border-color: var(--tag-border);
+  background: var(--tag-bg);
+}
+
+.tag-bar-chip.is-manage {
+  color: var(--jm-text-3);
+  border: 1px dashed var(--jm-line-strong);
+  background: transparent;
+}
+
+.tag-bar-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--tag-dot);
+}
+
+.tag-bar-count {
+  color: var(--jm-text-3);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sel-icon.is-brand {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
 }
 
 .filter-chips {

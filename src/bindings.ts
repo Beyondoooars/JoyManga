@@ -113,26 +113,52 @@ export const commands = {
    */
   getReaderImageError: (filePath: string) => __TAURI_INVOKE<string | null>('get_reader_image_error', { filePath }),
   closeReaderArchive: () => __TAURI_INVOKE<void>('close_reader_archive'),
-  /**
-   *  Android 侧把当前网络是否计费推给后端。
-   *  前端在启动时与网络变化时各调一次，后端据此判断"仅 Wi-Fi 下载"。
-   */
+  /**  Android 侧把当前网络是否计费推给后端（当原生 JNI 快通道已激活时仅作幂等兜底，避免慢通道覆写）。 */
   setNetworkMetered: (metered: boolean) =>
     typedError<null, CommandError>(__TAURI_INVOKE('set_network_metered', { metered })),
-  /**
-   *  Android 侧把当前默认网络是否由 VPN 承载、以及默认网络标识推给后端。
-   *
-   *  手动 HTTP 代理只在没有 VPN 时生效（见 `Config::effective_proxy_url`），
-   *  所以状态一旦变化就必须重建已缓存的 HTTP 客户端，否则要等到下次改设置。
-   *  `network_key` 用来识别 Wi-Fi 与蜂窝网络互切：这种切换 VPN 布尔值通常不变，
-   *  但旧连接池与线路健康状态同样不能跨网络复用。
-   */
+  /**  Android 侧把当前默认网络是否由 VPN 承载以及默认网络标识推给后端。 */
   setNetworkVpn: (active: boolean, networkKey: string | null) =>
     typedError<null, CommandError>(__TAURI_INVOKE('set_network_vpn', { active, networkKey })),
   importLocalComics: (paths: string[], expectedRoot: string | null, forReading: boolean | null) =>
     typedError<ImportReport, CommandError>(__TAURI_INVOKE('import_local_comics', { paths, expectedRoot, forReading })),
   removeLibraryComic: (comicId: number, deleteFiles: boolean, expectedRoot: string) =>
     typedError<null, CommandError>(__TAURI_INVOKE('remove_library_comic', { comicId, deleteFiles, expectedRoot })),
+  getCredentialVaultStatus: () => __TAURI_INVOKE<CredentialVaultStatus>('get_credential_vault_status'),
+  saveCredentials: (username: string, password: string, autoLogin: boolean, passphrase: string | null) =>
+    typedError<CredentialVaultStatus, CommandError>(
+      __TAURI_INVOKE('save_credentials', { username, password, autoLogin, passphrase }),
+    ),
+  loginWithSavedCredentials: (passphrase: string | null) =>
+    typedError<LoginRespData, CommandError>(__TAURI_INVOKE('login_with_saved_credentials', { passphrase })),
+  unlockCredentialVault: (passphrase: string) =>
+    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('unlock_credential_vault', { passphrase })),
+  lockCredentialVault: () => __TAURI_INVOKE<CredentialVaultStatus>('lock_credential_vault'),
+  setCredentialMasterPassphrase: (currentPassphrase: string | null, newPassphrase: string) =>
+    typedError<CredentialVaultStatus, CommandError>(
+      __TAURI_INVOKE('set_credential_master_passphrase', { currentPassphrase, newPassphrase }),
+    ),
+  disableCredentialMasterPassphrase: (currentPassphrase: string) =>
+    typedError<CredentialVaultStatus, CommandError>(
+      __TAURI_INVOKE('disable_credential_master_passphrase', { currentPassphrase }),
+    ),
+  setCredentialAutoLogin: (enabled: boolean) =>
+    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('set_credential_auto_login', { enabled })),
+  clearSavedCredentials: () =>
+    typedError<CredentialVaultStatus, CommandError>(__TAURI_INVOKE('clear_saved_credentials')),
+  getLibraryTags: (expectedRoot: string | null) =>
+    typedError<LibraryTagsSnapshot, CommandError>(__TAURI_INVOKE('get_library_tags', { expectedRoot })),
+  createLibraryTag: (name: string, color: string, expectedRoot: string) =>
+    typedError<LibraryTagsSnapshot, CommandError>(__TAURI_INVOKE('create_library_tag', { name, color, expectedRoot })),
+  updateLibraryTag: (tagId: string, name: string, color: string, expectedRoot: string) =>
+    typedError<LibraryTagsSnapshot, CommandError>(
+      __TAURI_INVOKE('update_library_tag', { tagId, name, color, expectedRoot }),
+    ),
+  deleteLibraryTag: (tagId: string, expectedRoot: string) =>
+    typedError<LibraryTagsSnapshot, CommandError>(__TAURI_INVOKE('delete_library_tag', { tagId, expectedRoot })),
+  setComicTags: (comicIds: number[], addTagIds: string[], removeTagIds: string[], expectedRoot: string) =>
+    typedError<LibraryTagsSnapshot, CommandError>(
+      __TAURI_INVOKE('set_comic_tags', { comicIds, addTagIds, removeTagIds, expectedRoot }),
+    ),
 }
 
 /** Events */
@@ -140,6 +166,9 @@ export const events = {
   backgroundFailureEvent: makeEvent<BackgroundFailureEvent, BackgroundFailureEvent>('background-failure-event'),
   comicArchiveEvent: makeEvent<ComicArchiveEvent, ComicArchiveEvent>('comic-archive-event'),
   configChangedEvent: makeEvent<ConfigChangedEvent, ConfigChangedEvent>('config-changed-event'),
+  credentialVaultChangedEvent: makeEvent<CredentialVaultChangedEvent, CredentialVaultChangedEvent>(
+    'credential-vault-changed-event',
+  ),
   downloadAllFavoritesEvent: makeEvent<DownloadAllFavoritesEvent, DownloadAllFavoritesEvent>(
     'download-all-favorites-event',
   ),
@@ -437,6 +466,22 @@ export type Config = {
 
 export type ConfigChangedEvent = {
   config: Config
+}
+
+export type CredentialVaultChangedEvent = {
+  status: CredentialVaultStatus
+}
+
+/**  暴露给前端与诊断的脱敏状态快照（绝不包含密码明文或密钥材料）。 */
+export type CredentialVaultStatus = {
+  hasCredentials: boolean
+  usernameHint: string
+  protectionMode: VaultProtectionMode
+  locked: boolean
+  autoLogin: boolean
+  cipherSuite: string
+  kdf: string
+  updatedAt: number | null
 }
 
 /**
@@ -767,6 +812,18 @@ export type LibraryImportsCommittedEvent = {
   revision: number
 }
 
+export type LibraryTag = {
+  id: string
+  name: string
+  color: string
+}
+
+export type LibraryTagsSnapshot = {
+  tags?: LibraryTag[]
+  /**  以字符串形式保存 `comicId`（兼容 JS/JSON 对象键及负数本地导入 ID）→ 有序去重标签 ID 列表。 */
+  comicTags?: { [key in string]: string[] }
+}
+
 /**
  *  日志等级。
  *
@@ -911,6 +968,14 @@ export type ValidatedDownloadDir = {
 }
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value }
+
+export type VaultProtectionMode =
+  /**  尚未保存登录凭据 */
+  | 'None'
+  /**  本机密钥自动加密（支持自动登录） */
+  | 'DeviceKey'
+  /**  主口令加密（需解锁口令方可解密登录） */
+  | 'MasterPassphrase'
 
 export type WeeklyType = {
   id?: string

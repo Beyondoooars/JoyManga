@@ -164,17 +164,15 @@ internal class AndroidStorageHelper(
         return total
     }
 
-    fun clearInactiveStaging() {
-        submitStorageTask {
-            for (root in listOf(stagingFiles.importRoot(), stagingFiles.openRoot())) {
-                try {
-                    root.listFiles()
-                        ?.filter { !StagingDirectories.isActive(it.name) }
-                        ?.forEach { it.deleteRecursively() }
-                } catch (_: Exception) {}
-            }
-            try { File(activity.cacheDir, "android-imports").deleteRecursively() } catch (_: Exception) {}
+    fun clearInactiveStagingSync() {
+        for (root in listOf(stagingFiles.importRoot(), stagingFiles.openRoot())) {
+            try {
+                root.listFiles()
+                    ?.filter { !StagingDirectories.isActive(it.name) }
+                    ?.forEach { it.deleteRecursively() }
+            } catch (_: Exception) {}
         }
+        try { File(activity.cacheDir, "android-imports").deleteRecursively() } catch (_: Exception) {}
     }
 
     fun libraryPath(): String = libraryRoot().absolutePath
@@ -224,9 +222,12 @@ internal class AndroidStorageHelper(
             false
         } else {
             val probe = File(dir, ".write_test_${UUID.randomUUID()}")
-            probe.writeText("test")
-            probe.delete()
-            true
+            try {
+                probe.writeText("test")
+                true
+            } finally {
+                probe.delete()
+            }
         }
     } catch (_: Exception) {
         false
@@ -299,10 +300,14 @@ internal class AndroidStorageHelper(
         if (requestCode != REQUEST_STORAGE_PERMISSION) return
         val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
         activity.runOnUiThread {
-            webViewProvider()?.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('jm-permission-result', {detail:{request:'storage',granted:$granted}}))",
-                null,
-            )
+            val view = webViewProvider() ?: return@runOnUiThread
+            if (!isCurrentView(view)) return@runOnUiThread
+            try {
+                view.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('jm-permission-result', {detail:{request:'storage',granted:$granted}}))",
+                    null,
+                )
+            } catch (_: RuntimeException) {}
         }
     }
 

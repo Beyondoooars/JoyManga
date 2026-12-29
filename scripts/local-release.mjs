@@ -4,8 +4,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import path from 'node:path'
 import { resolveAndroidToolchain } from './android-toolchain.mjs'
 import { androidVersionCode, compareSemver, nextVersion, updateVersion } from './bump-version.mjs'
-import { hasReleaseSigningCredentials, loadReleaseEnv, requireReleaseSigningCredentials } from './release-env.mjs'
+import {
+  hasReleaseSigningCredentials,
+  keystorePath,
+  loadReleaseEnv,
+  requireReleaseSigningCredentials,
+} from './release-env.mjs'
 import { generateReleaseNotes } from './release-notes.mjs'
+import { checkApkFile } from './verify-android-apk.mjs'
 
 const root = process.cwd()
 const publisher = { login: 'Beyondoooars', id: 101119019 }
@@ -166,14 +172,14 @@ function localTagExists(version) {
   return res.status === 0
 }
 
+function jdkTool(name) {
+  const exe = process.platform === 'win32' ? `${name}.exe` : name
+  return process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', exe) : exe
+}
+
 function verifyKeystoreBeforeBuild() {
   const { keystore, certSha256 } = requireReleaseSigningCredentials(root, process.env)
-  const javaHome = process.env.JAVA_HOME
-  const keytool = javaHome
-    ? path.join(javaHome, 'bin', process.platform === 'win32' ? 'keytool.exe' : 'keytool')
-    : process.platform === 'win32'
-      ? 'keytool.exe'
-      : 'keytool'
+  const keytool = jdkTool('keytool')
 
   let out
   try {
@@ -203,20 +209,16 @@ function verifyKeystoreBeforeBuild() {
 }
 
 function runPreflightChecks() {
-  console.log('[local-release] 1/3 运行前端与主机 Rust 全量门禁 (pnpm check)...')
+  console.log('[local-release] 1/2 运行前端、校验脚本与主机 Rust 全量门禁 (pnpm check)...')
   runInherit('pnpm', ['check'])
 
-  console.log('[local-release] 2/3 运行 Android ARM64 目标 Clippy 检查...')
+  console.log('[local-release] 2/2 运行 Android ARM64 目标 Clippy 检查...')
   const { env } = resolveAndroidToolchain(process.env)
   runInherit(
     'cargo',
     ['clippy', '--manifest-path', 'src-tauri/Cargo.toml', '--target', 'aarch64-linux-android', '--', '-D', 'warnings'],
     { env },
   )
-
-  console.log('[local-release] 3/3 运行 APK ELF 对齐校验器自测...')
-  const py = process.platform === 'win32' ? 'python.exe' : 'python3'
-  runInherit(py, ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_android_apk.py'])
 }
 
 function runAndroidJvmUnitTests() {
@@ -273,18 +275,13 @@ function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
   const { buildToolsDir } = resolveAndroidToolchain(process.env)
   const tool = (name) =>
     path.join(buildToolsDir, process.platform === 'win32' ? `${name}${name === 'apksigner' ? '.bat' : '.exe'}` : name)
-  const py = process.platform === 'win32' ? 'python.exe' : 'python3'
 
-  runInherit(py, ['-B', 'scripts/verify-android-apk.py', apkPath])
+  checkApkFile(apkPath)
 
   if (!testMode) {
     const { certSha256 } = requireReleaseSigningCredentials(root, process.env)
     const apksignerJar = path.join(buildToolsDir, 'lib', 'apksigner.jar')
-    const javaBin = process.env.JAVA_HOME
-      ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
-      : process.platform === 'win32'
-        ? 'java.exe'
-        : 'java'
+    const javaBin = jdkTool('java')
     const signature = existsSync(apksignerJar)
       ? runOutput(javaBin, ['-jar', apksignerJar, 'verify', '--print-certs', apkPath])
       : runOutput(tool('apksigner'), ['verify', '--print-certs', apkPath])
@@ -558,17 +555,12 @@ async function publishToGithub({ api, remoteMain, target, version, buildStamp, a
 async function handleCheckPublisher() {
   const repository = ensureExpectedRepo()
   loadReleaseEnv(root)
-  const ks = path.join(root, 'src-tauri', 'gen', 'android', 'app', 'release.keystore')
+  const ks = keystorePath(root)
   if (hasReleaseSigningCredentials(root)) {
     verifyKeystoreBeforeBuild()
     console.log('[local-release] ✓ 本地正式签名证书密码、别名与 SHA-256 指纹核验通过')
   } else if (existsSync(ks) && process.env.KEYSTORE_PASSWORD?.trim()) {
-    const javaHome = process.env.JAVA_HOME
-    const keytool = javaHome
-      ? path.join(javaHome, 'bin', process.platform === 'win32' ? 'keytool.exe' : 'keytool')
-      : process.platform === 'win32'
-        ? 'keytool.exe'
-        : 'keytool'
+    const keytool = jdkTool('keytool')
     const out = execFileSync(keytool, ['-list', '-v', '-keystore', ks, '-storepass:env', 'KEYSTORE_PASSWORD'], {
       cwd: root,
       env: process.env,

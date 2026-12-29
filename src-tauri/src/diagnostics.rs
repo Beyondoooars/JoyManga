@@ -247,6 +247,14 @@ pub fn build_report(
     let crashes = collect_crashes(app, &mut notes);
     let frontend_logs = collect_frontend_logs(frontend_logs, &mut notes);
 
+    let mut config_info = ConfigInfo::from(&config);
+    if let Some(vault) = app.try_state::<crate::credential_vault::CredentialVault>() {
+        let status = vault.status();
+        config_info.auto_login = status.auto_login;
+        config_info.username_saved = status.has_credentials;
+        config_info.password_saved = status.has_credentials;
+    }
+
     let mut report = DiagnosticsReport {
         generated_at: now_millis(),
         app: AppInfo {
@@ -263,7 +271,7 @@ pub fn build_report(
             metered_known: crate::network_state::is_known(),
             vpn: crate::network_state::is_vpn_active(),
         },
-        config: ConfigInfo::from(&config),
+        config: config_info,
         queue,
         archive_intents,
         logs,

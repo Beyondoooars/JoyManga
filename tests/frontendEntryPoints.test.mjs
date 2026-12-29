@@ -78,6 +78,7 @@ const { default: FavoriteUpdates } = await import('../src/components/FavoriteUpd
 const { default: UncompletedProgresses } =
   await import('../src/panes/ProgressesPane/components/UncompletedProgresses.vue')
 const { default: SearchPane } = await import('../src/panes/SearchPane.vue')
+const { default: AccountPane } = await import('../src/panes/AccountPane.vue')
 const { default: ComicCard } = await import('../src/components/ComicCard.vue')
 const { useAppUpdate } = await import('../src/composables/useAppUpdate.ts')
 const { favoriteUpdateKey } = await import('../src/utils/favoriteUpdates.ts')
@@ -204,6 +205,7 @@ function mount(t, component, { prepare, props } = {}) {
   for (const [name, tag] of Object.entries({
     button: 'button',
     alert: 'aside',
+    checkbox: 'input',
     input: 'input',
     'input-number': 'input',
     select: 'select',
@@ -739,9 +741,26 @@ test('a late import commit refreshes the current library pane independently of t
   const root = '/private/library'
   bridge.libraryPath = () => root
   bridge.notifyOpenFileReadyForPage = t.mock.fn()
-  for (const name of ['configChangedEvent', 'sessionChangedEvent', 'comicArchiveEvent', 'favoriteChangedEvent']) {
+  for (const name of [
+    'configChangedEvent',
+    'sessionChangedEvent',
+    'comicArchiveEvent',
+    'favoriteChangedEvent',
+    'credentialVaultChangedEvent',
+  ]) {
     t.mock.method(events[name], 'listen', async () => () => {})
   }
+  t.mock.method(commands, 'getCredentialVaultStatus', async () => ({
+    hasCredentials: false,
+    usernameHint: '',
+    protectionMode: 'None',
+    locked: false,
+    autoLogin: false,
+    cipherSuite: 'AES-256-GCM',
+    kdf: '',
+    updatedAt: null,
+  }))
+  t.mock.method(commands, 'getLibraryTags', async () => ok({ tags: [], comicTags: {} }))
   const subscribe = Promise.withResolvers()
   let listenCount = 0
   let receiveCommit
@@ -1897,4 +1916,208 @@ test('ReaderDialog honors readerFullscreen, defaultFitMode, and invertVolumePagi
   windowEvents.dispatchEvent(new CustomEvent('jm-volume-page', { cancelable: true, detail: 'next' }))
   await nextTick()
   assert.match(page(), /^1\s*\/\s*4$/)
+})
+
+test('SearchPane clears search input on exit button, JM redirect, tab leave, and resetSearchPane', async (t) => {
+  t.mock.method(commands, 'getWeeklyInfo', async () => ok(weeklyInfo))
+  t.mock.method(commands, 'getWeekly', async () => ok({ total: 0, list: [] }))
+  t.mock.method(commands, 'searchDual', async (query) => {
+    if (query === '422866') {
+      return ok({
+        original: { Comic: { id: 422866, name: '直达漫画', author: [], tags: [], chapterInfos: [] } },
+        converted: null,
+        convertedError: null,
+        originalError: null,
+        convertedKeyword: null,
+        warnings: [],
+      })
+    }
+    return ok({
+      original: { SearchResult: { content: [], total: 0, hasMore: false } },
+      converted: null,
+      convertedError: null,
+      originalError: null,
+      convertedKeyword: null,
+      warnings: [],
+    })
+  })
+
+  const activeTab = ref('search')
+  const Host = defineComponent({
+    setup() {
+      return () =>
+        h(KeepAlive, null, {
+          default: () => (activeTab.value === 'search' ? h(SearchPane) : h('div', 'other')),
+        })
+    },
+  })
+  const { root, store } = mount(t, Host, {
+    prepare(state) {
+      state.applyConfig(config, true)
+    },
+  })
+  const getInput = () => find(root, (el) => el.type === 'input' && el.props.type === 'search')
+  const submit = async (keyword) => {
+    const input = getInput()
+    input.value = keyword
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    input.props.onKeydown({ key: 'Enter', isComposing: false })
+    await settle()
+  }
+
+  // 1. 搜索完成后点击退出按钮，搜索框清空并回到每周必看
+  await submit('naruto')
+  assert.equal(getInput().value, 'naruto')
+  click(find(root, (el) => el.props['aria-label'] === '退出搜索'))
+  await nextTick()
+  assert.equal(getInput().value, '')
+  assert.equal(
+    find(root, (el) => el.props['aria-label'] === '退出搜索'),
+    undefined,
+  )
+
+  // 2. 搜索 JM 号直达漫画详情后立即清空搜索框
+  await submit('422866')
+  assert.equal(store.chapterDetailShowing, true)
+  assert.equal(getInput().value, '')
+  store.closeComicDetail()
+  await nextTick()
+
+  // 3. 搜索完成后切换到其他标签页（非进入漫画详情），返回后搜索框已清空
+  await submit('bleach')
+  assert.equal(getInput().value, 'bleach')
+  activeTab.value = 'other'
+  await nextTick()
+  activeTab.value = 'search'
+  await nextTick()
+  assert.equal(getInput().value, '')
+
+  // 4. 重复点击「发现」标签触发 resetSearchPane 时清空搜索框
+  await submit('onepiece')
+  assert.equal(getInput().value, 'onepiece')
+  store.resetSearchPane()
+  await nextTick()
+  assert.equal(getInput().value, '')
+})
+
+test('DownloadedPane renders custom library tags, filters comics by tag and search, and supports tag assignment', async (t) => {
+  const books = [
+    { id: 101, name: '山间旅行', author: ['小林'], tags: [], isDownloaded: true, chapterInfos: [] },
+    { id: 102, name: '城市日记', author: ['小张'], tags: [], isDownloaded: true, chapterInfos: [] },
+  ]
+  const tagsSnapshot = {
+    tags: [
+      { id: 't1', name: '必看', color: 'pink' },
+      { id: 't2', name: '收藏精选', color: 'blue' },
+      { id: 't3', name: '画风绝佳', color: 'teal' },
+    ],
+    comicTags: {
+      101: ['t1', 't2', 't3'],
+    },
+  }
+  t.mock.method(commands, 'getDownloadedComics', async () =>
+    ok({ root: 'library', complete: true, revision: 1, comics: books }),
+  )
+  t.mock.method(commands, 'diagnoseLibrary', async () => ok({ kind: 'Ready', skipped: [] }))
+  t.mock.method(commands, 'getLibraryTags', async () => ok(tagsSnapshot))
+  const setComicTags = t.mock.method(commands, 'setComicTags', async (comicIds, addTagIds) =>
+    ok({
+      tags: tagsSnapshot.tags,
+      comicTags: { ...tagsSnapshot.comicTags, [String(comicIds[0])]: addTagIds },
+    }),
+  )
+
+  const { root, store } = mount(t, DownloadedPane, {
+    prepare(state) {
+      state.currentTabName = 'downloaded'
+      state.downloadedSubTab = 'library'
+      state.applyConfig({ ...config, downloadDir: 'library' }, true)
+    },
+  })
+  await settle()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  await settle()
+
+  // 卡片最多展示 2 个标签 + '+1' 溢出角标
+  assert.match(textOf(root), /必看/)
+  assert.match(textOf(root), /收藏精选/)
+  assert.match(textOf(root), /\+1/)
+
+  // 点击自定义标签筛选条，仅保留带「必看」标签的漫画
+  const tagBar = find(root, (el) => el.props['aria-label'] === '自定义标签筛选')
+  assert.ok(tagBar)
+  clickButton(tagBar, '必看')
+  await nextTick()
+  assert.match(textOf(root), /山间旅行/)
+  assert.doesNotMatch(textOf(root), /城市日记/)
+
+  // 再次点击取消筛选，确认两本恢复显示
+  clickButton(tagBar, '必看')
+  await nextTick()
+  assert.match(textOf(root), /城市日记/)
+
+  // 调用 store.setComicTags 更新标签
+  await store.setComicTags([102], ['t2'], [])
+  assert.equal(setComicTags.mock.callCount(), 1)
+  assert.deepEqual(
+    store.getComicTags(102).map((tag) => tag.name),
+    ['收藏精选'],
+  )
+})
+
+test('AccountPane renders credential vault status and unlocks locked vault via loginWithSavedCredentials', async (t) => {
+  t.mock.method(commands, 'getCredentialVaultStatus', async () => ({
+    hasCredentials: true,
+    usernameHint: 'al***ce',
+    protectionMode: 'MasterPassphrase',
+    locked: true,
+    autoLogin: true,
+    cipherSuite: 'AES-256-GCM',
+    kdf: 'PBKDF2-HMAC-SHA256',
+    updatedAt: 1000,
+  }))
+  const loginWithSaved = t.mock.method(commands, 'loginWithSavedCredentials', async (passphrase) => {
+    assert.equal(passphrase, 'unlock2026')
+    return ok({
+      profile: { uid: '42', username: 'alice', coin: 100, album_favorites: 5, level: 2, level_name: 'Lv.2' },
+      sessionEpoch: 2,
+      switchedApiDomainMode: null,
+    })
+  })
+
+  const { root, store } = mount(t, AccountPane, {
+    prepare(state) {
+      state.applyConfig(config, true)
+      state.applyCredentialVault({
+        hasCredentials: true,
+        usernameHint: 'al***ce',
+        protectionMode: 'MasterPassphrase',
+        locked: true,
+        autoLogin: true,
+        cipherSuite: 'AES-256-GCM',
+        kdf: 'PBKDF2-HMAC-SHA256',
+        updatedAt: 1000,
+      })
+    },
+  })
+  await settle()
+
+  assert.match(textOf(root), /al\*\*\*ce/)
+  assert.match(textOf(root), /主口令已锁/)
+  assert.match(textOf(root), /AES-256-GCM/)
+
+  // 输入主口令后点击「解锁并登录」
+  const passInput = find(root, (el) => el.type === 'input' && el.props.type === 'password')
+  assert.ok(passInput)
+  passInput.props['onUpdate:value']?.('unlock2026')
+  passInput.props.onInput?.({ target: { value: 'unlock2026' } })
+  await nextTick()
+  clickButton(root, '解锁并登录')
+  await settle()
+
+  assert.equal(loginWithSaved.mock.callCount(), 1)
+  assert.equal(store.userProfile?.uid, '42')
+  // 前端配置中绝不写入明文密码
+  assert.equal(store.config.password ?? '', '')
 })

@@ -30,7 +30,8 @@ specta = { version = "=2.0.0-rc.26", features = ["serde_json"] }
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
 specta-typescript = { version = "0.0.13" }
 
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "cookies", "rustls", "query", "form", "socks"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "form", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 reqwest-retry = { version = "0.9.1" }
 reqwest-middleware = { version = "0.5.2", features = ["query", "form"] }
 
@@ -40,18 +41,18 @@ md5 = { version = "0.8.1" }
 aes = { version = "0.9.3" }
 
 anyhow = { version = "1" }
-tokio = { version = "1.40.0", features = ["full"] }
+tokio = { version = "1.40.0", features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 bytes = { version = "1.7.2" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.5", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 image-webp = "0.2.4"
 png = "0.18.1"
-parking_lot = { version = "0.13.0", features = ["send_guard"] }
+parking_lot = "0.12"
 rayon = { version = "1.10.0" }
 uuid = { version = "1.15.1", features = ["v4"] }
 zip = { version = "=9.2.1", default-features = false, features = ["deflate"] }
 tracing = { version = "0.1.41" }
-tracing-subscriber = { version = "0.3.19", features = ["json", "time", "local-time"] }
+tracing-subscriber = { version = "0.3.19", features = ["time", "local-time"] }
 tracing-appender = { version = "0.2.3" }
 notify = { version = "8.0.0" }
 walkdir = { version = "2.5.0" }
@@ -70,6 +71,9 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tokio = { version = "1.40.0", features = ["net", "io-util"] }
 
 [profile.release]
 strip = true

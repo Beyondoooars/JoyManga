@@ -214,6 +214,33 @@ impl DownloadManager {
             .count()
     }
 
+    /// 原生通知栏「取消当前」的 JNI 直连兜底：优先取消正在下载（Downloading）的章节，
+    /// 若均在排队（Pending）则取消第一个排队章节。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn cancel_first_active_task(&self) -> bool {
+        let target_id = {
+            let tasks = self.download_tasks.read();
+            let downloading = tasks.iter().find_map(|(&id, task)| {
+                (*task.state_sender.borrow() == DownloadTaskState::Downloading).then_some(id)
+            });
+            downloading.or_else(|| {
+                tasks.iter().find_map(|(&id, task)| {
+                    (*task.state_sender.borrow() == DownloadTaskState::Pending).then_some(id)
+                })
+            })
+        };
+        let Some(chapter_id) = target_id else {
+            return false;
+        };
+        match self.cancel_download_task(chapter_id) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(chapter_id, %error, "原生 JNI 取消下载任务失败");
+                false
+            }
+        }
+    }
+
     pub fn restore_pending(&self) -> anyhow::Result<()> {
         self.restore_pending_with_recovery(false)
     }

@@ -11,7 +11,7 @@
  * 模块不依赖 Vue/Tauri，便于用 node 测试。
  */
 
-import type { Comic, ComicInSearch, SearchSort } from '../bindings'
+import type { Comic, ComicInSearch, SearchSort } from '../bindings.ts'
 import type { SearchFilter, SearchLanguageInfo } from './searchLanguage.ts'
 import { detectSearchLanguage, matchesLanguageFilter } from './searchLanguage.ts'
 import { searchContentTags, type SearchContentTag } from './searchTags.ts'
@@ -66,7 +66,6 @@ export class SearchSession {
   private readonly tagsByComic = new Map<number, string[]>()
   private readonly tags = new Map<string, SearchContentTag>()
   private ordered: ComicInSearch[] = []
-  private convertedKeyword: string | null = null
   private filter: SearchFilter = 'all'
   private contentTag: string | null
   private orderMode: OrderMode
@@ -143,10 +142,6 @@ export class SearchSession {
     return [...this.tags.values()]
   }
 
-  get convertedKeywordValue(): string | null {
-    return this.convertedKeyword
-  }
-
   get warningsList(): string[] {
     return [...this.warnings]
   }
@@ -157,15 +152,6 @@ export class SearchSession {
 
   get visibleCount(): number {
     return this.visibleItems().length
-  }
-
-  /** 已加载的合并结果数（未筛选） */
-  get loadedCount(): number {
-    return this.ordered.length
-  }
-
-  get streamCount(): number {
-    return this.streams.length
   }
 
   get exhausted(): boolean {
@@ -322,7 +308,6 @@ export class SearchSession {
   }
 
   private ensureConvertedStream(convertedKeyword: string | null): void {
-    this.convertedKeyword = convertedKeyword
     if (convertedKeyword === null || this.stream('converted') !== undefined) return
     // 第 1 页已经随首次请求一起取过，马上会交给 applyPage 并推进到第 2 页；
     // 游标必须从 1 开始，否则第 2 页会被跳过。

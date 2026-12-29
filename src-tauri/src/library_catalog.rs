@@ -451,17 +451,66 @@ impl RegisteredCbz {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryTag {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryTagsSnapshot {
+    #[serde(default)]
+    pub tags: Vec<LibraryTag>,
+    /// 以字符串形式保存 `comicId`（兼容 JS/JSON 对象键及负数本地导入 ID）→ 有序去重标签 ID 列表。
+    #[serde(default)]
+    pub comic_tags: BTreeMap<String, Vec<String>>,
+}
+
+pub(crate) const VALID_TAG_COLORS: &[&str] = &["pink", "blue", "teal", "amber", "purple", "slate"];
+const MAX_LIBRARY_TAGS: usize = 64;
+const MAX_TAG_NAME_CHARS: usize = 24;
+const MAX_TAGS_PER_COMIC: usize = 20;
+
+fn normalize_tag_name(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "标签名称不能为空");
+    let count = trimmed.chars().count();
+    ensure!(
+        count <= MAX_TAG_NAME_CHARS,
+        "标签名称不能超过 {MAX_TAG_NAME_CHARS} 个字符"
+    );
+    ensure!(
+        !trimmed.chars().any(char::is_control),
+        "标签名称不能包含控制字符"
+    );
+    Ok(trimmed.to_string())
+}
+
+fn normalize_tag_color(raw: &str) -> anyhow::Result<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    ensure!(
+        VALID_TAG_COLORS.contains(&lower.as_str()),
+        "不支持的标签颜色：{raw}"
+    );
+    Ok(lower)
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct RemovedRecord {
     root: String,
     id: i64,
 }
 
-/// 只撤销本次移除新增的隐藏记录和删除的私有清单。
+/// 只撤销本次移除新增的隐藏记录、删除的私有清单以及清理的自定义标签关联。
 #[derive(Serialize, Deserialize)]
 pub(crate) struct RemovalCatalogUndo {
     added_marks: Vec<RemovedRecord>,
     forgotten_files: BTreeMap<PathBuf, BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>>,
+    #[serde(default)]
+    removed_tags: Vec<(String, String, Vec<String>)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -471,6 +520,8 @@ pub(crate) struct LibraryCatalog {
     removed: Vec<RemovedRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     copied_files: BTreeMap<PathBuf, BTreeMap<PathBuf, crate::file_fingerprint::FileFingerprint>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tags_by_root: BTreeMap<String, LibraryTagsSnapshot>,
 }
 
 impl Default for LibraryCatalog {
@@ -480,6 +531,7 @@ impl Default for LibraryCatalog {
             imports: Vec::new(),
             removed: Vec::new(),
             copied_files: BTreeMap::new(),
+            tags_by_root: BTreeMap::new(),
         }
     }
 }
@@ -515,6 +567,16 @@ pub(crate) fn restore_comic_in_catalog(app: &AppHandle, root: &Path, comic_id: i
 
 impl LibraryCatalog {
     pub(crate) fn removal_undo(&self, next: &Self) -> RemovalCatalogUndo {
+        let mut removed_tags = Vec::new();
+        for (root, old_snap) in &self.tags_by_root {
+            let next_map = next.tags_by_root.get(root);
+            for (comic_key, tag_ids) in &old_snap.comic_tags {
+                let still_present = next_map.is_some_and(|s| s.comic_tags.contains_key(comic_key));
+                if !still_present {
+                    removed_tags.push((root.clone(), comic_key.clone(), tag_ids.clone()));
+                }
+            }
+        }
         RemovalCatalogUndo {
             added_marks: next
                 .removed
@@ -528,6 +590,7 @@ impl LibraryCatalog {
                 .filter(|(path, _)| !next.copied_files.contains_key(*path))
                 .map(|(path, files)| (path.clone(), files.clone()))
                 .collect(),
+            removed_tags,
         }
     }
 
@@ -545,6 +608,20 @@ impl LibraryCatalog {
             {
                 entry.insert(files.clone());
                 changed = true;
+            }
+        }
+        for (root, comic_key, tag_ids) in &undo.removed_tags {
+            if let Some(snap) = current.tags_by_root.get_mut(root) {
+                let valid: HashSet<&str> = snap.tags.iter().map(|t| t.id.as_str()).collect();
+                let restored: Vec<String> = tag_ids
+                    .iter()
+                    .filter(|id| valid.contains(id.as_str()))
+                    .cloned()
+                    .collect();
+                if !restored.is_empty() && !snap.comic_tags.contains_key(comic_key) {
+                    snap.comic_tags.insert(comic_key.clone(), restored);
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -692,12 +769,185 @@ impl LibraryCatalog {
     }
 
     pub fn remove(&mut self, root: &Path, id: i64) {
+        let key = root_key(root);
         let record = RemovedRecord {
-            root: root_key(root),
+            root: key.clone(),
             id,
         };
         if !self.removed.contains(&record) {
             self.removed.push(record);
+        }
+        if let Some(snap) = self.tags_by_root.get_mut(&key) {
+            snap.comic_tags.remove(&id.to_string());
+        }
+    }
+
+    pub(crate) fn tags_snapshot(&self, root: &Path) -> LibraryTagsSnapshot {
+        self.tags_by_root
+            .get(&root_key(root))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn create_tag(
+        &mut self,
+        root: &Path,
+        name: &str,
+        color: &str,
+    ) -> anyhow::Result<LibraryTagsSnapshot> {
+        let clean_name = normalize_tag_name(name)?;
+        let clean_color = normalize_tag_color(color)?;
+        let key = root_key(root);
+        let snap = self.tags_by_root.entry(key).or_default();
+        ensure!(
+            snap.tags.len() < MAX_LIBRARY_TAGS,
+            "自定义标签最多支持 {MAX_LIBRARY_TAGS} 个"
+        );
+        let lower_name = clean_name.to_lowercase();
+        ensure!(
+            !snap
+                .tags
+                .iter()
+                .any(|tag| tag.name.to_lowercase() == lower_name),
+            "标签「{clean_name}」已存在"
+        );
+        snap.tags.push(LibraryTag {
+            id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+            name: clean_name,
+            color: clean_color,
+        });
+        Ok(snap.clone())
+    }
+
+    pub(crate) fn update_tag(
+        &mut self,
+        root: &Path,
+        tag_id: &str,
+        name: &str,
+        color: &str,
+    ) -> anyhow::Result<LibraryTagsSnapshot> {
+        let clean_name = normalize_tag_name(name)?;
+        let clean_color = normalize_tag_color(color)?;
+        let key = root_key(root);
+        let snap = self.tags_by_root.get_mut(&key).context("目标标签不存在")?;
+        let lower_name = clean_name.to_lowercase();
+        ensure!(
+            !snap
+                .tags
+                .iter()
+                .any(|tag| tag.id != tag_id && tag.name.to_lowercase() == lower_name),
+            "标签「{clean_name}」已存在"
+        );
+        let target = snap
+            .tags
+            .iter_mut()
+            .find(|tag| tag.id == tag_id)
+            .context("目标标签不存在")?;
+        target.name = clean_name;
+        target.color = clean_color;
+        Ok(snap.clone())
+    }
+
+    pub(crate) fn delete_tag(
+        &mut self,
+        root: &Path,
+        tag_id: &str,
+    ) -> anyhow::Result<LibraryTagsSnapshot> {
+        let key = root_key(root);
+        let snap = self.tags_by_root.entry(key).or_default();
+        let before = snap.tags.len();
+        snap.tags.retain(|tag| tag.id != tag_id);
+        ensure!(snap.tags.len() != before, "目标标签不存在");
+        snap.comic_tags.retain(|_, ids| {
+            ids.retain(|id| id != tag_id);
+            !ids.is_empty()
+        });
+        Ok(snap.clone())
+    }
+
+    pub(crate) fn set_comic_tags(
+        &mut self,
+        root: &Path,
+        comic_ids: &[i64],
+        add_tag_ids: &[String],
+        remove_tag_ids: &[String],
+    ) -> anyhow::Result<LibraryTagsSnapshot> {
+        ensure!(!comic_ids.is_empty(), "请先选择至少一本漫画");
+        let key = root_key(root);
+        let snap = self.tags_by_root.entry(key).or_default();
+        let valid_ids: HashSet<&str> = snap.tags.iter().map(|t| t.id.as_str()).collect();
+        for tag_id in add_tag_ids {
+            ensure!(
+                valid_ids.contains(tag_id.as_str()),
+                "要添加的标签不存在或已被删除"
+            );
+        }
+        let remove_set: HashSet<&str> = remove_tag_ids.iter().map(String::as_str).collect();
+        for &comic_id in comic_ids {
+            let comic_key = comic_id.to_string();
+            let entry = snap.comic_tags.entry(comic_key.clone()).or_default();
+            entry.retain(|id| valid_ids.contains(id.as_str()) && !remove_set.contains(id.as_str()));
+            for tag_id in add_tag_ids {
+                if !entry.contains(tag_id) {
+                    ensure!(
+                        entry.len() < MAX_TAGS_PER_COMIC,
+                        "单本漫画最多绑定 {MAX_TAGS_PER_COMIC} 个标签"
+                    );
+                    entry.push(tag_id.clone());
+                }
+            }
+            if entry.is_empty() {
+                snap.comic_tags.remove(&comic_key);
+            }
+        }
+        Ok(snap.clone())
+    }
+
+    pub(crate) fn validate_tags_snapshot(snapshot: &LibraryTagsSnapshot) -> anyhow::Result<()> {
+        ensure!(
+            snapshot.tags.len() <= MAX_LIBRARY_TAGS,
+            "自定义标签数量超出上限"
+        );
+        let mut seen_ids = HashSet::with_capacity(snapshot.tags.len());
+        let mut seen_names = HashSet::with_capacity(snapshot.tags.len());
+        for tag in &snapshot.tags {
+            ensure!(
+                !tag.id.trim().is_empty() && tag.id.len() <= 64,
+                "标签编号格式无效"
+            );
+            ensure!(seen_ids.insert(tag.id.as_str()), "存在重复标签编号");
+            let clean_name = normalize_tag_name(&tag.name)?;
+            ensure!(
+                seen_names.insert(clean_name.to_lowercase()),
+                "存在重复标签名称"
+            );
+            normalize_tag_color(&tag.color)?;
+        }
+        for (comic_key, tag_ids) in &snapshot.comic_tags {
+            let parsed = comic_key.parse::<i64>().context("标签关联的作品编号无效")?;
+            ensure!(
+                comic_key == &parsed.to_string(),
+                "标签关联的作品编号格式无效"
+            );
+            ensure!(
+                tag_ids.len() <= MAX_TAGS_PER_COMIC,
+                "单本漫画绑定的标签过多"
+            );
+            let mut comic_seen = HashSet::with_capacity(tag_ids.len());
+            for id in tag_ids {
+                ensure!(seen_ids.contains(id.as_str()), "标签关联引用了不存在的标签");
+                ensure!(comic_seen.insert(id.as_str()), "同一作品包含重复标签引用");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_tags_snapshot(&mut self, root: &Path, snapshot: LibraryTagsSnapshot) {
+        let key = root_key(root);
+        if snapshot.tags.is_empty() && snapshot.comic_tags.is_empty() {
+            self.tags_by_root.remove(&key);
+        } else {
+            self.tags_by_root.insert(key, snapshot);
         }
     }
 
@@ -1209,5 +1459,80 @@ mod tests {
         assert_eq!(online.chapter_infos[1].is_downloaded, Some(true));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn custom_library_tags_crud_batch_assign_and_removal_undo() {
+        let dir = std::env::temp_dir().join(format!("jm-tags-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root_a = dir.join("root-a");
+        let root_b = dir.join("root-b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        let catalog_file = dir.join(".library.json");
+
+        let mut catalog = LibraryCatalog::default();
+        let snap1 = catalog.create_tag(&root_a, " 精品收藏 ", "pink").unwrap();
+        assert_eq!(snap1.tags.len(), 1);
+        let tag_a = snap1.tags[0].id.clone();
+        // 同书库忽略大小写防重名
+        assert!(catalog.create_tag(&root_a, "精品收藏", "blue").is_err());
+        // 不同书库互不干扰
+        assert!(catalog.create_tag(&root_b, "精品收藏", "blue").is_ok());
+
+        let snap2 = catalog.create_tag(&root_a, "待补完", "teal").unwrap();
+        let tag_b = snap2.tags[1].id.clone();
+
+        // 批量打标签并去重
+        let assigned = catalog
+            .set_comic_tags(
+                &root_a,
+                &[1001, -2002],
+                &[tag_a.clone(), tag_b.clone()],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            assigned.comic_tags.get("1001"),
+            Some(&vec![tag_a.clone(), tag_b.clone()])
+        );
+        assert_eq!(
+            assigned.comic_tags.get("-2002"),
+            Some(&vec![tag_a.clone(), tag_b.clone()])
+        );
+
+        // 修改名称和颜色保持关联 ID 不变
+        let renamed = catalog
+            .update_tag(&root_a, &tag_a, "年度必看", "amber")
+            .unwrap();
+        assert_eq!(renamed.tags[0].name, "年度必看");
+        assert_eq!(renamed.tags[0].color, "amber");
+        assert_eq!(renamed.comic_tags.get("1001").unwrap()[0], tag_a);
+
+        // 移除漫画记录时清除关联并支持事务撤销恢复
+        catalog.save(&catalog_file).unwrap();
+        let before_remove = catalog.clone();
+        catalog.remove(&root_a, 1001);
+        assert!(!catalog
+            .tags_snapshot(&root_a)
+            .comic_tags
+            .contains_key("1001"));
+        let undo = before_remove.removal_undo(&catalog);
+        catalog.save(&catalog_file).unwrap();
+        LibraryCatalog::undo_removal_at(&catalog_file, &undo).unwrap();
+        let after_undo = LibraryCatalog::load(&catalog_file).unwrap();
+        assert_eq!(
+            after_undo.tags_snapshot(&root_a).comic_tags.get("1001"),
+            Some(&vec![tag_a.clone(), tag_b.clone()])
+        );
+
+        // 删除标签时级联清理所有漫画引用
+        let mut reloaded = after_undo;
+        let after_del = reloaded.delete_tag(&root_a, &tag_a).unwrap();
+        assert_eq!(after_del.tags.len(), 1);
+        assert_eq!(after_del.comic_tags.get("1001"), Some(&vec![tag_b.clone()]));
+        assert!(LibraryCatalog::validate_tags_snapshot(&after_del).is_ok());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

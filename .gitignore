@@ -35,7 +35,6 @@ release-notes.md
 *.sw?
 
 # Auto-generated files & unused platform assets
-src/components.d.ts
 src-tauri/icons/ios/
 __pycache__/
 *.pyc

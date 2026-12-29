@@ -93,8 +93,8 @@ function request(action: (id: string) => void): Promise<MobileResult> {
       )
     }
     const listener = (event: Event) => {
-      const result = (event as CustomEvent<MobileResult>).detail
-      if (result.requestId !== requestId) return
+      const result = (event as CustomEvent<MobileResult | null | undefined>).detail
+      if (!result || result.requestId !== requestId) return
       if (result.phase === 'copying') {
         copying = true
         armTimer()
@@ -136,6 +136,77 @@ export function exportToAndroidDownloads(path: string) {
 /** 公共下载目录下的默认书库（Download/JoyManga）绝对路径；桥不可用时返回空串。 */
 export function downloadsPath() {
   return window.JmAndroid?.downloadsPath() ?? ''
+}
+
+/** 原生桥是否已注入到当前 WebView。 */
+export function hasAndroidBridge(): boolean {
+  return typeof window !== 'undefined' && window.JmAndroid !== undefined
+}
+
+/** 应用专属私有书库目录路径；桥不可用时返回空串。 */
+export function libraryPath(): string {
+  return window.JmAndroid?.libraryPath() ?? ''
+}
+
+/** 清理单次外部打开或 SAF 选择产生的原生暂存副本。 */
+export function discardAndroidImports(requestId: string): void {
+  try {
+    window.JmAndroid?.discardImports(requestId)
+  } catch (error) {
+    console.error('清理原生暂存文件失败', error)
+  }
+}
+
+/** 同步下载进度与完成态到 Android 前台服务通知。 */
+export function reportAndroidDownloadStatus(
+  active: number,
+  speed: string,
+  current: number,
+  total: number,
+  notifyCompleted: boolean,
+): void {
+  if (!isAndroid || !window.JmAndroid) return
+  if (window.JmAndroid.downloadStatusWithCompletion) {
+    window.JmAndroid.downloadStatusWithCompletion(active, speed, current, total, notifyCompleted)
+  } else {
+    window.JmAndroid.downloadStatus(active, speed, current, total)
+  }
+}
+
+/** 请求 Android WebView 重新聚焦以接收外接键盘/音量键输入。 */
+export function requestAndroidReaderFocus(): void {
+  if (!isAndroid) return
+  window.JmAndroid?.requestReaderFocus?.()
+}
+
+/** 尝试调用 Android 原生剪贴板复制文本；不可用时返回 false 以便回退 Web API。 */
+export function copyTextViaAndroidBridge(text: string): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.JmAndroid?.copyText === 'function'
+      ? window.JmAndroid.copyText(text)
+      : false
+  } catch {
+    return false
+  }
+}
+
+/** 将应用退到后台（Android 双击返回退出）。 */
+export function exitAndroidApp(): boolean {
+  if (!hasAndroidBridge()) return false
+  window.JmAndroid!.exitApp()
+  return true
+}
+
+/** 监听 Android 系统返回键事件。 */
+export function onAndroidBack(handler: (event: Event) => void): () => void {
+  window.addEventListener('jm-android-back', handler)
+  return () => window.removeEventListener('jm-android-back', handler)
+}
+
+/** 监听 Android 下载通知栏「取消当前」动作事件。 */
+export function onAndroidDownloadCancel(handler: (event: Event) => void): () => void {
+  window.addEventListener('jm-download-cancel', handler)
+  return () => window.removeEventListener('jm-download-cancel', handler)
 }
 
 /**

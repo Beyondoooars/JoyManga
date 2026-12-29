@@ -4,17 +4,11 @@ import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
-import {
-  type NetworkProbe,
-  type ReaderFitMode,
-  type ReadingDirection,
-  type ReadingMode,
-  type SearchSort,
-} from '../bindings.ts'
+import { type ReaderFitMode, type ReadingDirection, type ReadingMode, type SearchSort } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'
-import { isAndroid as isAndroidDevice } from '../composables/useIsMobile.ts'
+import { isAndroid } from '../composables/useIsMobile.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 import { formatNetworkSummary } from '../utils/networkDraft.ts'
 import { FIT_MODE_LABELS } from '../utils/readerZoom.ts'
@@ -28,7 +22,6 @@ const store = useStore()
 const message = useMessage()
 const dialog = useDialog()
 const { openDialogWithBack } = useDialogBack()
-const isAndroid = computed(() => isAndroidDevice)
 const emit = defineEmits<{ (e: 'back'): void }>()
 
 const showStoragePicker = ref(false)
@@ -38,7 +31,6 @@ const openPanel = ref<'network' | 'reading' | 'storage' | 'general' | 'data' | n
 const networkPanelRef = ref<InstanceType<typeof SettingsNetworkPanel> | null>(null)
 let disposed = false
 
-const domainStatus = ref<NetworkProbe>()
 const appVersion = ref('')
 
 function leaveSubPanel() {
@@ -406,7 +398,6 @@ const generalSummary = computed(() => {
       <SettingsNetworkPanel
         ref="networkPanelRef"
         v-show="openPanel === 'network'"
-        v-model:domain-status="domainStatus"
         :panel-active="openPanel === 'network'" />
       <SettingsDataPanel
         v-show="openPanel === 'data'"

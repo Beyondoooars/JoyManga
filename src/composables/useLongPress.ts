@@ -99,7 +99,6 @@ export function useLongPress<T = void>(options: UseLongPressOptions<T>) {
     startPress,
     movePress,
     endPress,
-    clearPress,
     consumeLongPressClick,
   }
 }

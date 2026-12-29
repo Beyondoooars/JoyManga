@@ -25,7 +25,6 @@
 
   /* --- 强调蓝（下载 / 传输 / 信息态） --- */
   --jm-accent: #00aeec;
-  --jm-accent-hover: #33bdec;
   --jm-accent-press: #009cd3;
   --jm-accent-deep: #0e84b4;
   --jm-accent-soft: rgba(0, 174, 236, 0.1);
@@ -35,7 +34,6 @@
   /* --- 状态语义色 --- */
   --jm-coin: #d99a00;
   --jm-success: #1f9d63;
-  --jm-success-soft: rgba(31, 157, 99, 0.12);
   --jm-warning: #d98300;
   --jm-warning-soft: rgba(217, 131, 0, 0.12);
   --jm-warning-border: rgba(217, 131, 0, 0.28);
@@ -87,7 +85,6 @@
     'Google Sans', 'Microsoft YaHei', '微软雅黑', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans CJK SC',
     'Noto Sans SC', system-ui, -apple-system, sans-serif;
   --jm-font-mono: 'Google Sans', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-  --jm-fs-lg: 20px;
   --jm-fs-title: 17px;
   --jm-fs-md: 15.5px;
   --jm-fs-body: 14px;
@@ -104,7 +101,6 @@
 
   /* --- 布局与安全区 --- */
   --jm-gutter: 16px;
-  --jm-header-h: 52px;
   --jm-nav-h: 58px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -551,81 +547,4 @@ a:focus-visible,
 
 .jm-spin {
   animation: jm-spin 0.9s linear infinite;
-}
-
-/* ==========================================================================
-   全局合成层 <Transition> 规范（仅动 opacity 与 transform）
-   ========================================================================== */
-
-/* 1. 通用淡入淡出（遮罩、启动屏） */
-.jm-fade-enter-active,
-.jm-fade-leave-active {
-  transition: opacity var(--jm-dur-base) var(--jm-ease-out);
-}
-.jm-fade-enter-from,
-.jm-fade-leave-to {
-  opacity: 0;
-}
-
-/* 2. 页面 / 标签 / 二级面板切换（微位移 + 淡入） */
-.jm-view-enter-active {
-  transition:
-    opacity var(--jm-dur-base) var(--jm-ease-out),
-    transform var(--jm-dur-base) var(--jm-ease-out);
-}
-.jm-view-leave-active {
-  transition: opacity 120ms var(--jm-ease-in-out);
-}
-.jm-view-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-.jm-view-leave-to {
-  opacity: 0;
-}
-
-/* 3. 底部抽屉 / 多选底栏（底部滑入） */
-.jm-sheet-enter-active,
-.jm-sheet-leave-active {
-  transition:
-    opacity var(--jm-dur-slow) var(--jm-ease-out),
-    transform var(--jm-dur-slow) var(--jm-ease-out);
-}
-.jm-sheet-enter-from,
-.jm-sheet-leave-to {
-  opacity: 0;
-  transform: translateY(24px);
-}
-
-/* 4. 悬浮菜单 / 阅读器子面板（轻缩放淡入） */
-.jm-pop-enter-active,
-.jm-pop-leave-active {
-  transition:
-    opacity 180ms var(--jm-ease-out),
-    transform 180ms var(--jm-ease-out);
-}
-.jm-pop-enter-from,
-.jm-pop-leave-to {
-  opacity: 0;
-  transform: translateY(-6px) scale(0.97);
-}
-
-/* 5. 阅读器顶部与底部 HUD 悬浮栏 */
-.jm-hud-top-enter-active,
-.jm-hud-top-leave-active,
-.jm-hud-bottom-enter-active,
-.jm-hud-bottom-leave-active {
-  transition:
-    opacity 180ms var(--jm-ease-out),
-    transform 180ms var(--jm-ease-out);
-}
-.jm-hud-top-enter-from,
-.jm-hud-top-leave-to {
-  opacity: 0;
-  transform: translateY(-100%);
-}
-.jm-hud-bottom-enter-from,
-.jm-hud-bottom-leave-to {
-  opacity: 0;
-  transform: translateY(100%);
 }

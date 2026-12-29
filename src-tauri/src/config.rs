@@ -548,7 +548,11 @@ impl Config {
 
     pub fn save(&self, app: &AppHandle) -> anyhow::Result<()> {
         let storage = app.state::<ConfigStorage>();
-        self.save_to(storage.config_path())
+        self.save_to_path(storage.config_path())
+    }
+
+    pub(crate) fn save_to_path(&self, config_path: &Path) -> anyhow::Result<()> {
+        self.save_to(config_path)
     }
 
     fn save_to(&self, config_path: &Path) -> anyhow::Result<()> {

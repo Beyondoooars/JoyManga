@@ -408,6 +408,29 @@ const defs = {
       },
     ],
   },
+  edit: {
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M10.957 3.457 L12.543 5.043 C12.933 5.433 12.933 6.067 12.543 6.457 L5.793 13.207 C5.605 13.395 5.351 13.5 5.086 13.5 L2.5 13.5 L2.5 10.914 C2.5 10.649 2.605 10.395 2.793 10.207 L9.543 3.457 C9.933 3.067 10.567 3.067 10.957 3.457 Z',
+        },
+      },
+      { tag: 'line', attrs: { x1: '8.75', y1: '4.25', x2: '11.75', y2: '7.25' } },
+    ],
+    tint: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M10.957 3.457 L12.543 5.043 C12.933 5.433 12.933 6.067 12.543 6.457 L5.793 13.207 C5.605 13.395 5.351 13.5 5.086 13.5 L2.5 13.5 L2.5 10.914 C2.5 10.649 2.605 10.395 2.793 10.207 L9.543 3.457 C9.933 3.067 10.567 3.067 10.957 3.457 Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
+  },
   filter: {
     shapes: [
       {
@@ -568,25 +591,6 @@ const defs = {
     ],
     solid: true,
   },
-  history: {
-    shapes: [
-      { tag: 'path', attrs: { d: 'M2.25 8 A5.75 5.75 0 1 0 8 2.25 C6.4 2.25 4.9 2.9 3.75 4 L2.25 5.5' } },
-      { tag: 'path', attrs: { d: 'M2.25 2.25 L2.25 5.5 L5.5 5.5' } },
-      { tag: 'path', attrs: { d: 'M8 5.25 L8 8 L10 9.25' } },
-    ],
-    tint: [
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M2.25 8 A5.75 5.75 0 1 0 8 2.25 C6.4 2.25 4.9 2.9 3.75 4 L2.25 5.5',
-          fill: 'currentColor',
-          'fill-opacity': '0.22',
-          stroke: 'none',
-        },
-      },
-    ],
-    solid: false,
-  },
   image: {
     shapes: [
       { tag: 'rect', attrs: { x: '2', y: '2.75', width: '12', height: '10.5', rx: '2' } },
@@ -667,16 +671,17 @@ const defs = {
     ],
     solid: false,
   },
-  info: {
+  key: {
     shapes: [
-      { tag: 'circle', attrs: { cx: '8', cy: '8', r: '6' } },
-      { tag: 'line', attrs: { x1: '8', y1: '7.25', x2: '8', y2: '11' } },
-      { tag: 'circle', attrs: { cx: '8', cy: '4.85', r: '0.55', fill: 'currentColor', stroke: 'none' } },
+      { tag: 'circle', attrs: { cx: '5', cy: '11', r: '3' } },
+      { tag: 'line', attrs: { x1: '7.12', y1: '8.88', x2: '13.5', y2: '2.5' } },
+      { tag: 'line', attrs: { x1: '11.5', y1: '4.5', x2: '13.25', y2: '6.25' } },
+      { tag: 'line', attrs: { x1: '9.25', y1: '6.75', x2: '10.75', y2: '8.25' } },
     ],
     tint: [
       {
         tag: 'circle',
-        attrs: { cx: '8', cy: '8', r: '6', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
+        attrs: { cx: '5', cy: '11', r: '3', fill: 'currentColor', 'fill-opacity': '0.22', stroke: 'none' },
       },
     ],
     solid: false,
@@ -753,6 +758,29 @@ const defs = {
       { tag: 'line', attrs: { x1: '6', y1: '8', x2: '13.25', y2: '8' } },
       { tag: 'line', attrs: { x1: '6', y1: '12.25', x2: '13.25', y2: '12.25' } },
     ],
+  },
+  lock: {
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5.25 7 V5 A2.75 2.75 0 0 1 10.75 5 V7' } },
+      { tag: 'rect', attrs: { x: '3', y: '7', width: '10', height: '7', rx: '2' } },
+      { tag: 'line', attrs: { x1: '8', y1: '9.75', x2: '8', y2: '11.25' } },
+    ],
+    tint: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '3',
+          y: '7',
+          width: '10',
+          height: '7',
+          rx: '2',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
   },
   'log-in': {
     shapes: [
@@ -989,6 +1017,29 @@ const defs = {
       { tag: 'path', attrs: { d: 'M2.25 13.75 L2.25 10.5 L5.5 10.5' } },
     ],
   },
+  tag: {
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M4.25 2.25 L7.172 2.25 C7.702 2.25 8.211 2.461 8.586 2.836 L12.336 6.586 C13.117 7.367 13.117 8.633 12.336 9.414 L9.414 12.336 C8.633 13.117 7.367 13.117 6.586 12.336 L2.836 8.586 C2.461 8.211 2.25 7.702 2.25 7.172 L2.25 4.25 C2.25 3.145 3.145 2.25 4.25 2.25 Z',
+        },
+      },
+      { tag: 'circle', attrs: { cx: '5.5', cy: '5.5', r: '0.825', fill: 'currentColor', stroke: 'none' } },
+    ],
+    tint: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M4.25 2.25 L7.172 2.25 C7.702 2.25 8.211 2.461 8.586 2.836 L12.336 6.586 C13.117 7.367 13.117 8.633 12.336 9.414 L9.414 12.336 C8.633 13.117 7.367 13.117 6.586 12.336 L2.836 8.586 C2.461 8.211 2.25 7.702 2.25 7.172 L2.25 4.25 C2.25 3.145 3.145 2.25 4.25 2.25 Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: true,
+  },
   trash: {
     shapes: [
       {
@@ -1023,6 +1074,29 @@ const defs = {
       { tag: 'path', attrs: { d: 'M1.75 12 L6 7.75 L8.75 10.5 L14 5.25' } },
       { tag: 'path', attrs: { d: 'M10.25 5.25 L14 5.25 L14 9' } },
     ],
+  },
+  unlock: {
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5.25 7 V5 A2.75 2.75 0 0 1 10.38 3.63' } },
+      { tag: 'rect', attrs: { x: '3', y: '7', width: '10', height: '7', rx: '2' } },
+      { tag: 'line', attrs: { x1: '8', y1: '9.75', x2: '8', y2: '11.25' } },
+    ],
+    tint: [
+      {
+        tag: 'rect',
+        attrs: {
+          x: '3',
+          y: '7',
+          width: '10',
+          height: '7',
+          rx: '2',
+          fill: 'currentColor',
+          'fill-opacity': '0.22',
+          stroke: 'none',
+        },
+      },
+    ],
+    solid: false,
   },
   user: {
     shapes: [

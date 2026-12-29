@@ -15,7 +15,14 @@ import { bookmarkId, type BookViewer, type ReadingBookmark, type ReadingProgress
 import JmIcon from '../components/JmIcon.vue'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
-import { onVolumeKeyPage, setImmersiveMode, setKeepScreenOn, setVolumeKeyPaging } from '../utils/androidStorage.ts'
+import {
+  onVolumeKeyPage,
+  requestAndroidReaderFocus,
+  setImmersiveMode,
+  setKeepScreenOn,
+  setVolumeKeyPaging,
+} from '../utils/androidStorage.ts'
+import { isTauriRuntime } from '../utils/runtime.ts'
 import { pageActionForTapZone, pageActionForKey, type PageAction } from '../utils/readerNav.ts'
 import { FIT_MODE_LABELS, type FitMode } from '../utils/readerZoom.ts'
 import { useReaderScroll } from '../composables/useReaderScroll.ts'
@@ -501,7 +508,7 @@ function focusReader(entering = false) {
   if (!reader || !store.activeReaderTarget || document.visibilityState !== 'visible') return
   // 元素焦点和 Android 的 WebView 焦点分别补齐，原生端会保留已有焦点。
   try {
-    window.JmAndroid?.requestReaderFocus?.()
+    requestAndroidReaderFocus()
   } catch (error) {
     console.error('请求阅读器原生焦点失败', error)
   }
@@ -617,11 +624,7 @@ onUnmounted(() => {
   imageErrors.value.clear()
   imageRetryToken.value.clear()
   chapterData.value = null
-  if (
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window &&
-    typeof commands.closeReaderArchive === 'function'
-  ) {
+  if (isTauriRuntime() && typeof commands.closeReaderArchive === 'function') {
     void Promise.resolve(commands.closeReaderArchive()).catch(() => {})
   }
 })
@@ -1217,12 +1220,6 @@ onUnmounted(() => {
   justify-content: center;
   height: 100%;
   padding: 24px;
-}
-
-.reader-loading-text {
-  margin-top: 12px;
-  color: var(--jm-reader-text-2);
-  font-size: var(--jm-fs-sm);
 }
 
 .reader-error-text {

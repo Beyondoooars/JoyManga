@@ -1,9 +1,14 @@
 use crate::errors::{CommandError, CommandErrorKind, CommandResult};
-use crate::library_catalog::{DownloadedLibraryCache, LibraryScanTicket, LIBRARY_SCAN_ATTEMPTS};
+use crate::extensions::AppHandleExt;
+use crate::library_catalog::{
+    catalog_path, DownloadedLibraryCache, LibraryCatalog, LibraryScanTicket, LibraryTagsSnapshot,
+    CATALOG_LOCK, LIBRARY_SCAN_ATTEMPTS,
+};
 #[cfg(test)]
 use crate::library_sources::scan_downloaded_comics;
 use crate::library_sources::{scan_and_publish, LibraryScan};
 use crate::types::Comic;
+use anyhow::ensure;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -41,7 +46,6 @@ pub struct DownloadedLibrarySnapshot {
     pub revision: u64,
 }
 
-#[allow(clippy::too_many_lines)]
 #[tauri::command(async)]
 #[specta::specta]
 pub async fn get_downloaded_comics(app: AppHandle) -> CommandResult<DownloadedLibrarySnapshot> {
@@ -196,6 +200,143 @@ fn diagnosis_for_scan(
         ),
         skipped,
     })
+}
+
+fn verify_expected_library_root(app: &AppHandle, expected_root: &Path) -> anyhow::Result<PathBuf> {
+    let current = app.get_config().read().download_dir.clone();
+    ensure!(current == expected_root, "书库目录已变化，请刷新书库后重试");
+    Ok(current)
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn get_library_tags(
+    app: AppHandle,
+    expected_root: Option<PathBuf>,
+) -> CommandResult<LibraryTagsSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CATALOG_LOCK.lock();
+        let root = match expected_root {
+            Some(expected) => verify_expected_library_root(&app, &expected)
+                .map_err(|err| CommandError::from("读取书库标签失败", err))?,
+            None => app.get_config().read().download_dir.clone(),
+        };
+        let path = catalog_path(&app);
+        let catalog = LibraryCatalog::load(&path)
+            .map_err(|err| CommandError::from("读取书库标签失败", err))?;
+        Ok(catalog.tags_snapshot(&root))
+    })
+    .await
+    .map_err(|err| CommandError::from("读取书库标签任务失败", err))?
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn create_library_tag(
+    app: AppHandle,
+    name: String,
+    color: String,
+    expected_root: PathBuf,
+) -> CommandResult<LibraryTagsSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CATALOG_LOCK.lock();
+        let root = verify_expected_library_root(&app, &expected_root)
+            .map_err(|err| CommandError::from("创建标签失败", err))?;
+        let path = catalog_path(&app);
+        let mut catalog =
+            LibraryCatalog::load(&path).map_err(|err| CommandError::from("创建标签失败", err))?;
+        let snapshot = catalog
+            .create_tag(&root, &name, &color)
+            .map_err(|err| CommandError::from("创建标签失败", err))?;
+        catalog
+            .save(&path)
+            .map_err(|err| CommandError::from("保存标签失败", err))?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|err| CommandError::from("创建标签任务失败", err))?
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn update_library_tag(
+    app: AppHandle,
+    tag_id: String,
+    name: String,
+    color: String,
+    expected_root: PathBuf,
+) -> CommandResult<LibraryTagsSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CATALOG_LOCK.lock();
+        let root = verify_expected_library_root(&app, &expected_root)
+            .map_err(|err| CommandError::from("修改标签失败", err))?;
+        let path = catalog_path(&app);
+        let mut catalog =
+            LibraryCatalog::load(&path).map_err(|err| CommandError::from("修改标签失败", err))?;
+        let snapshot = catalog
+            .update_tag(&root, &tag_id, &name, &color)
+            .map_err(|err| CommandError::from("修改标签失败", err))?;
+        catalog
+            .save(&path)
+            .map_err(|err| CommandError::from("保存标签失败", err))?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|err| CommandError::from("修改标签任务失败", err))?
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn delete_library_tag(
+    app: AppHandle,
+    tag_id: String,
+    expected_root: PathBuf,
+) -> CommandResult<LibraryTagsSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CATALOG_LOCK.lock();
+        let root = verify_expected_library_root(&app, &expected_root)
+            .map_err(|err| CommandError::from("删除标签失败", err))?;
+        let path = catalog_path(&app);
+        let mut catalog =
+            LibraryCatalog::load(&path).map_err(|err| CommandError::from("删除标签失败", err))?;
+        let snapshot = catalog
+            .delete_tag(&root, &tag_id)
+            .map_err(|err| CommandError::from("删除标签失败", err))?;
+        catalog
+            .save(&path)
+            .map_err(|err| CommandError::from("保存标签失败", err))?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|err| CommandError::from("删除标签任务失败", err))?
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn set_comic_tags(
+    app: AppHandle,
+    comic_ids: Vec<i64>,
+    add_tag_ids: Vec<String>,
+    remove_tag_ids: Vec<String>,
+    expected_root: PathBuf,
+) -> CommandResult<LibraryTagsSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CATALOG_LOCK.lock();
+        let root = verify_expected_library_root(&app, &expected_root)
+            .map_err(|err| CommandError::from("更新漫画标签失败", err))?;
+        let path = catalog_path(&app);
+        let mut catalog = LibraryCatalog::load(&path)
+            .map_err(|err| CommandError::from("更新漫画标签失败", err))?;
+        let snapshot = catalog
+            .set_comic_tags(&root, &comic_ids, &add_tag_ids, &remove_tag_ids)
+            .map_err(|err| CommandError::from("更新漫画标签失败", err))?;
+        catalog
+            .save(&path)
+            .map_err(|err| CommandError::from("保存漫画标签失败", err))?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|err| CommandError::from("更新漫画标签任务失败", err))?
 }
 
 #[cfg(test)]

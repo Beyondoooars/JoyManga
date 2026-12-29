@@ -561,7 +561,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // 连接失败：指向本机未监听的端口，确保是 is_connect。
-        let connect = reqwest::Client::new()
+        let connect = crate::tls::client_builder()
+            .build()
+            .unwrap()
             .get("http://127.0.0.1:1/")
             .send()
             .await
@@ -585,7 +587,7 @@ mod tests {
             let _ = socket.read(&mut buffer).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
-        let timeout = reqwest::Client::builder()
+        let timeout = crate::tls::client_builder()
             .timeout(Duration::from_millis(100))
             .build()
             .unwrap()
@@ -618,7 +620,9 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let error = reqwest::Client::new()
+        let error = crate::tls::client_builder()
+            .build()
+            .unwrap()
             .get(format!("http://{addr}/"))
             .send()
             .await

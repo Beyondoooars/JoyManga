@@ -21,7 +21,7 @@ JoyManga 以 [MIT License](LICENSE) 开源。发布产物（APK）内编译了�
 ## IconMCP 图标
 
 - 用途：界面图标（描边、双色与实心矢量图形，已内联进前端代码）
-- 来源：IconMCP（https://iconmcp.com），取得于 2026-12-21 至 2026-12-26
+- 来源：IconMCP（https://iconmcp.com），取得于 2026-12-21 至 2026-12-29
 - 许可：MIT
 - 版权：Copyright (c) 2026 UI8
 - 许可全文：[third_party/iconmcp-LICENSE.txt](third_party/iconmcp-LICENSE.txt)

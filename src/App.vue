@@ -113,11 +113,6 @@ const themeOverrides: GlobalThemeOverrides = {
       },
     },
   },
-  Radio: {
-    buttonColorActive: '#FB7299',
-    buttonTextColorActive: '#FFFFFF',
-    buttonBorderColorActive: '#FB7299',
-  },
   Checkbox: {
     colorChecked: '#FB7299',
     borderChecked: '1px solid #FB7299',
@@ -145,22 +140,6 @@ const themeOverrides: GlobalThemeOverrides = {
     railColor: '#EFF1F4',
     textColorLineInner: '#17181C',
   },
-  Tabs: {
-    tabFontWeightActive: '700',
-    tabTextColorActiveLine: '#FB7299',
-    tabTextColorHoverLine: '#FF8CB0',
-    tabTextColorLine: '#565C66',
-    barColor: '#FB7299',
-    tabPaddingMediumLine: '12px 0',
-  },
-  Pagination: {
-    itemColorActive: '#FB7299',
-    itemColorActiveHover: '#FF8CB0',
-    itemColorHover: 'rgba(251, 114, 153, 0.1)',
-    itemTextColorActive: '#FFFFFF',
-    itemTextColorHover: '#FB7299',
-    itemBorderRadius: '10px',
-  },
   Dropdown: {
     borderRadius: '14px',
     padding: '6px 4px',
@@ -181,15 +160,6 @@ const themeOverrides: GlobalThemeOverrides = {
     color: '#1E2025',
     textColor: '#ECEEF2',
     padding: '6px 10px',
-  },
-  Empty: {
-    textColor: '#8A9099',
-    iconColor: '#B3B8C0',
-  },
-  Card: {
-    color: '#FFFFFF',
-    borderRadius: '16px',
-    borderColor: '#E8EAEE',
   },
   Modal: {
     borderRadius: '20px',
@@ -225,23 +195,15 @@ const themeOverrides: GlobalThemeOverrides = {
     textColorLoading: '#17181C',
     boxShadow: '0 10px 28px rgba(15, 17, 21, 0.12), 0 0 0 1px rgba(23, 24, 28, 0.06)',
   },
-  Notification: {
-    borderRadius: '16px',
-    boxShadow: '0 12px 36px rgba(15, 17, 21, 0.14), 0 0 0 1px rgba(23, 24, 28, 0.06)',
-  },
 }
 </script>
 
 <template>
   <n-config-provider :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="themeOverrides">
-    <n-modal-provider>
-      <n-dialog-provider>
-        <n-notification-provider placement="bottom-right" :max="3">
-          <n-message-provider>
-            <app-content />
-          </n-message-provider>
-        </n-notification-provider>
-      </n-dialog-provider>
-    </n-modal-provider>
+    <n-dialog-provider>
+      <n-message-provider>
+        <app-content />
+      </n-message-provider>
+    </n-dialog-provider>
   </n-config-provider>
 </template>

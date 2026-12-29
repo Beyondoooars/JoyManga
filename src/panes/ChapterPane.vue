@@ -6,7 +6,7 @@ import { useStore } from '../store.ts'
 import JmIcon from '../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
-import { onlineCoverProxyUrlFor } from '../utils/imageCache.ts'
+import { useOnlineComicCover } from '../composables/useOnlineImage.ts'
 import { copyPathWithToast } from '../utils/clipboard.ts'
 import { failureKindLabels } from '../utils/downloadProgress.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
@@ -34,61 +34,14 @@ const chapterListRef = useTemplateRef<{ scrollTo: (options: { top: number }) => 
 const checkedIds = ref<number[]>([])
 const downloadingSelected = ref(false)
 const refreshing = ref(false)
-const detailCoverFailed = ref(false)
-const triedDetailCoverProxy = ref(false)
-const detailCoverRetryNonce = ref(0)
-
-const detailCoverSrc = computed(() => {
-  const comic = store.pickedComic
-  if (!comic) return ''
-  if (comic.localCoverData) return comic.localCoverData
-  if (comic.id > 0 && (store.shouldProxyOnlineImages || triedDetailCoverProxy.value)) {
-    return onlineCoverProxyUrlFor(comic.id, detailCoverRetryNonce.value)
-  }
-  return `https://${store.imageDomain}/media/albums/${comic.id}_3x4.jpg`
+const {
+  src: detailCoverSrc,
+  failed: detailCoverFailed,
+  onError: handleDetailCoverError,
+} = useOnlineComicCover({
+  comicId: () => store.pickedComic?.id ?? 0,
+  localCoverData: () => store.pickedComic?.localCoverData,
 })
-
-function handleDetailCoverError() {
-  const comic = store.pickedComic
-  if (
-    comic &&
-    !comic.localCoverData &&
-    comic.id > 0 &&
-    !store.shouldProxyOnlineImages &&
-    !triedDetailCoverProxy.value &&
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window
-  ) {
-    triedDetailCoverProxy.value = true
-    return
-  }
-  detailCoverFailed.value = true
-}
-
-watch(
-  () =>
-    [
-      store.pickedComic?.id,
-      store.pickedComic?.localCoverData,
-      store.imageDomain,
-      store.shouldProxyOnlineImages,
-    ] as const,
-  () => {
-    detailCoverRetryNonce.value = 0
-    triedDetailCoverProxy.value = false
-    detailCoverFailed.value = false
-  },
-)
-
-watch(
-  () => store.coverRetryEpoch,
-  (epoch) => {
-    if (!detailCoverFailed.value && !triedDetailCoverProxy.value) return
-    detailCoverRetryNonce.value = epoch
-    triedDetailCoverProxy.value = false
-    detailCoverFailed.value = false
-  },
-)
 const localDownloadUnknown = computed(() => store.pickedComic?.isDownloaded == null)
 
 const comicDownloaded = computed(() =>

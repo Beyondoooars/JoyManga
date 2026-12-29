@@ -1,5 +1,6 @@
 import { onActivated, onDeactivated, onMounted, onUnmounted } from 'vue'
 import { isAndroid } from './useIsMobile.ts'
+import { exitAndroidApp, hasAndroidBridge, onAndroidBack } from '../utils/androidStorage.ts'
 
 export type BackHandler = () => boolean
 
@@ -56,14 +57,14 @@ function initGlobalBackListeners() {
 
   window.addEventListener('keydown', onKeydown, { capture: true })
   window.addEventListener('popstate', onPopState as EventListener)
-  window.addEventListener('jm-android-back', (event) => {
+  onAndroidBack((event) => {
     if (handleBackAction()) {
       event.preventDefault()
     }
   })
 
   // Seed history state so Android popstate can fire
-  if (isAndroid && !window.JmAndroid) window.history.pushState(null, '', window.location.href)
+  if (isAndroid && !hasAndroidBridge()) window.history.pushState(null, '', window.location.href)
 }
 
 export function registerBackHandler(handler: BackHandler, priority = 10): () => void {
@@ -104,18 +105,12 @@ export function useBackHandler(handler: BackHandler, priority = 10) {
   onUnmounted(detach)
 }
 
-export const useAndroidBack = useBackHandler
-
 export function handleRootBackExit(showExitToast: (msg: string) => void): boolean {
   if (!isAndroid) return false
   const now = Date.now()
   if (now - lastBackPressTime < 2000) {
     lastBackPressTime = 0
-    if (window.JmAndroid) {
-      window.JmAndroid.exitApp()
-      return true
-    }
-    return false
+    return exitAndroidApp()
   }
   lastBackPressTime = now
   showExitToast('再按一次返回桌面')

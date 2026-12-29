@@ -39,6 +39,8 @@ function navigateToTab(tab: CurrentTabName) {
   store.closeComicDetail()
   if (store.currentTabName === tab && tab === 'downloaded') {
     store.downloadedSubTab = 'library'
+  } else if (store.currentTabName === tab && tab === 'search') {
+    store.resetSearchPane()
   }
   store.currentTabName = tab
 }
@@ -340,10 +342,6 @@ const { initializing, initializationError, storageOnboardingShowing, appReady, i
   font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
-}
-
-.loading-copy strong span {
-  color: var(--jm-brand);
 }
 
 .loading-copy span {

@@ -8,10 +8,15 @@ use tauri::{AppHandle, Manager};
 use crate::archive_intents::{ArchiveIntentStore, IntentFile};
 use crate::atomic_fs;
 use crate::config::{Config, ConfigStorage};
+use crate::credential_vault::CredentialVault;
 use crate::download_queue::{DownloadQueue, StoredDownload};
 use crate::errors::{CommandError, CommandResult};
+use crate::events::CredentialVaultChangedEvent;
 use crate::extensions::AppHandleExt;
-use crate::library_catalog::DownloadedLibraryCache;
+use crate::library_catalog::{
+    catalog_path, DownloadedLibraryCache, LibraryCatalog, LibraryTagsSnapshot, CATALOG_LOCK,
+};
+use tauri_specta::Event;
 
 const BACKUP_FORMAT_VERSION: u32 = 2;
 const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
@@ -350,6 +355,11 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
             Vec::new(),
             Some(IntentFile::default()),
         )?;
+        if let Some(vault) = app.try_state::<CredentialVault>() {
+            if let Ok(status) = vault.clear() {
+                let _ = (CredentialVaultChangedEvent { status }).emit(&app);
+            }
+        }
 
         tracing::info!("应用已恢复出厂设置并重置任务队列");
         Ok(get_config(app))
@@ -372,6 +382,7 @@ struct ParsedBackup {
     entries: Vec<StoredDownload>,
     reading_state: Option<serde_json::Value>,
     intents: Option<IntentFile>,
+    library_tags: Option<LibraryTagsSnapshot>,
     backup_version: u32,
 }
 
@@ -512,12 +523,22 @@ fn parse_backup_document(backup_value: &serde_json::Value) -> anyhow::Result<Par
     validate_reading_state_section(&reading_state).context("备份阅读记录校验失败")?;
     let intents = ArchiveIntentStore::parse_backup_section(backup_value.get("archiveIntents"))
         .context("备份归档意图校验失败")?;
+    let library_tags = match backup_value.get("libraryTags") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let snapshot: LibraryTagsSnapshot =
+                serde_json::from_value(value.clone()).context("备份自定义标签格式无效")?;
+            LibraryCatalog::validate_tags_snapshot(&snapshot).context("备份自定义标签校验失败")?;
+            Some(snapshot)
+        }
+    };
 
     Ok(ParsedBackup {
         config,
         entries,
         reading_state,
         intents,
+        library_tags,
         backup_version,
     })
 }
@@ -651,6 +672,14 @@ fn backup_app_data_blocking(
     };
     let queue_content = app.get_download_manager().queue.backup_snapshot();
     let intents = app.state::<ArchiveIntentStore>().snapshot();
+    let library_tags = {
+        let _guard = CATALOG_LOCK.lock();
+        let path = catalog_path(app);
+        LibraryCatalog::load(&path)
+            .ok()
+            .map(|catalog| catalog.tags_snapshot(&config.download_dir))
+            .filter(|snap| !snap.tags.is_empty() || !snap.comic_tags.is_empty())
+    };
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -661,6 +690,7 @@ fn backup_app_data_blocking(
         queue_content,
         intents,
         reading_state,
+        library_tags,
         &app.package_info().version.to_string(),
         timestamp,
     );
@@ -692,6 +722,7 @@ fn build_backup_data(
     queue_content: serde_json::Value,
     intents: IntentFile,
     reading_state: Option<serde_json::Value>,
+    library_tags: Option<LibraryTagsSnapshot>,
     version: &str,
     timestamp: u64,
 ) -> serde_json::Value {
@@ -709,6 +740,7 @@ fn build_backup_data(
         "queue": queue_content,
         "archiveIntents": intents,
         "readingState": reading_state,
+        "libraryTags": library_tags,
     })
 }
 
@@ -752,14 +784,24 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     // 备份里的账号密码若已是 enc:v1 密文，必须和正常启动一样先解密；
     // 否则密文会被当成明文继续保存、并用于登录。
     let ParsedBackup {
-        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         mut config,
         entries,
         reading_state,
         intents,
+        library_tags,
         backup_version,
     } = parse_backup_document(&backup_value)
         .map_err(|err| CommandError::from("恢复备份失败", err))?;
+    // 旧备份如残留凭据，导入至独立加密保险箱，避免明文落入 config。
+    if let Some(vault) = app.try_state::<CredentialVault>() {
+        if let Ok(true) = vault.migrate_from_legacy_config(&mut config) {
+            let status = vault.status();
+            let _ = (CredentialVaultChangedEvent { status }).emit(&app);
+        }
+    }
+    config.username.clear();
+    config.password.clear();
+    config.auto_login = false;
     let storage = app.state::<ConfigStorage>();
     let base_dir = storage.base_dir();
     if normalize_path(&config.download_dir) == normalize_path(base_dir) {
@@ -793,7 +835,18 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     let archive_intents_restored = intents
         .as_ref()
         .map(|entries| u32::try_from(entries.len()).unwrap_or(u32::MAX));
+    let target_root = config.download_dir.clone();
     replace_config_and_queue(&app, config, entries, intents)?;
+    if let Some(tags_snapshot) = library_tags {
+        let _guard = CATALOG_LOCK.lock();
+        let path = catalog_path(&app);
+        let mut catalog = LibraryCatalog::load(&path)
+            .map_err(|err| CommandError::from("恢复自定义标签失败", err))?;
+        catalog.replace_tags_snapshot(&target_root, tags_snapshot);
+        catalog
+            .save(&path)
+            .map_err(|err| CommandError::from("保存恢复的自定义标签失败", err))?;
+    }
     app.get_download_manager()
         .restore_pending_after_commit()
         .map_err(|err| CommandError::from("恢复下载队列失败", err))?;
@@ -844,6 +897,7 @@ mod tests {
             empty_queue(),
             IntentFile::default(),
             None,
+            None,
             "test",
             1,
         );
@@ -872,11 +926,20 @@ mod tests {
         })))
         .unwrap()
         .unwrap();
+        let tags = LibraryTagsSnapshot {
+            tags: vec![crate::library_catalog::LibraryTag {
+                id: "tag1".into(),
+                name: "完结精选".into(),
+                color: "pink".into(),
+            }],
+            comic_tags: std::collections::BTreeMap::from([("42".into(), vec!["tag1".into()])]),
+        };
         let backup = build_backup_data(
             &config,
             empty_queue(),
             intents,
             Some(reading_state()),
+            Some(tags.clone()),
             "test",
             1,
         );
@@ -884,6 +947,8 @@ mod tests {
         assert_eq!(backup["archiveIntents"]["version"], 1);
         assert_eq!(backup["archiveIntents"]["entries"]["42"], "merge");
         assert_eq!(backup["readingState"], reading_state());
+        let parsed = parse_backup_document(&backup).unwrap();
+        assert_eq!(parsed.library_tags, Some(tags));
 
         let parsed = parse_backup_document(&backup).unwrap();
         assert_eq!(parsed.backup_version, 2);
@@ -930,6 +995,7 @@ mod tests {
             empty_queue(),
             IntentFile::default(),
             None,
+            None,
             "test",
             1,
         );
@@ -944,6 +1010,7 @@ mod tests {
             &config,
             empty_queue(),
             IntentFile::default(),
+            None,
             None,
             "test",
             1,
@@ -968,6 +1035,7 @@ mod tests {
                 empty_queue(),
                 IntentFile::default(),
                 Some(state),
+                None,
                 "test",
                 1,
             )
@@ -1008,6 +1076,7 @@ mod tests {
             empty_queue(),
             IntentFile::default(),
             Some(invalid),
+            None,
             "test",
             1,
         );

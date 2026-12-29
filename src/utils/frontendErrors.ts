@@ -30,7 +30,3 @@ export function recordFrontendError(source: string, error: unknown): void {
 export function getFrontendErrorLogs(): string[] {
   return [...errorBuffer]
 }
-
-export function clearFrontendErrorLogs(): void {
-  errorBuffer.length = 0
-}

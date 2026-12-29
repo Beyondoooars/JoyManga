@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import { commands, type FavoriteSort } from '../bindings.ts'
+import { commands, type CommandErrorKind, type FavoriteSort } from '../bindings.ts'
 import { useMessage } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
@@ -24,6 +24,7 @@ const pageSelected = ref<number>(1)
 const folderIdSelected = ref<number>(0)
 const loading = ref(false)
 const errorMessage = ref('')
+const errorKind = ref<CommandErrorKind | undefined>()
 const folderMenuOpen = ref(false)
 const favoriteResultLibraryEpoch = ref(store.downloadedLibraryResetEpoch)
 let favoriteRequestGeneration = 0
@@ -68,6 +69,7 @@ watch(
     if (uid === undefined) {
       loading.value = false
       errorMessage.value = ''
+      errorKind.value = undefined
       return
     }
     await getFavourite(0, 1, 'FavoriteTime')
@@ -86,6 +88,7 @@ async function getFavourite(folderId: number, page: number, sort: FavoriteSort):
   lastFavoriteAttempt = { uid, epoch, folderId, page, sort }
   loading.value = true
   errorMessage.value = ''
+  errorKind.value = undefined
   try {
     const result = await commands.getFavoriteFolder(folderId, page, sort)
     if (generation !== favoriteRequestGeneration || store.userProfile?.uid !== uid || epoch !== store.sessionEpoch) {
@@ -94,6 +97,7 @@ async function getFavourite(folderId: number, page: number, sort: FavoriteSort):
     if (result.status === 'error') {
       console.error(result.error)
       errorMessage.value = result.error.err_message || result.error.err_title
+      errorKind.value = result.error.kind
       if (active) {
         message.error(formatCommandError(result.error))
       } else {
@@ -299,11 +303,7 @@ function pickFolder(folderId: number) {
           <p>{{ errorMessage }}</p>
           <div class="jm-empty-actions">
             <button type="button" class="jm-btn" :disabled="loading" @click="retryFavorite">重试</button>
-            <button
-              v-if="errorMessage.includes('登录') || errorMessage.includes('登入') || errorMessage.includes('401')"
-              type="button"
-              class="jm-btn is-ghost"
-              @click="emit('open-login')">
+            <button v-if="errorKind === 'Auth'" type="button" class="jm-btn is-ghost" @click="emit('open-login')">
               重新登录
             </button>
           </div>
@@ -368,9 +368,6 @@ function pickFolder(folderId: number) {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-.favorite-actions {
-  flex-wrap: wrap;
 }
 .favorite-page {
   display: flex;
@@ -504,6 +501,7 @@ function pickFolder(folderId: number) {
 .favorite-actions {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 var(--jm-gutter) 10px;

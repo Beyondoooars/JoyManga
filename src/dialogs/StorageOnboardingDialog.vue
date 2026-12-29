@@ -9,6 +9,7 @@ import {
   canWritePublicDownloads,
   downloadsPath,
   hasAllFilesAccess,
+  libraryPath,
   onPermissionResult,
   requestAllFilesAccess,
   supportsPublicStorage,
@@ -88,7 +89,7 @@ function authorizePublicDownloads() {
 }
 
 function useAppStorage() {
-  void initializeWith(window.JmAndroid?.libraryPath() ?? '', '漫画将保存到应用专用目录')
+  void initializeWith(libraryPath(), '漫画将保存到应用专用目录')
 }
 
 onBeforeUnmount(clearAuthorizationWatcher)

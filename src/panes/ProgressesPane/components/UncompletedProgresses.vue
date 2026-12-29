@@ -603,14 +603,6 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   white-space: nowrap;
 }
 
-.task-titles span {
-  overflow: hidden;
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-2xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .task-check {
   display: grid;
   width: 20px;
@@ -675,12 +667,6 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   color: var(--jm-accent-deep);
   border-color: var(--jm-accent-border);
   background: var(--jm-accent-soft);
-}
-
-.task-action-btn.is-failed {
-  color: var(--jm-danger);
-  border-color: var(--jm-danger-border);
-  background: var(--jm-danger-soft);
 }
 
 .task-indicator {

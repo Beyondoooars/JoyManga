@@ -184,14 +184,6 @@ async function showComicDir(comic: Comic) {
   white-space: nowrap;
 }
 
-.completed-copy span {
-  overflow: hidden;
-  color: var(--jm-text-3);
-  font-size: var(--jm-fs-2xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .completed-actions {
   display: flex;
   flex: 0 0 auto;

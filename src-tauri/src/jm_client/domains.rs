@@ -53,15 +53,6 @@ impl JmClient {
         Ok(domains)
     }
 
-    /// 兼容无返回值需要的内部强制刷新调用。
-    #[allow(dead_code)]
-    pub async fn force_refresh_api_domains(&self) -> Vec<String> {
-        match self.try_force_refresh_api_domains().await {
-            Ok(domains) => domains,
-            Err(_) => self.updated_api_domains.read().clone(),
-        }
-    }
-
     async fn fetch_and_store_api_domains(&self, force: bool) -> anyhow::Result<Vec<String>> {
         let started_epoch = crate::network_state::network_epoch();
         if !force {

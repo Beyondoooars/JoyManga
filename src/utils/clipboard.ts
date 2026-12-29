@@ -1,3 +1,5 @@
+import { copyTextViaAndroidBridge } from './androidStorage.ts'
+
 export interface ToastNotifier {
   success: (content: string) => unknown
   error: (content: string) => unknown
@@ -25,14 +27,8 @@ function copyViaExecCommand(text: string): boolean {
   }
 }
 
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    if (typeof window !== 'undefined' && typeof window.JmAndroid?.copyText === 'function') {
-      if (window.JmAndroid.copyText(text)) return true
-    }
-  } catch {
-    // 原生桥异常时继续尝试 Web 标准与 DOM 兜底
-  }
+async function copyText(text: string): Promise<boolean> {
+  if (copyTextViaAndroidBridge(text)) return true
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text)

@@ -6,7 +6,8 @@ import { computed, h, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { NDropdown, useMessage } from 'naive-ui'
 import { isMergeableComic, localChapters } from '../../../utils/mergeableComics.ts'
 import { formatCommandError, getErrorMessage } from '../../../utils/errors.ts'
-import { onlineCoverProxyUrlFor } from '../../../utils/imageCache.ts'
+import { useOnlineComicCover } from '../../../composables/useOnlineImage.ts'
+import { libraryTagPillStyle } from '../../../utils/libraryTags.ts'
 import { failureKindLabels } from '../../../utils/downloadProgress.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
 import { useLongPress } from '../../../composables/useLongPress.ts'
@@ -14,8 +15,10 @@ import { registerBackHandler } from '../../../composables/useAndroidBack.ts'
 
 const store = useStore()
 const message = useMessage()
-const coverFailed = ref(false)
 const progress = computed(() => store.readingState.progress[String(props.comic.id)])
+const customTags = computed(() => store.getComicTags(props.comic.id))
+const visibleTags = computed(() => customTags.value.slice(0, 2))
+const overflowTagCount = computed(() => Math.max(0, customTags.value.length - 2))
 const downloadedChapters = computed(() => localChapters(props.comic).length)
 const percent = computed(() => {
   const value = progress.value
@@ -60,48 +63,19 @@ const props = defineProps<{
   selectionMode: boolean
 }>()
 
-const triedProxyFallback = ref(false)
-const coverSrc = computed(() => {
-  if (props.comic.localCoverData) return props.comic.localCoverData
-  if (props.comic.id > 0 && (store.shouldProxyOnlineImages || triedProxyFallback.value)) {
-    return onlineCoverProxyUrlFor(props.comic.id, store.coverRetryEpoch)
-  }
-  return `https://${store.imageDomain}/media/albums/${props.comic.id}_3x4.jpg`
+const {
+  src: coverSrc,
+  failed: coverFailed,
+  onError: handleCoverError,
+} = useOnlineComicCover({
+  comicId: () => props.comic.id,
+  localCoverData: () => props.comic.localCoverData,
 })
-
-function handleCoverError() {
-  if (
-    !props.comic.localCoverData &&
-    props.comic.id > 0 &&
-    !store.shouldProxyOnlineImages &&
-    !triedProxyFallback.value &&
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window
-  ) {
-    triedProxyFallback.value = true
-    return
-  }
-  coverFailed.value = true
-}
-
-watch(
-  () =>
-    [
-      props.comic.localCoverData,
-      props.comic.id,
-      store.imageDomain,
-      store.shouldProxyOnlineImages,
-      store.coverRetryEpoch,
-    ] as const,
-  () => {
-    triedProxyFallback.value = false
-    coverFailed.value = false
-  },
-)
 
 const emit = defineEmits<{
   'toggle-check': [comic: Comic]
   'long-press': [comic: Comic]
+  'edit-tags': [comic: Comic]
   delete: [comic: Comic]
 }>()
 
@@ -167,6 +141,7 @@ onDeactivated(() => {
 onUnmounted(detachMenuBack)
 
 const menuOptions = computed(() => [
+  { label: '编辑标签', key: 'tags', icon: () => h(JmIcon, { name: 'tag', size: 16 }) },
   { label: '复制下载目录', key: 'dir', icon: () => h(JmIcon, { name: 'folder-open', size: 16 }) },
   ...(isMergeableComic(props.comic)
     ? [
@@ -209,6 +184,10 @@ async function handleMenu(key: string) {
   const target = mergeMenuTarget
   mergeMenuTarget = undefined
   menuOpen.value = false
+  if (key === 'tags') {
+    emit('edit-tags', props.comic)
+    return
+  }
   if (key === 'select') {
     emit('long-press', props.comic)
     return
@@ -306,6 +285,18 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
         <div class="tile-meta">
           <span>{{ downloadedChapters }} 话</span>
           <span v-if="progress" class="tile-read">· {{ percent }}%</span>
+        </div>
+        <div v-if="visibleTags.length > 0" class="tile-tags" aria-label="自定义标签">
+          <span
+            v-for="tag in visibleTags"
+            :key="tag.id"
+            class="tile-tag-pill"
+            :style="libraryTagPillStyle(tag.color)"
+            :title="tag.name">
+            <i class="tile-tag-dot" aria-hidden="true"></i>
+            <span class="jm-truncate">{{ tag.name }}</span>
+          </span>
+          <span v-if="overflowTagCount > 0" class="tile-tag-more">+{{ overflowTagCount }}</span>
         </div>
       </div>
       <button
@@ -568,6 +559,47 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
   color: var(--jm-brand);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+}
+
+.tile-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.tile-tag-pill {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  color: var(--tag-text);
+  border: 1px solid var(--tag-border);
+  border-radius: var(--jm-r-pill);
+  background: var(--tag-bg);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.tile-tag-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--tag-dot);
+}
+
+.tile-tag-more {
+  padding: 1px 5px;
+  color: var(--jm-text-3);
+  border-radius: var(--jm-r-pill);
+  background: var(--jm-sunken);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (pointer: coarse) {

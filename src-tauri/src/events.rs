@@ -170,3 +170,9 @@ pub struct FavoriteChangedEvent {
     pub is_favorite: bool,
     pub session_epoch: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialVaultChangedEvent {
+    pub status: crate::credential_vault::CredentialVaultStatus,
+}

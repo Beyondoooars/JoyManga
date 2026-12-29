@@ -9,9 +9,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- AndroidTV support -->
-    <uses-feature android:name="android.software.leanback" android:required="false" />
-
     <!-- hasFragileUserData=false：卸载时不弹「是否保留应用数据」。设为 true 会让用户
          选择保留配置、日志与封面缓存，与「卸载即清理本机数据」的预期相反。
          设为 false 后，系统在卸载时直接删除 /data/data/<pkg> 与
@@ -35,8 +32,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <!-- AndroidTV support -->
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- 文件管理器 / 其他应用「用 JoyManga 打开」CBZ 漫画。
                  只认 CBZ 专用 MIME 与 .cbz 路径，避免把普通 zip 也抢过来。 -->

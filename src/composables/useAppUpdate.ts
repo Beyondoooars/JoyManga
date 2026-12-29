@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { commands } from '../bindings.ts'
 import { openExternalUrl, REPO_NAME, REPO_OWNER } from '../utils/externalLink.ts'
+import { isTauriRuntime } from '../utils/runtime.ts'
 import { compareVersions } from '../utils/semver.ts'
 
 export interface GithubReleaseAsset {
@@ -85,11 +86,7 @@ export function useAppUpdate() {
       let data: Pick<GithubReleaseData, 'tag_name' | 'body' | 'html_url'> & {
         assets: Array<{ name: string; browser_download_url: string }>
       }
-      if (
-        typeof window !== 'undefined' &&
-        '__TAURI_INTERNALS__' in window &&
-        typeof commands.fetchLatestRelease === 'function'
-      ) {
+      if (isTauriRuntime() && typeof commands.fetchLatestRelease === 'function') {
         try {
           const ipcRes = await commands.fetchLatestRelease()
           if (ipcRes && ipcRes.status === 'error') {
@@ -230,6 +227,5 @@ export function useAppUpdate() {
     checkForUpdates,
     ignoreCurrentUpdate,
     downloadUpdate,
-    compareVersions,
   }
 }

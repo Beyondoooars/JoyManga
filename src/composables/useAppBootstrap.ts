@@ -11,8 +11,12 @@ import {
   canWritePublicDownloads,
   downloadsPath,
   hasAllFilesAccess,
+  hasAndroidBridge,
+  libraryPath,
+  onAndroidDownloadCancel,
   onPermissionResult,
   readAndroidNetworkSnapshot,
+  reportAndroidDownloadStatus,
   requestAllFilesAccessAndWait,
   requiresAllFilesAccess,
   supportsPublicStorage,
@@ -61,11 +65,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       const [active, speed, current, total] = snapshot
       const prevActive = oldValue?.[0] ?? 0
       const notifyCompleted = prevActive > 0 && active === 0 && store.lastDownloadBatchOutcome === 'completed'
-      if (window.JmAndroid?.downloadStatusWithCompletion) {
-        window.JmAndroid.downloadStatusWithCompletion(active, speed, current, total, notifyCompleted)
-      } else {
-        window.JmAndroid?.downloadStatus(active, speed, current, total)
-      }
+      reportAndroidDownloadStatus(active, speed, current, total, notifyCompleted)
     },
     { immediate: true },
   )
@@ -128,7 +128,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     // 主界面可以先进入，但注册监听会通知 Android 释放暂存的外部打开请求。
     if (
       isAndroid &&
-      (!window.JmAndroid ||
+      (!hasAndroidBridge() ||
         !config.androidStorageInitialized ||
         (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))
     )
@@ -160,8 +160,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     try {
       await store.initStateListeners()
       store.applyConfig(await commands.getConfig())
-      if (isAndroid && store.config && window.JmAndroid) {
-        const bridge = window.JmAndroid
+      if (isAndroid && store.config && hasAndroidBridge()) {
         const libraryLocationUninitialized = !store.config.androidStorageInitialized
         // 仅当未初始化，或当前下载目录确实需要「所有文件访问」权限却尚未授权时，才请求权限；
         // 用户已改用应用专用目录时不再反复弹出公共存储授权并把目录改回 Download/JoyManga。
@@ -171,7 +170,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
             // Android 10 既没有「所有文件访问」也无法申请写外部存储：未初始化时落到应用专用目录，
             // 从跨设备备份恢复出公共下载目录时弹出引导让用户确认切回应用专用目录。
             if (libraryLocationUninitialized) {
-              const result = await commands.initializeAndroidStorage(bridge.libraryPath() ?? '')
+              const result = await commands.initializeAndroidStorage(libraryPath())
               if (result.status === 'error') throw new Error(result.error.err_message)
               store.applyConfig(result.data)
             } else if (needsPublicPermission) {
@@ -230,30 +229,30 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
       initializing.value = false
     }
 
-    if (store.config?.autoLogin && store.config.username !== '' && store.config.password !== '') {
-      const username = store.config.username
-      const password = store.config.password
+    const vault = store.credentialVault
+    if (vault.hasCredentials && vault.autoLogin && !vault.locked) {
       const startSessionEpoch = store.sessionEpoch
+      const startUpdatedAt = vault.updatedAt
       const isOwnSettledSession = (settledData?: LoginRespData) =>
         settledData !== undefined &&
         store.sessionEpoch === settledData.sessionEpoch &&
         store.userProfile?.uid === settledData.profile.uid &&
         !store.manualLoginInProgress &&
-        store.config?.username === username &&
-        store.config?.password === password
+        store.credentialVault.hasCredentials &&
+        store.credentialVault.updatedAt === startUpdatedAt
       const outcome = await runAutoLogin({
-        username,
-        password,
-        login: (name, secret) => commands.login(name, secret),
-        // 用户已手动登录、正在手动登录，或手动改了表单：停止自动重试，
+        login: () => commands.loginWithSavedCredentials(null),
+        // 用户已手动登录、正在手动登录，或保险箱凭据/锁定状态已变化：停止自动重试，
         // 避免自动登录的新请求把正在进行的会话顶掉；若是本次自动登录的 SessionChangedEvent 先到达，则放行完成。
         shouldStop: (settledData) =>
           unmounted ||
           (!isOwnSettledSession(settledData) &&
             (store.sessionEpoch !== startSessionEpoch || store.userProfile !== undefined)) ||
           store.manualLoginInProgress ||
-          store.config?.username !== username ||
-          store.config?.password !== password,
+          !store.credentialVault.hasCredentials ||
+          !store.credentialVault.autoLogin ||
+          store.credentialVault.locked ||
+          store.credentialVault.updatedAt !== startUpdatedAt,
         onRetry: (attempt, error) => console.warn(`自动登录第 ${attempt} 次失败，准备重试`, error),
       })
       if (unmounted) return
@@ -336,8 +335,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         message.error(`取消下载失败：${getErrorMessage(error)}`)
       }
     }
-    window.addEventListener('jm-download-cancel', onCancelCurrent)
-    stopCancelListener = () => window.removeEventListener('jm-download-cancel', onCancelCurrent)
+    stopCancelListener = onAndroidDownloadCancel(onCancelCurrent)
     stopBackgroundFailureListener = store.initBackgroundFailureListener((title, description) => {
       message.error(`${title}：${description}`, { duration: 8000 })
     })
@@ -348,6 +346,8 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   onUnmounted(() => {
     unmounted = true
     store.disableConfigAutoSave({ flush: true })
+    store.disposeStateListeners()
+    store.disposeTransferListeners()
     document.removeEventListener('contextmenu', preventContextMenu)
     stopConfigFlushListener?.()
     stopConfigFlushListener = undefined

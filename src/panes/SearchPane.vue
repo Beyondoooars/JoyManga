@@ -226,7 +226,22 @@ onActivated(() => {
 
 onDeactivated(() => {
   paneActive = false
+  historyOpen.value = false
+  // 离开「发现」标签页（非进入漫画详情页）时视为退出搜索，清空搜索框并返回发现首页
+  if (!store.chapterDetailShowing) {
+    clearSearch()
+  }
 })
+
+watch(
+  () => store.searchResetNonce,
+  () => {
+    if (view.value === 'search' || searchInput.value !== '' || historyOpen.value) {
+      historyOpen.value = false
+      clearSearch()
+    }
+  },
+)
 
 useBackHandler(() => {
   if (!paneActive || store.currentTabName !== 'search' || store.chapterDetailShowing || store.activeReaderTarget) {
@@ -378,6 +393,8 @@ async function loadPage(
     if (session.redirect !== null) {
       const targetComic = session.redirect
       context?.onRedirect?.()
+      searchInput.value = ''
+      historyOpen.value = false
       store.showComic(targetComic, true)
       return
     }
@@ -465,7 +482,7 @@ function retryFailedStream() {
   if (searching.value || !activeSession) return
   if (!activeSession.retryFailedStreams()) return
   sessionRevision.value++
-  const nextTargetPage = pageItems.value.length < 80 ? searchPage.value : searchPage.value + 1
+  const nextTargetPage = pageItems.value.length < SEARCH_PAGE_SIZE ? searchPage.value : searchPage.value + 1
   void loadPage(nextTargetPage)
 }
 </script>
@@ -474,27 +491,38 @@ function retryFailedStream() {
   <div class="discover-page">
     <!-- 搜索区：常驻顶部，输入时浮出历史 -->
     <div class="search-zone">
-      <div class="search-field">
-        <JmIcon name="search" :size="17" class="search-lead-icon" aria-hidden="true" />
-        <input
-          v-model="searchInput"
-          class="search-input"
-          type="search"
-          inputmode="search"
-          enterkeyhint="search"
-          placeholder="搜索漫画、作者、JM 号"
-          aria-label="搜索漫画、作者、JM 号"
-          @focus="historyOpen = true"
-          @blur="historyOpen = false"
-          @keydown.enter="!$event.isComposing && startSearch(searchInput, sortSelected)" />
+      <div class="search-row">
         <button
-          v-if="searchInput || currentSession"
+          v-if="view === 'search'"
           type="button"
-          class="search-clear"
-          aria-label="清空搜索"
+          class="search-exit-btn"
+          aria-label="退出搜索"
+          title="退出搜索"
           @click="clearSearch">
-          <JmIcon name="close" :size="15" />
+          <JmIcon name="arrow-left" :size="18" />
         </button>
+        <div class="search-field">
+          <JmIcon name="search" :size="17" class="search-lead-icon" aria-hidden="true" />
+          <input
+            v-model="searchInput"
+            class="search-input"
+            type="search"
+            inputmode="search"
+            enterkeyhint="search"
+            placeholder="搜索漫画、作者、JM 号"
+            aria-label="搜索漫画、作者、JM 号"
+            @focus="historyOpen = true"
+            @blur="historyOpen = false"
+            @keydown.enter="!$event.isComposing && startSearch(searchInput, sortSelected)" />
+          <button
+            v-if="searchInput || currentSession"
+            type="button"
+            class="search-clear"
+            aria-label="清空搜索"
+            @click="clearSearch">
+            <JmIcon name="close" :size="15" />
+          </button>
+        </div>
       </div>
 
       <div v-if="historyOpen && matchingHistory.length > 0" class="history-panel">
@@ -693,9 +721,46 @@ function retryFailedStream() {
   background: var(--jm-surface);
 }
 
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-exit-btn {
+  display: grid;
+  width: 40px;
+  height: 44px;
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--jm-text-2);
+  border: 1px solid var(--jm-line);
+  border-radius: var(--jm-r-md);
+  background: var(--jm-surface);
+  place-items: center;
+  cursor: pointer;
+  transition:
+    color var(--jm-dur-fast) var(--jm-ease-out),
+    border-color var(--jm-dur-fast) var(--jm-ease-out),
+    background-color var(--jm-dur-fast) var(--jm-ease-out),
+    transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.search-exit-btn:hover {
+  color: var(--jm-brand);
+  border-color: var(--jm-brand-border);
+  background: var(--jm-brand-soft);
+}
+
+.search-exit-btn:active {
+  transform: scale(0.94);
+}
+
 .search-field {
   display: flex;
   height: 44px;
+  min-width: 0;
+  flex: 1;
   align-items: center;
   gap: 8px;
   padding: 0 12px 0 13px;

@@ -3,10 +3,11 @@ import type { CommandError, LoginRespData } from '../bindings.ts'
 export type LoginCommandResult = { status: 'ok'; data: LoginRespData } | { status: 'error'; error: CommandError }
 
 export interface AutoLoginOptions {
-  username: string
-  password: string
+  /** 兼容直传凭据调用；新版凭据保险箱自动登录可省略，由后端直接解密已存凭据。 */
+  username?: string
+  password?: string
   login: (username: string, password: string) => Promise<LoginCommandResult>
-  /** 用户已手动登录、或表单里的账密已改变时停止重试 */
+  /** 用户已手动登录、或本地凭据状态已改变时停止重试 */
   shouldStop?: (settledData?: LoginRespData) => boolean
   wait?: (milliseconds: number) => Promise<void>
   attempts?: number
@@ -40,7 +41,7 @@ export async function runAutoLogin(options: AutoLoginOptions): Promise<AutoLogin
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (options.shouldStop?.()) return { status: 'skipped' }
     try {
-      const result = await options.login(options.username, options.password)
+      const result = await options.login(options.username ?? '', options.password ?? '')
       if (result.status === 'ok') {
         if (options.shouldStop?.(result.data)) return { status: 'skipped' }
         return { status: 'success', data: result.data, attempts: attempt }

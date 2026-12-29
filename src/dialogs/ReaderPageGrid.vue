@@ -153,12 +153,6 @@ onBeforeUnmount(() => {
   color: var(--jm-brand);
 }
 
-.explorer-title span {
-  color: var(--jm-reader-text-2);
-  font-size: var(--jm-fs-xs);
-  font-variant-numeric: tabular-nums;
-}
-
 .explorer-close {
   display: grid;
   width: 32px;

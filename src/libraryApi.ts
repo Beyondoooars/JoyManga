@@ -1,5 +1,5 @@
 import { commands, type CommandError } from './bindings.ts'
-import { onOpenFile } from './utils/androidStorage.ts'
+import { discardAndroidImports, onOpenFile } from './utils/androidStorage.ts'
 import { getErrorMessage } from './utils/errors.ts'
 
 type CommandResult<T> = Promise<{ status: 'ok'; data: T } | { status: 'error'; error: CommandError }>
@@ -12,8 +12,6 @@ async function call<T>(command: CommandResult<T>): Promise<T> {
   }
   return result.data
 }
-
-export type { ImportReport } from './bindings.ts'
 
 export const libraryApi = {
   importComics: (paths: string[], expectedRoot: string, forReading = false) =>
@@ -49,11 +47,7 @@ export function onOpenExternalComic<T>(handler: {
         }
       } finally {
         // 导入会把文件复制进书库，暂存副本没有保留价值
-        try {
-          if (id) window.JmAndroid?.discardImports(id)
-        } catch (error) {
-          console.error('清理外部漫画暂存文件失败', error)
-        }
+        if (id) discardAndroidImports(id)
       }
     })
   })

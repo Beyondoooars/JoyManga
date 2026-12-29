@@ -30,7 +30,7 @@ if ! git merge-base --is-ancestor FETCH_HEAD "$main_sha"; then
   exit 1
 fi
 
-echo "[pre-push] 运行门禁检查：eslint / 单元测试 / 前端构建 / cargo fmt、clippy、test"
+echo "[pre-push] 运行门禁检查：prettier / eslint / 单元测试 / 前端构建 / cargo fmt、clippy、test"
 if ! pnpm check; then
   echo "" >&2
   echo "[pre-push] 检查未通过，已阻止推送。修复后重试；确需推送可加 SKIP_CHECK=1。" >&2

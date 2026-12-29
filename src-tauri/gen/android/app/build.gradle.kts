@@ -27,15 +27,13 @@ val parsedVersion: String = if (tauriConfFile.exists()) {
 val appVersionName: String = System.getenv("APP_VERSION_NAME") ?: parsedVersion
 
 // 自动计算 versionCode: 与 Tauri CLI 保持一致（major * 1_000_000 + minor * 1_000 + patch）
-val defaultVersionCode: Int = try {
+val defaultVersionCode: Int = run {
     val clean = appVersionName.split("-")[0]
     val parts = clean.split(".")
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
     val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
     val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
     major * 1_000_000 + minor * 1_000 + patch
-} catch (e: Exception) {
-    202
 }
 
 val propVersionCode = tauriProperties.getProperty("tauri.android.versionCode")?.toIntOrNull() ?: 0
@@ -93,9 +91,12 @@ android {
                 resources.excludes.add("DebugProbesKt.bin")
             }
             proguardFiles(
-                *fileTree(".") { include("**/*.pro") }
+                *fileTree(".") {
+                    include("**/*.pro")
+                    exclude("build/**")
+                }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
-                    .toList().toTypedArray()
+                    .toList().toTypedArray(),
             )
         }
     }
@@ -113,7 +114,9 @@ kotlin {
 gradle.taskGraph.whenReady {
     if (allTasks.any { it.name.contains("Release") && (it.name.startsWith("assemble") || it.name.startsWith("package")) }) {
         require(file("release.keystore").isFile) { "Release signing keystore is required" }
-        require(listOf("KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD").all { !System.getenv(it).isNullOrBlank() }) { "Release signing credentials are required" }
+        require(listOf("KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD").all { !System.getenv(it).isNullOrBlank() }) {
+            "Release signing credentials are required"
+        }
     }
 }
 
@@ -125,8 +128,6 @@ dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }
 
 apply(from = "tauri.build.gradle.kts")

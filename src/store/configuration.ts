@@ -2,6 +2,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { commands, type ApiDomainPreset, type Config } from '../bindings.ts'
 import { hasConfigChanges, mergeServerConfig } from '../utils/configState.ts'
 import { resolveImageDomain } from '../utils/imageDomain.ts'
+import { isTauriRuntime } from '../utils/runtime.ts'
 
 export function createConfiguration(options: {
   onDownloadDirectoryChanged: () => void
@@ -23,10 +24,8 @@ export function createConfiguration(options: {
     const manualProxy = cfg.proxyMode === 'Custom' || cfg.proxyMode === 'Socks5'
     if (!manualProxy) return false
     if (vpnActive.value && (cfg.bypassProxyWhenVpn ?? true)) return false
-    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+    return isTauriRuntime()
   })
-  const onlineCoverUrl = (comicId: number, directUrl: string, proxyUrl: string) =>
-    comicId > 0 && shouldProxyOnlineImages.value ? proxyUrl : directUrl
 
   function bumpCoverRetryEpoch() {
     coverRetryEpoch.value++
@@ -257,9 +256,7 @@ export function createConfiguration(options: {
     configResetEpoch,
     imageDomain,
     shouldProxyOnlineImages,
-    onlineCoverUrl,
     applyConfig,
-    persistConfig,
     configIsDirty,
     configMaintenanceInProgress,
     enableConfigAutoSave,

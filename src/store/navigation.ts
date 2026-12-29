@@ -8,6 +8,11 @@ export function createNavigation(closeComicDetail: () => void) {
   const reloginRequested = ref(false)
   const downloadedSubTab = ref<'library' | 'transfers'>('library')
   const pendingSearchKeyword = ref<string>('')
+  const searchResetNonce = ref(0)
+
+  function resetSearchPane() {
+    searchResetNonce.value++
+  }
 
   function openTransfers() {
     closeComicDetail()
@@ -75,6 +80,8 @@ export function createNavigation(closeComicDetail: () => void) {
     openSettings,
     closeSettings,
     pendingSearchKeyword,
+    searchResetNonce,
+    resetSearchPane,
     searchKeyword,
   }
 }

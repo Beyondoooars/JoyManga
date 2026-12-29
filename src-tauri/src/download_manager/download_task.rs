@@ -187,7 +187,7 @@ impl DownloadTask {
         self.set_stage(TaskStage::Downloading);
         let expected_pages = urls_with_block_num.len();
         let task = self.clone();
-        let preparation = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let preparation = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
             let temp = task
                 .create_temp_download_dir()
                 .map_err(|(title, error)| error.context(title))?;
@@ -306,7 +306,7 @@ impl DownloadTask {
         let pack_result = {
             let task = self.clone();
             let temp_dir = temp_download_dir.clone();
-            tokio::task::spawn_blocking(move || {
+            tauri::async_runtime::spawn_blocking(move || {
                 package_chapter_to_cbz(
                     &task.comic,
                     &task.chapter_info,

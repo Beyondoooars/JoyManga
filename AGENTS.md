@@ -1,6 +1,6 @@
 # JoyManga 项目协作指南
 
-JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1226.md)。
+JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [README](README.md) 为准。模块归属、数据格式、技术栈取舍及功能验收见[项目架构与开发指南](docs/designs/项目架构与开发指南1229.md)。
 
 ## 找到修改入口
 
@@ -9,7 +9,8 @@ JoyManga 面向 Android 7.0 及以上的 64 位 ARM 设备。用户功能以 [RE
 | 页面、导航、书签、任务列表 | `src/panes/` 或 `src/dialogs/` → `src/store.ts` 组合的状态模块。应用启动、订阅与退出清理由 `useAppBootstrap` 协调。 |
 | 新增或修改 IPC | `src-tauri/src/commands/` → `src-tauri/src/lib.rs` 的命令与事件注册 → `pnpm gen:bindings`。提交生成的 `src/bindings.ts`。 |
 | 下载、暂停、恢复与归档 | `download_manager`、`download_queue`、`archive_intents`、`archive_finalize`。从命令追到任务、磁盘提交和 UI 事件。 |
-| 导入、扫描、移除与阅读 | `commands/library_features`、`commands/library_commands`、`library_catalog`、`commands/reader_commands`。同一测试样本应能从书库卡片和系统文件管理器打开。 |
+| 登录与凭据保险箱 | `credential_cipher`、`credential_vault`、`commands/credential_commands` → `AccountPane`、`useAppBootstrap`。前端与 `config.json` 严禁存明文密码。 |
+| 导入、扫描、标签、移除与阅读 | `commands/library_features`、`commands/library_commands`、`library_catalog`、`commands/reader_commands`、`LibraryTagsDialog`。同一测试样本应能从书库卡片和系统文件管理器打开。 |
 | 权限、SAF、外部打开、通知、网络状态 | `src-tauri/gen/android/app/src/main/java/com/joymanga/app/` 的 Kotlin 源码已纳入版本控制。修改桥接时同步核查 TypeScript 调用侧及生命周期。 |
 
 ## 保护现有数据

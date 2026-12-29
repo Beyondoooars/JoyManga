@@ -28,7 +28,7 @@ const props = withDefaults(
   { panelActive: true },
 )
 
-const domainStatus = defineModel<NetworkProbe | undefined>('domainStatus', { required: true })
+const domainStatus = ref<NetworkProbe>()
 
 const store = useStore()
 const message = useMessage()
@@ -396,9 +396,6 @@ const proxyMode = computed<ProxyMode>({
   set: (value) => {
     if (!store.config) return
     proxyHostError.value = ''
-    if (value === 'Socks5' && store.config.proxyPort === 7890 && draftProxyPort.value === 7890) {
-      // 保留当前已填端口，不擅自改动用户既有配置
-    }
     store.config.proxyMode = value
   },
 })
@@ -464,7 +461,6 @@ watch(networkKey, () => {
 function subscribeVpnWatch() {
   stopVpnWatch?.()
   stopVpnWatch = watchNetworkVpn((active, currentNetworkKey) => {
-    store.setVpnActive(active)
     const changed =
       lastVpnActive !== undefined && (lastVpnActive !== active || lastNetworkPathKey !== currentNetworkKey)
     lastVpnActive = active

@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import {
   commands,
   type Comic,
+  type CredentialVaultStatus,
   type FavoriteChangedEvent,
   type GetFavoriteResult,
   type GetUserProfileRespData,
@@ -10,6 +11,17 @@ import {
   type SearchResult,
   type SessionChangedEvent,
 } from '../bindings.ts'
+
+const DEFAULT_CREDENTIAL_VAULT: CredentialVaultStatus = {
+  hasCredentials: false,
+  usernameHint: '',
+  protectionMode: 'None',
+  locked: false,
+  autoLogin: false,
+  cipherSuite: 'AES-256-GCM',
+  kdf: '',
+  updatedAt: null,
+}
 
 export function createSession(options: { openAccount: () => void; getLibraryResetEpoch: () => number }) {
   const sessionEpoch = ref(0)
@@ -25,6 +37,23 @@ export function createSession(options: { openAccount: () => void; getLibraryRese
   const favoriteResultEpoch = ref<number>()
   const favoriteListStale = ref(false)
   const userProfile = ref<GetUserProfileRespData>()
+  const credentialVault = ref<CredentialVaultStatus>({ ...DEFAULT_CREDENTIAL_VAULT })
+
+  function applyCredentialVault(status: CredentialVaultStatus) {
+    credentialVault.value = { ...status }
+    accountFormRevision.value++
+  }
+
+  async function refreshCredentialVault() {
+    if (typeof commands.getCredentialVaultStatus !== 'function') return credentialVault.value
+    try {
+      const status = await commands.getCredentialVaultStatus()
+      if (status) applyCredentialVault(status)
+    } catch (error) {
+      console.error('刷新凭据保险箱状态失败', error)
+    }
+    return credentialVault.value
+  }
   // 用户手动登录进行中：冷启动自动登录的重试必须让路，否则会用新的登录请求
   // 顶掉正在进行的会话（后端每次登录都会递增 auth_generation）。
   const manualLoginInProgress = ref(false)
@@ -182,6 +211,9 @@ export function createSession(options: { openAccount: () => void; getLibraryRese
     sessionEpoch,
     accountFormRevision,
     userProfile,
+    credentialVault,
+    applyCredentialVault,
+    refreshCredentialVault,
     manualLoginInProgress,
     favoriteStatuses,
     favoritePending,

@@ -21,6 +21,15 @@ const store = useStore()
 
 const progresses = ref<Map<number, ProgressData>>(new Map())
 let prepareMessage: MessageReactive | undefined
+const dismissTimers = new Set<ReturnType<typeof setTimeout>>()
+
+function scheduleDismiss(fn: () => void, delayMs = 3000) {
+  const timer = setTimeout(() => {
+    dismissTimers.delete(timer)
+    if (!disposed) fn()
+  }, delayMs)
+  dismissTimers.add(timer)
+}
 
 onMounted(async () => {
   const unlisten = await events.downloadAllFavoritesEvent.listen(({ payload }) => {
@@ -64,21 +73,21 @@ onMounted(async () => {
         const msg = progressData.progressMessage
         msg.type = 'success'
         msg.content = `${progressData.comicTitle} 创建下载任务完成(${progressData.current}/${progressData.total})`
-        setTimeout(() => {
+        scheduleDismiss(() => {
           msg.destroy()
           if (progresses.value.get(comicId) === progressData) {
             progresses.value.delete(comicId)
           }
-        }, 3000)
+        })
       }
     } else if (payload.event === 'GetComicsEnd' && prepareMessage !== undefined) {
       const msg = prepareMessage
       msg.type = 'success'
       msg.content = '已获取收藏夹全部漫画'
-      setTimeout(() => {
+      scheduleDismiss(() => {
         msg.destroy()
         if (prepareMessage === msg) prepareMessage = undefined
-      }, 3000)
+      })
     }
   })
   if (disposed) unlisten()
@@ -88,6 +97,8 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   eventUnlisten?.()
+  for (const timer of dismissTimers) clearTimeout(timer)
+  dismissTimers.clear()
   prepareMessage?.destroy()
   progresses.value.forEach((progress) => progress.progressMessage.destroy())
 })

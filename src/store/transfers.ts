@@ -34,20 +34,29 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   })
 
   /**
-   * 取消当前正在下载的第一章（Android 通知栏"取消当前"按钮触发）。
-   * 仅在存在实际运行中（Downloading）的章节时同步确认接单并下发取消命令。
+   * 取消当前活跃的第一章（Android 通知栏"取消当前"按钮触发）。
+   * 优先取消正在下载（Downloading）的章节，若均在排队（Pending）则取消第一个排队章节，
+   * 与通知栏活跃计数口径严格一致。
    */
   async function cancelCurrentDownload(onAccepted?: () => void): Promise<string | null> {
-    for (const [chapterId, progress] of progresses.value.entries()) {
-      if (progress.state !== 'Downloading') continue
-      onAccepted?.()
-      const result = await commands.cancelDownloadTask(chapterId)
-      if (result.status === 'error') {
-        throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    let target: [number, ProgressData] | undefined
+    for (const entry of progresses.value.entries()) {
+      if (entry[1].state === 'Downloading') {
+        target = entry
+        break
       }
-      return progress.chapterInfo.chapterTitle
+      if (!target && entry[1].state === 'Pending') {
+        target = entry
+      }
     }
-    return null
+    if (!target) return null
+    const [chapterId, progress] = target
+    onAccepted?.()
+    const result = await commands.cancelDownloadTask(chapterId)
+    if (result.status === 'error') {
+      throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    }
+    return progress.chapterInfo.chapterTitle
   }
 
   function initSpeedListener(): Promise<void> {
@@ -222,6 +231,19 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     }
   }
 
+  function disposeTransferListeners() {
+    speedUnlisten?.()
+    speedUnlisten = undefined
+    speedListenerPromise = undefined
+    taskUnlisten?.()
+    taskUnlisten = undefined
+    taskListenerPromise = undefined
+    reloadEpoch++
+    reloadTasksPromise = undefined
+    bufferedTasks.length = 0
+    tasksHydrating = false
+  }
+
   return {
     progresses,
     progressesPaneTabName,
@@ -231,6 +253,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     cancelCurrentDownload,
     initSpeedListener,
     initDownloadListener,
+    disposeTransferListeners,
     reloadTasks,
     taskLoadError,
     loadingTasks,

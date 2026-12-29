@@ -4,7 +4,6 @@ import { pageActionForHorizontalGesture, type PageAction } from '../utils/reader
 import {
   IDENTITY_TRANSFORM,
   canPanAtRest,
-  nextFitMode,
   panBounds,
   panTransform,
   pinchTransform,
@@ -59,11 +58,6 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
 
   function resetZoom() {
     zoom.value = resetForPageChange()
-  }
-
-  function cycleFitMode() {
-    fitMode.value = nextFitMode(fitMode.value)
-    resetZoom()
   }
 
   function containerSize(): Size {
@@ -301,7 +295,6 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     isSwipingAnim,
     justSwiped,
     resetZoom,
-    cycleFitMode,
     onViewerDoubleClick,
     resetGestureState,
     onTouchStart,

@@ -6,6 +6,8 @@ import {
   type ComicArchiveEvent,
   type ComicArchiveSnapshot,
   type LibraryDiagnosis,
+  type LibraryTag,
+  type LibraryTagsSnapshot,
   type TaskFailure,
 } from '../bindings.ts'
 import type { ProgressData } from '../types.ts'
@@ -22,6 +24,8 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
   const libraryRefreshError = ref('')
   const libraryDiagnosis = ref<LibraryDiagnosis | null>(null)
   const libraryDiagnosisError = ref('')
+  const libraryTags = ref<LibraryTag[]>([])
+  const comicTagsMap = ref<Record<string, string[]>>({})
   const downloadedLibraryEpoch = ref(0)
   // 仅在切换下载目录/清空缓存时递增，使更早拉取到的发现/收藏/详情快照失效。
   const downloadedLibraryResetEpoch = ref(0)
@@ -53,10 +57,79 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     sessionDownloadedComicIds.value.add(comicId)
   }
 
+  function applyLibraryTagsSnapshot(snapshot: LibraryTagsSnapshot) {
+    libraryTags.value = snapshot.tags ?? []
+    comicTagsMap.value = snapshot.comicTags ?? {}
+  }
+
+  function getComicTags(comicId: number): LibraryTag[] {
+    const ids = comicTagsMap.value[String(comicId)]
+    if (!ids?.length) return []
+    const byId = new Map(libraryTags.value.map((tag) => [tag.id, tag]))
+    return ids.map((id) => byId.get(id)).filter((tag): tag is LibraryTag => tag !== undefined)
+  }
+
+  async function refreshLibraryTags(expectedRoot = getLibraryRoot()) {
+    if (typeof commands.getLibraryTags !== 'function') return
+    try {
+      const result = await commands.getLibraryTags(expectedRoot ?? null)
+      if (result.status === 'error') {
+        console.error('加载自定义标签失败', result.error)
+        return
+      }
+      if (expectedRoot !== undefined && expectedRoot !== getLibraryRoot()) return
+      applyLibraryTagsSnapshot(result.data)
+    } catch (error) {
+      console.error('加载自定义标签失败', error)
+    }
+  }
+
+  async function createLibraryTag(name: string, color: string) {
+    const root = getLibraryRoot()
+    if (!root) throw new Error('书库目录尚未就绪')
+    const result = await commands.createLibraryTag(name, color, root)
+    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    applyLibraryTagsSnapshot(result.data)
+    return result.data
+  }
+
+  async function updateLibraryTag(tagId: string, name: string, color: string) {
+    const root = getLibraryRoot()
+    if (!root) throw new Error('书库目录尚未就绪')
+    const result = await commands.updateLibraryTag(tagId, name, color, root)
+    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    applyLibraryTagsSnapshot(result.data)
+    return result.data
+  }
+
+  async function deleteLibraryTag(tagId: string) {
+    const root = getLibraryRoot()
+    if (!root) throw new Error('书库目录尚未就绪')
+    const result = await commands.deleteLibraryTag(tagId, root)
+    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    applyLibraryTagsSnapshot(result.data)
+    return result.data
+  }
+
+  async function setComicTags(comicIds: number[], addTagIds: string[], removeTagIds: string[]) {
+    const root = getLibraryRoot()
+    if (!root) throw new Error('书库目录尚未就绪')
+    const result = await commands.setComicTags(comicIds, addTagIds, removeTagIds, root)
+    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+    applyLibraryTagsSnapshot(result.data)
+    return result.data
+  }
+
   function markComicRemoved(comicId: number) {
     sessionDownloadedComicIds.value.delete(comicId)
     sessionRemovedComicIds.value.add(comicId)
     downloadedComics.value = downloadedComics.value.filter((comic) => comic.id !== comicId)
+    const key = String(comicId)
+    if (key in comicTagsMap.value) {
+      const next = { ...comicTagsMap.value }
+      delete next[key]
+      comicTagsMap.value = next
+    }
     if (pickedComic.value?.id === comicId) {
       clearComicDownloadMarkers(pickedComic.value)
     }
@@ -148,6 +221,8 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
       libraryRefreshError.value = ''
       libraryDiagnosis.value = null
       libraryDiagnosisError.value = ''
+      libraryTags.value = []
+      comicTagsMap.value = {}
       if (pickedComic.value) {
         clearComicDownloadMarkers(pickedComic.value)
       }
@@ -257,6 +332,15 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     libraryRefreshError,
     libraryDiagnosis,
     libraryDiagnosisError,
+    libraryTags,
+    comicTagsMap,
+    getComicTags,
+    applyLibraryTagsSnapshot,
+    refreshLibraryTags,
+    createLibraryTag,
+    updateLibraryTag,
+    deleteLibraryTag,
+    setComicTags,
     downloadedLibraryEpoch,
     downloadedLibraryResetEpoch,
     downloadedComicIds,

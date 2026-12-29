@@ -258,7 +258,6 @@ pub async fn download_comic(
     Ok(())
 }
 
-#[allow(clippy::cast_possible_wrap)]
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     app: &AppHandle,

@@ -138,8 +138,6 @@ static GUARD: OnceLock<parking_lot::Mutex<Option<WorkerGuard>>> = OnceLock::new(
 static RELOAD_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// 文件日志 watcher 是否已启动（Off 启动、之后切回其他等级时需要补启动）。
 static WATCHER_STARTED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
-/// 启动时保存的 AppHandle，供运行期补启动 watcher 使用。
-static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 /// 当前文件日志收集等级：供 watcher 重建文件层与定时清理任务读取，
 /// 随设置页切换更新，而不是停留在启动时的等级。
 static CURRENT_LEVEL: OnceLock<parking_lot::RwLock<LogLevel>> = OnceLock::new();
@@ -178,7 +176,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let target_filter = Targets::new().with_target(lib_target, Level::TRACE);
     let level = app.get_config().read().log_level;
     CURRENT_LEVEL.get_or_init(|| parking_lot::RwLock::new(level));
-    let _ = APP_HANDLE.set(app.clone());
+    crate::register_global_app_handle(app);
     // 崩溃报告跟着日志目录走：此时配置已加载，书库路径可用。
     // 日志目录退回配置目录时崩溃报告同样留在那里，两者总在同一处，方便一起反馈。
     if let Ok(dir) = logs_dir(app) {
@@ -266,7 +264,7 @@ pub fn apply_log_level(level: LogLevel) {
                 *cell.write() = level;
             }
             if level != LogLevel::Off {
-                if let Some(app) = APP_HANDLE.get() {
+                if let Some(app) = crate::global_app_handle() {
                     ensure_file_log_watcher(app);
                 }
             }

@@ -12,14 +12,17 @@ import {
   exportToAndroidDownloads,
   isUnderPublicDownloads,
   hasAllFilesAccess,
+  hasAndroidBridge,
   canWritePublicDownloads,
   clearAndroidNativeCache,
   downloadsPath,
+  libraryPath,
   getAndroidInactiveStagingBytes,
 } from '../../utils/androidStorage.ts'
 import { isAndroid } from '../../composables/useIsMobile.ts'
 import { getErrorMessage } from '../../utils/errors.ts'
 import { getFrontendErrorLogs } from '../../utils/frontendErrors.ts'
+import { isTauriRuntime } from '../../utils/runtime.ts'
 
 const props = withDefaults(
   defineProps<{
@@ -79,7 +82,7 @@ const cacheSizeText = computed(() => formatBytes(cacheSize.value, cacheSizeLoadi
 const logsSizeText = computed(() => formatBytes(logsDirSize.value, logsSizeLoading.value, '无日志'))
 
 async function refreshCacheSize() {
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  if (!isTauriRuntime()) return
   cacheSizeLoading.value = true
   try {
     const result = await commands.getCacheSize()
@@ -94,7 +97,7 @@ async function refreshCacheSize() {
 }
 
 async function refreshLogsDirSize() {
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  if (!isTauriRuntime()) return
   logsSizeLoading.value = true
   try {
     const result = await commands.getLogsDirSize()
@@ -228,15 +231,12 @@ function resetSettings() {
     negativeText: '取消',
     onPositiveClick: () =>
       dataAction('reset', async () => {
-        const finalConfig = await store.runConfigMaintenance(async () => {
+        await store.runConfigMaintenance(async () => {
           const result = await commands.resetAppState()
           if (result.status === 'error') throw new Error(result.error.err_message)
           let nextCfg = result.data
-          if (isAndroid && window.JmAndroid && !nextCfg.androidStorageInitialized) {
-            const targetDir =
-              hasAllFilesAccess() && canWritePublicDownloads()
-                ? downloadsPath()
-                : (window.JmAndroid.libraryPath() ?? '')
+          if (isAndroid && hasAndroidBridge() && !nextCfg.androidStorageInitialized) {
+            const targetDir = hasAllFilesAccess() && canWritePublicDownloads() ? downloadsPath() : libraryPath()
             if (targetDir) {
               const initResult = await commands.initializeAndroidStorage(targetDir)
               if (initResult.status === 'ok') {
@@ -247,7 +247,6 @@ function resetSettings() {
           store.applyConfig(nextCfg, true)
           return nextCfg
         })
-        void finalConfig
         store.applySession(await commands.getSession())
         store.resetProgressHistory()
         store.invalidateDownloadedLibrary({ clear: true })

@@ -25,7 +25,7 @@ body:
     id: logic
     attributes:
       label: 功能逻辑
-      description: 如何互交、如何使用等
+      description: 如何交互、如何使用等
     validations:
       required: true
   - type: textarea

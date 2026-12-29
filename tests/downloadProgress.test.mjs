@@ -112,7 +112,7 @@ test('failure summary carries kind, stage, attempts and line', () => {
   assert.equal(failureKindLabels.upstream, '站点异常')
 })
 
-test('a notification is accepted synchronously only when a running chapter can be cancelled', async (t) => {
+test('a notification cancels Downloading first, falls back to Pending, and ignores Paused', async (t) => {
   const transfers = createTransfers(() => {})
   const target = new EventTarget()
   let cancellation
@@ -128,19 +128,33 @@ test('a notification is accepted synchronously only when a running chapter can b
     })
   })
 
-  transfers.progresses.value.set(12, snapshot(1, 'Pending').data)
+  // 暂停中的任务不计入活跃下载，不接单
+  transfers.progresses.value.set(11, snapshot(1, 'Paused').data)
   assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), true)
   assert.equal(await cancellation, null)
   assert.deepEqual(cancelledIds, [])
 
+  // 仅有排队任务（Pending）时，可取消首个排队任务，与通知栏活跃计数口径一致
   transfers.progresses.value.set(
     12,
-    snapshot(2, 'Downloading', 'active', {
-      chapterInfo: { chapterId: 12, chapterTitle: 'Test chapter' },
+    snapshot(2, 'Pending', 'queued', {
+      chapterInfo: { chapterId: 12, chapterTitle: 'Queued chapter' },
     }).data,
   )
   assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), false)
   assert.deepEqual(cancelledIds, [12])
+  finishCommand({ status: 'ok', data: null })
+  assert.equal(await cancellation, 'Queued chapter')
+
+  // 同时存在 Pending 与 Downloading 时，优先取消正在下载的章节
+  transfers.progresses.value.set(
+    13,
+    snapshot(3, 'Downloading', 'active', {
+      chapterInfo: { chapterId: 13, chapterTitle: 'Test chapter' },
+    }).data,
+  )
+  assert.equal(target.dispatchEvent(new Event('cancel', { cancelable: true })), false)
+  assert.deepEqual(cancelledIds, [12, 13])
   finishCommand({ status: 'ok', data: null })
   assert.equal(await cancellation, 'Test chapter')
 })

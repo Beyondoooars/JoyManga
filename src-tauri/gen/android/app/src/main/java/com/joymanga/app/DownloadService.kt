@@ -47,7 +47,7 @@ class DownloadService : Service() {
                     consecutiveIdleChecks += 1
                     if (consecutiveIdleChecks >= 2) {
                         consecutiveIdleChecks = 0
-                        AndroidDownloadNotifications.clear(applicationContext)
+                        AndroidDownloadNotifications.completeFromBackground(applicationContext)
                         return
                     }
                 } else {
@@ -146,11 +146,12 @@ class DownloadService : Service() {
     }
 
     private fun sendCancelToWeb() {
-        // onStop keeps the current Activity so a background WebView can still handle cancellation.
+        // 优先走当前活跃 WebView 以便界面同步弹 Toast；若后台 WebView 冻结或未接单，
+        // 直接经 JNI 通知 Rust 取消当前运行/排队中的章节任务。
         val activity = mainActivityState.current
         val view = activity?.webView
         if (view == null || activity.isDestroyed || activity.isFinishing) {
-            reportCancelUnavailable()
+            fallbackCancelViaNative()
             return
         }
         try {
@@ -158,17 +159,21 @@ class DownloadService : Service() {
                 "!window.dispatchEvent(new Event('jm-download-cancel', {cancelable:true}))",
             ) { accepted ->
                 if (accepted != "true" && AndroidDownloadNotifications.progress != null) {
-                    showCancelMessage("未收到取消确认，若仍在下载请稍后再试")
+                    fallbackCancelViaNative()
                 }
             }
         } catch (error: RuntimeException) {
-            Log.w("JoyManga", "向 WebView 转发下载取消失败", error)
-            reportCancelUnavailable()
+            Log.w("JoyManga", "向 WebView 转发下载取消失败，尝试原生直连取消", error)
+            fallbackCancelViaNative()
         }
     }
 
-    private fun reportCancelUnavailable() {
-        showCancelMessage("下载界面尚未就绪，取消未提交，请稍后再试")
+    private fun fallbackCancelViaNative() {
+        if (NativeRuntimeBridge.cancelCurrentDownload()) {
+            showCancelMessage("已取消当前下载任务")
+        } else {
+            showCancelMessage("未收到取消确认，若仍在下载请稍后再试")
+        }
     }
 
     private fun showCancelMessage(message: String) {

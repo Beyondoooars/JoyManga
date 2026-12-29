@@ -10,8 +10,12 @@
 .githooks/** text eol=lf
 # 二进制资源不做行尾转换
 *.png binary
+*.jpg binary
+*.webp binary
 *.ico binary
 *.icns binary
+*.ttf binary
 *.jar binary
+*.apk binary
 *.keystore binary
 *.jks binary

@@ -51,8 +51,16 @@ export const useStore = defineStore('store', () => {
       stateUnlisteners.push(
         await events.favoriteChangedEvent.listen(({ payload }) => session.handleFavoriteChangedEvent(payload)),
       )
+      if (events.credentialVaultChangedEvent) {
+        stateUnlisteners.push(
+          await events.credentialVaultChangedEvent.listen(({ payload }) =>
+            session.applyCredentialVault(payload.status),
+          ),
+        )
+      }
       handleArchiveSnapshot(await commands.getArchiveSnapshot())
       session.applySession(await commands.getSession())
+      await session.refreshCredentialVault()
       configuration.apiDomainPresets.value = await commands.getApiDomainPresets()
     })().catch((error) => {
       stateUnlisteners.splice(0).forEach((unlisten) => unlisten())
@@ -90,6 +98,11 @@ export const useStore = defineStore('store', () => {
     }
   }
 
+  function disposeStateListeners() {
+    stateUnlisteners.splice(0).forEach((unlisten) => unlisten())
+    stateReady = undefined
+  }
+
   return {
     ...configuration,
     ...session,
@@ -99,6 +112,7 @@ export const useStore = defineStore('store', () => {
     ...transfers,
     markComicRemoved,
     initStateListeners,
+    disposeStateListeners,
     initBackgroundFailureListener,
   }
 })

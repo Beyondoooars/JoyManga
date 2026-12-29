@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { CategoryRespData, CategorySubRespData, commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import FavoriteButton from './FavoriteButton.vue'
 import JmIcon from './JmIcon.vue'
 import { useMessage } from 'naive-ui'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
-import { onlineCoverProxyUrlFor } from '../utils/imageCache.ts'
+import { useOnlineComicCover } from '../composables/useOnlineImage.ts'
 
 const store = useStore()
 const message = useMessage()
 
-const coverFailed = ref(false)
 const opening = ref(false)
 const downloading = ref(false)
 
@@ -67,46 +66,13 @@ async function downloadComic() {
 }
 
 const categoryLabel = () => props.comicCategorySub.title || props.comicCategory.title || ''
-const triedProxyFallback = ref(false)
-const coverRetryNonce = ref(0)
-const directCoverSrc = computed(() => `https://${store.imageDomain}/media/albums/${props.comicId}_3x4.jpg`)
-const proxyCoverSrc = computed(() => onlineCoverProxyUrlFor(props.comicId, coverRetryNonce.value))
-const coverSrc = computed(() => {
-  if (props.comicId > 0 && (store.shouldProxyOnlineImages || triedProxyFallback.value)) {
-    return proxyCoverSrc.value
-  }
-  return directCoverSrc.value
+const {
+  src: coverSrc,
+  failed: coverFailed,
+  onError: handleCoverError,
+} = useOnlineComicCover({
+  comicId: () => props.comicId,
 })
-
-function handleCoverError() {
-  if (
-    props.comicId > 0 &&
-    !store.shouldProxyOnlineImages &&
-    !triedProxyFallback.value &&
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window
-  ) {
-    triedProxyFallback.value = true
-    return
-  }
-  coverFailed.value = true
-}
-
-watch([directCoverSrc, () => store.shouldProxyOnlineImages], () => {
-  coverRetryNonce.value = 0
-  triedProxyFallback.value = false
-  coverFailed.value = false
-})
-
-watch(
-  () => store.coverRetryEpoch,
-  (epoch) => {
-    if (!coverFailed.value && !triedProxyFallback.value) return
-    coverRetryNonce.value = epoch
-    triedProxyFallback.value = false
-    coverFailed.value = false
-  },
-)
 </script>
 
 <template>

@@ -62,10 +62,18 @@ body:
   - type: input
     id: version
     attributes:
-      label: 工具版本号(点`关于`按钮查看)
-      placeholder: v0.1.0
+      label: 应用版本号（在「设置 → 数据与关于」中查看）
+      placeholder: v0.3.33
     validations:
       required: true
+  - type: input
+    id: device_env
+    attributes:
+      label: 设备与系统环境
+      description: 请提供 Android 版本、Android System WebView 版本、设备型号与书库目录类型（公共 Download/JoyManga 或应用专用目录）
+      placeholder: 例如：Android 14 / WebView 130 / 公共目录
+    validations:
+      required: false
   - type: textarea
     id: other
     attributes:
