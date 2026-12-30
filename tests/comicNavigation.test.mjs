@@ -14,6 +14,27 @@ function deferred() {
 
 const comic = { id: 1000, name: '测试漫画', is_favorite: false, chapterInfos: [] }
 
+test('revisiting account and settings from the sidebar cannot create a back loop', () => {
+  const store = useStore(createPinia())
+  store.currentTabName = 'favorite'
+  store.openAccount()
+  store.openSettings()
+  store.openAccount()
+  assert.equal(store.closeAccount(), true)
+  assert.equal(store.currentTabName, 'favorite')
+  store.openSettings()
+  store.openAccount()
+  store.openSettings()
+  assert.equal(store.closeSettings(), true)
+  assert.equal(store.currentTabName, 'favorite')
+  store.openAccount()
+  store.openSettings()
+  assert.equal(store.closeSettings(), true)
+  assert.equal(store.currentTabName, 'account')
+  assert.equal(store.closeAccount(), true)
+  assert.equal(store.currentTabName, 'favorite')
+})
+
 test('opening transfers invalidates an in-flight comic detail request', async () => {
   const store = useStore(createPinia())
   const pending = deferred()

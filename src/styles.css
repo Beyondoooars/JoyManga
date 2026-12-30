@@ -13,8 +13,7 @@
   font-display: swap;
 }
 
-:root,
-:root[data-theme='light'] {
+:root {
   /* --- 品牌樱粉（唯一粉色色号 #FB7299，柔底与边框均由透明度衍生） --- */
   --jm-brand: #fb7299;
   --jm-brand-hover: #fb7299;

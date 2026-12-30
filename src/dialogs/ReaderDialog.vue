@@ -720,11 +720,10 @@ onUnmounted(() => {
       </aside>
       <aside v-if="panel === 'settings'" class="reader-bookmarks reader-settings" aria-label="阅读设置">
         <div class="settings-panel-head">
-          <strong>本书阅读设置</strong>
-          <span>仅对本书生效</span>
+          <strong>阅读设置</strong>
         </div>
         <div class="setting-block">
-          <span class="setting-label">阅读方式</span>
+          <span class="setting-label">阅读方式 · 仅本书</span>
           <div class="setting-grid" role="group" aria-label="本书阅读方式">
             <button
               v-for="opt in bookViewerOptions"
@@ -739,7 +738,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div v-if="readingMode === 'Paginated'" class="setting-block">
-          <span class="setting-label">图片适配</span>
+          <span class="setting-label">图片适配 · 本次阅读</span>
           <div class="setting-grid" role="group" aria-label="图片适配">
             <button
               v-for="(label, mode) in FIT_MODE_LABELS"
@@ -756,7 +755,7 @@ onUnmounted(() => {
         <div v-if="store.config" class="setting-switch-row">
           <div class="setting-switch-copy">
             <strong>屏幕常亮</strong>
-            <span>阅读期间保持唤醒</span>
+            <span>所有漫画共用，阅读时保持唤醒</span>
           </div>
           <n-switch v-model:value="store.config.keepScreenOn" aria-label="屏幕常亮" />
         </div>
@@ -943,12 +942,6 @@ onUnmounted(() => {
   color: var(--jm-reader-text);
   font-size: var(--jm-fs-body);
   font-weight: 700;
-}
-
-.settings-panel-head span {
-  color: var(--jm-brand);
-  font-size: var(--jm-fs-xs);
-  font-weight: 600;
 }
 
 .setting-switch-row {

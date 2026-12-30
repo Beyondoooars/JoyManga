@@ -111,12 +111,27 @@ test('library custom tags are consolidated to strict pink, blue, and slate token
     ['pink', 'blue', 'slate'],
   )
   assert.equal(getLibraryTagColor('blue').dot, 'var(--jm-accent)')
+  assert.equal(getLibraryTagColor('teal').id, 'blue')
+  assert.equal(getLibraryTagColor('purple').id, 'slate')
+  assert.equal(getLibraryTagColor('amber').id, 'pink')
   assert.equal(getLibraryTagColor('unknown').id, 'pink')
+})
+
+test('focus-trapped dialogs provide a div root and reader preferences show their real scope', async () => {
+  for (const dialog of ['StorageLocation', 'StorageOnboarding', 'ThirdPartyNotices', 'Update']) {
+    const component = await readFile(new URL('../src/dialogs/' + dialog + 'Dialog.vue', import.meta.url), 'utf8')
+    assert.match(component, /<n-modal[^>]*>\s*<div [^>]*role="dialog"/)
+  }
+  const reader = await readFile(new URL('../src/dialogs/ReaderDialog.vue', import.meta.url), 'utf8')
+  assert.match(reader, /阅读方式 · 仅本书/)
+  assert.match(reader, /图片适配 · 本次阅读/)
+  assert.match(reader, /所有漫画共用/)
 })
 
 test('design system styles stay Chromium 87 safe and avoid version numbers or stray chrome rules', async () => {
   const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8')
   assert.doesNotMatch(styles, /color-mix\(|:has\(|@container|@layer/)
+  assert.doesNotMatch(styles, /:root\[data-theme=['"]light['"]\]\s*\{[^}]*--jm-grid-cols/)
   assert.doesNotMatch(styles, /设计系统\s*v\d+/i)
 
   const favoriteButton = await readFile(

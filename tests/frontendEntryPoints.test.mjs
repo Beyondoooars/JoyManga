@@ -213,6 +213,7 @@ function mount(t, component, { prepare, props } = {}) {
   app.component('n-modal', (_props, { attrs, slots }) => (attrs.show ? h('div', attrs, slots.default?.()) : null))
   for (const [name, tag] of Object.entries({
     button: 'button',
+    el: 'div',
     alert: 'aside',
     checkbox: 'input',
     input: 'input',
@@ -2105,6 +2106,26 @@ test('SearchPane clears search input on exit button, JM redirect, tab leave, and
   await nextTick()
   assert.equal(getInput().value, '')
 
+  // 从详情直接使用侧栏离开时，发现页已经停用，没有第二次 onDeactivated。
+  await submit('山间')
+  store.chapterDetailShowing = true
+  activeTab.value = 'detail'
+  await nextTick()
+  store.closeComicDetail()
+  activeTab.value = 'search'
+  await nextTick()
+  assert.equal(getInput().value, '山间')
+  store.chapterDetailShowing = true
+  activeTab.value = 'detail'
+  await nextTick()
+  store.closeComicDetail()
+  store.currentTabName = 'favorite'
+  await nextTick()
+  store.currentTabName = 'search'
+  activeTab.value = 'search'
+  await nextTick()
+  assert.equal(getInput().value, '')
+
   // 4. 重复点击「发现」标签触发 resetSearchPane 时清空搜索框
   await submit('onepiece')
   assert.equal(getInput().value, 'onepiece')
@@ -2179,6 +2200,20 @@ test('DownloadedPane renders custom library tags, filters comics by tag and sear
 })
 
 test('AccountPane supports simple login, remember password, and clearing saved credentials', async (t) => {
+  t.mock.method(commands, 'getDailyCheckIn', async () =>
+    ok({
+      dailyId: 1,
+      eventName: '签到',
+      currentProgress: '0%',
+      threeDaysCoin: '',
+      threeDaysExp: '',
+      sevenDaysCoin: '',
+      sevenDaysExp: '',
+      record: [],
+      signedDays: 0,
+      elapsedDays: 0,
+    }),
+  )
   const login = t.mock.method(commands, 'login', async (name, secret) => {
     assert.equal(name, 'alice')
     assert.equal(secret, 'pass123')

@@ -560,7 +560,12 @@ const pendingCount = computed(() => {
       </div>
 
       <!-- 自定义标签快捷筛选条 -->
-      <div v-if="store.libraryTags.length > 0" class="tag-filter-bar" role="group" aria-label="自定义标签筛选">
+      <div
+        v-if="store.libraryTags.length > 0"
+        class="tag-filter-bar"
+        :class="{ 'is-filtering': filterSheetOpen }"
+        role="group"
+        aria-label="自定义标签筛选">
         <button
           type="button"
           class="tag-bar-chip"
@@ -588,7 +593,7 @@ const pendingCount = computed(() => {
       </div>
 
       <!-- 筛选与排序抽屉 -->
-      <div v-if="filterSheetOpen" class="filter-sheet">
+      <div v-if="filterSheetOpen" class="filter-sheet" role="region" aria-label="书库筛选与排序" tabindex="0">
         <div class="filter-group">
           <span class="filter-label">筛选</span>
           <div class="filter-chips">
@@ -797,6 +802,7 @@ const pendingCount = computed(() => {
 /* 顶部视图切换 */
 .library-segment-bar {
   display: flex;
+  flex-wrap: wrap;
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
@@ -807,6 +813,7 @@ const pendingCount = computed(() => {
 
 .segment-actions {
   display: flex;
+  margin-left: auto;
   align-items: center;
   gap: 4px;
 }
@@ -826,6 +833,7 @@ const pendingCount = computed(() => {
 
 .segment-btn {
   display: inline-flex;
+  white-space: nowrap;
   height: 36px;
   align-items: center;
   gap: 6px;
@@ -886,6 +894,32 @@ const pendingCount = computed(() => {
   font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+/* 小屏保留两个完整页签与四个操作入口。计数很长时整组操作换行。 */
+@media (max-width: 460px) {
+  .segment-speed {
+    display: none;
+  }
+  .segment-btn {
+    padding: 0 10px;
+    gap: 4px;
+  }
+}
+@media (max-width: 379px) {
+  .library-segment-bar {
+    gap: 4px;
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+  .segment-btn {
+    gap: 3px;
+    padding: 0 6px;
+    font-size: 13px;
+  }
+  .segment-actions {
+    gap: 2px;
+  }
 }
 
 .transfers-wrap {
@@ -1065,6 +1099,9 @@ const pendingCount = computed(() => {
 .filter-sheet {
   display: flex;
   flex: 0 0 auto;
+  max-height: min(42vh, max(96px, calc(100% - 186px - var(--safe-top))));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex-direction: column;
   gap: 12px;
   padding: 12px var(--jm-gutter);
@@ -1082,6 +1119,7 @@ const pendingCount = computed(() => {
 
 .filter-group {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 7px;
 }
@@ -1111,6 +1149,13 @@ const pendingCount = computed(() => {
   border-bottom: 1px solid var(--jm-line);
   background: var(--jm-surface);
   scrollbar-width: none;
+}
+
+@media (max-height: 500px) {
+  /* 筛选内已有完整标签列表，短横屏腾出空间给排序和筛选结果。 */
+  .tag-filter-bar.is-filtering {
+    display: none;
+  }
 }
 
 .tag-filter-bar::-webkit-scrollbar {
@@ -1207,6 +1252,13 @@ const pendingCount = computed(() => {
     border-color var(--jm-dur-fast) var(--jm-ease-out),
     background-color var(--jm-dur-fast) var(--jm-ease-out),
     transform var(--jm-dur-fast) var(--jm-ease-out);
+}
+
+.filter-chip.is-tag-chip {
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  overflow-wrap: anywhere;
 }
 
 .filter-chip:active {

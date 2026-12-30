@@ -455,6 +455,9 @@ async function clearUsernameAndPasswordInConfig() {
 
 .level-badge {
   flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 9px;
   color: var(--jm-brand);
   border: 1px solid var(--jm-brand-border);
@@ -482,6 +485,30 @@ async function clearUsernameAndPasswordInConfig() {
   gap: 8px;
   margin-left: auto;
   align-self: flex-start;
+}
+
+@media (max-width: 400px) {
+  .profile-hero {
+    padding: 12px;
+  }
+  .hero-top {
+    gap: 9px;
+  }
+  .hero-avatar {
+    width: 46px;
+    height: 46px;
+  }
+  .name-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .hero-name {
+    max-width: 100%;
+    font-size: 17px;
+  }
+  .hero-actions {
+    gap: 4px;
+  }
 }
 
 .hero-logout-btn {

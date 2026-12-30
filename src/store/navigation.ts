@@ -1,10 +1,11 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import type { CurrentTabName } from '../types.ts'
 
 export function createNavigation(closeComicDetail: () => void) {
   const currentTabName = ref<CurrentTabName>('search')
   /** 打开「我的」前所在的标签页，返回键/关闭时回到这里 */
   const accountReturnTab = ref<CurrentTabName>('search')
+  const settingsReturnTab = ref<CurrentTabName>('search')
   const reloginRequested = ref(false)
   const downloadedSubTab = ref<'library' | 'transfers'>('library')
   const pendingSearchKeyword = ref<string>('')
@@ -13,6 +14,15 @@ export function createNavigation(closeComicDetail: () => void) {
   function resetSearchPane() {
     searchResetNonce.value++
   }
+
+  // 详情打开时发现页已被 KeepAlive 停用，后续侧栏切页不再触发 onDeactivated。
+  watch(
+    currentTabName,
+    (_, from) => {
+      if (from === 'search') resetSearchPane()
+    },
+    { flush: 'sync' },
+  )
 
   function openTransfers() {
     closeComicDetail()
@@ -25,7 +35,11 @@ export function createNavigation(closeComicDetail: () => void) {
     if (options?.relogin) {
       reloginRequested.value = true
     }
-    if (currentTabName.value !== 'account') {
+    // 通过侧栏回到上一页时保留它原来的返回目标，避免设置与我的互相指向。
+    if (
+      currentTabName.value !== 'account' &&
+      !(currentTabName.value === 'settings' && settingsReturnTab.value === 'account')
+    ) {
       accountReturnTab.value = currentTabName.value
     }
     // 走 closeComicDetail 递增请求代数：否则在途的 openComic 返回后会把详情重新盖上来
@@ -45,9 +59,11 @@ export function createNavigation(closeComicDetail: () => void) {
   }
 
   /** 打开设置页，并记住来处以便返回键与顶部返回按钮回到刚离开的页面（如「我的」）。 */
-  const settingsReturnTab = ref<CurrentTabName>('search')
   function openSettings() {
-    if (currentTabName.value !== 'settings') {
+    if (
+      currentTabName.value !== 'settings' &&
+      !(currentTabName.value === 'account' && accountReturnTab.value === 'settings')
+    ) {
       settingsReturnTab.value = currentTabName.value
     }
     closeComicDetail()
