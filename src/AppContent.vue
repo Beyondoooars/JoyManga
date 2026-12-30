@@ -86,9 +86,10 @@ useBackHandler(() => {
   return handleRootBackExit((msg) => message.info(msg))
 }, 1)
 
-const { initializing, initializationError, storageOnboardingShowing, appReady, initializeApp } = useAppBootstrap({
-  onNavigateToTab: navigateToTab,
-})
+const { initializing, initializationError, storageOnboardingShowing, storageChoicePending, appReady, initializeApp } =
+  useAppBootstrap({
+    onNavigateToTab: navigateToTab,
+  })
 
 watch(
   appReady,
@@ -114,6 +115,10 @@ const activeTransferBadge = computed(() =>
       已保留原线路设置
     </n-alert>
 
+    <div v-if="storageChoicePending && !storageOnboardingShowing" class="storage-prompt" role="status">
+      <span>选好书库位置后才能打开外部漫画</span>
+      <n-button size="small" type="primary" secondary @click="storageOnboardingShowing = true">选择位置</n-button>
+    </div>
     <div class="shell-frame">
       <!-- 平板端常驻左侧导航：竖屏 76px 窄轨 / 横屏 220px 可折叠侧栏，底部固定一键深浅切换与设置 -->
       <aside v-if="isTablet" class="app-sidebar" :class="{ 'is-rail': sidebarRailMode }" aria-label="主导航">
@@ -361,6 +366,18 @@ const activeTransferBadge = computed(() =>
   border-radius: 0;
 }
 
+.storage-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: calc(6px + var(--safe-top)) 12px 6px;
+  background: var(--jm-brand-soft);
+  font-size: var(--jm-fs-sm);
+}
+.storage-prompt span {
+  min-width: 0;
+}
 .shell-frame {
   display: flex;
   min-width: 0;

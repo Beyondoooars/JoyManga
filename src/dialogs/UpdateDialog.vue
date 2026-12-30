@@ -57,7 +57,7 @@ onUnmounted(() => {
 
 <template>
   <n-modal v-model:show="showUpdateDialog" :mask-closable="false">
-    <section class="update-shell" role="dialog" aria-modal="true" aria-labelledby="update-title">
+    <div class="update-shell" role="dialog" aria-modal="true" aria-labelledby="update-title">
       <!-- 标题栏：新版本号直接给出，不再单独做版本对照卡片 -->
       <header class="update-header">
         <h2 id="update-title">发现新版本</h2>
@@ -81,7 +81,7 @@ onUnmounted(() => {
         </n-button>
         <button type="button" class="update-skip" @click="ignoreCurrentUpdate">跳过此版本</button>
       </footer>
-    </section>
+    </div>
   </n-modal>
 </template>
 
@@ -92,7 +92,7 @@ onUnmounted(() => {
   max-height: min(560px, calc(100dvh - 48px));
   width: min(440px, calc(100vw - 28px));
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
   color: var(--jm-text);
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-xl);
@@ -182,6 +182,7 @@ onUnmounted(() => {
   font-size: var(--jm-fs-sm);
   line-height: 1.7;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .update-footer {
@@ -219,6 +220,16 @@ onUnmounted(() => {
 
 .update-skip:active {
   transform: scale(0.96);
+}
+
+@media (max-height: 360px) {
+  .update-shell {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+  .update-notes {
+    min-height: 64px;
+  }
 }
 
 @media (pointer: coarse) {

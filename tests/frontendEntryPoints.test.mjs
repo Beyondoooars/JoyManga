@@ -480,8 +480,99 @@ function mockAndroid(t) {
   return bridge
 }
 
-test('a populated library toolbar opens the CBZ and folder pickers directly', async (t) => {
-  const bridge = mockAndroid(t)
+function mockStorageSettings(t) {
+  const previousInternals = windowEvents.__TAURI_INTERNALS__
+  windowEvents.__TAURI_INTERNALS__ = {
+    async invoke(command) {
+      assert.equal(command, 'plugin:app|version')
+      return '0.0.0'
+    },
+  }
+  t.after(() => {
+    if (previousInternals === undefined) delete windowEvents.__TAURI_INTERNALS__
+    else windowEvents.__TAURI_INTERNALS__ = previousInternals
+  })
+  t.mock.method(commands, 'getImageDomainPresets', async () => [])
+  t.mock.method(commands, 'getLibraryTags', async () => ok({ tags: [], comicTags: {} }))
+  return mockAndroid(t)
+}
+
+test('manual directory selection after skipping setup releases pending external opens only on success', async (t) => {
+  const bridge = mockStorageSettings(t)
+  const original = '/storage/emulated/0/Download/JoyManga'
+  const selected = '/storage/emulated/0/Books/漫画'
+  bridge.libraryPath = () => '/private/library'
+  bridge.supportsPublicStorage = () => true
+  bridge.hasAllFilesAccess = () => true
+  bridge.canWritePublicDownloads = () => false
+  bridge.notifyOpenFileReadyForPage = t.mock.fn()
+  const initial = { ...config, androidStorageInitialized: false, downloadDir: original, autoCheckUpdate: false }
+  t.mock.method(commands, 'getConfig', async () => ({ ...initial }))
+  t.mock.method(commands, 'setNetworkVpn', async () => {})
+  t.mock.method(commands, 'setNetworkMetered', async () => {})
+  t.mock.method(commands, 'getStartupNotices', async () => [])
+  t.mock.method(commands, 'listDirectoryEntries', async () => ok([]))
+  t.mock.method(commands, 'validateDownloadDir', async (path) => ok({ canonicalPath: path }))
+  const initialize = t.mock.method(commands, 'initializeAndroidStorage', async (path) =>
+    ok({ ...initial, androidStorageInitialized: true, downloadDir: path, revision: 2 }),
+  )
+  initialize.mock.mockImplementationOnce(async () => failed('目录不可写'))
+  let bootstrap
+  const Host = defineComponent({
+    setup() {
+      bootstrap = useAppBootstrap({ onNavigateToTab() {} })
+      return () => (bootstrap.appReady.value ? h(SettingsPane) : h('main'))
+    },
+  })
+  const { root, store, dialog, message } = mount(t, Host, {
+    prepare(state) {
+      state.currentTabName = 'settings'
+      for (const name of ['initStateListeners', 'initDownloadListener', 'initSpeedListener']) {
+        t.mock.method(state, name, async () => {})
+      }
+      t.mock.method(state, 'initBackgroundFailureListener', () => () => {})
+    },
+  })
+  await settle()
+  assert.equal(bootstrap.storageOnboardingShowing.value, true)
+  bootstrap.storageOnboardingShowing.value = false
+  await settle()
+  assert.equal(bootstrap.storageChoicePending.value, true)
+  clickButton(root, '下载与存储')
+  await settle()
+  const choose = async () => {
+    clickButton(root, '更改位置')
+    await settle()
+    const path = find(root, (el) => el.props['aria-label'] === '手动输入目录路径')
+    path.props['onUpdate:value'](selected)
+    await nextTick()
+    clickButton(root, '跳转')
+    await settle()
+    clickButton(root, '选择此目录')
+    await settle()
+    await dialog.warning.mock.calls.at(-1).arguments[0].onPositiveClick({})
+    await settle()
+  }
+  await choose()
+  assert.match(message.error.mock.calls.at(-1).arguments[0], /目录不可写/)
+  assert.equal(store.authoritativeConfig.downloadDir, original)
+  assert.equal(bridge.notifyOpenFileReadyForPage.mock.callCount(), 0)
+  await choose()
+  assert.deepEqual(
+    initialize.mock.calls.map((call) => call.arguments),
+    [
+      [selected, original],
+      [selected, original],
+    ],
+  )
+  assert.equal(store.authoritativeConfig.downloadDir, selected)
+  assert.equal(store.authoritativeConfig.androidStorageInitialized, true)
+  assert.equal(bootstrap.storageChoicePending.value, false)
+  assert.equal(bridge.notifyOpenFileReadyForPage.mock.callCount(), 1)
+})
+
+test('a populated library keeps the CBZ and folder pickers in storage settings', async (t) => {
+  const bridge = mockStorageSettings(t)
   const pathsByMode = { cbz: '/staging/book.cbz', directory: '/staging/image-folder' }
   bridge.pickDocuments.mock.mockImplementation((requestId, mode) => {
     windowEvents.dispatchEvent(
@@ -542,7 +633,7 @@ test('a populated library toolbar opens the CBZ and folder pickers directly', as
 
 test('a completed empty library scan keeps toolbar clean while storage settings locks concurrent imports', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const bridge = mockAndroid(t)
+  const bridge = mockStorageSettings(t)
   bridge.hasAllFilesAccess = () => true
   const folderPath = '/staging/first-image-folder'
   bridge.pickDocuments.mock.mockImplementationOnce((requestId) => {

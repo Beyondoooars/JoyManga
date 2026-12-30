@@ -16,16 +16,33 @@ pub(crate) struct StateJournal {
     pub previous_intents: Option<serde_json::Value>,
     #[serde(default)]
     pub intents_managed: bool,
+    /// 仅管理本次恢复所写的书库。旧事务或未提供标签的备份不触碰目录记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_tags: Option<(PathBuf, crate::library_catalog::LibraryTagsSnapshot)>,
     pub committed: bool,
 }
 
 impl StateJournal {
+    pub(crate) fn restore_tags(&self, config_path: &Path) -> anyhow::Result<()> {
+        let Some((root, tags)) = &self.previous_tags else {
+            return Ok(());
+        };
+        let path = config_path.with_file_name(".library.json");
+        let mut catalog = crate::library_catalog::LibraryCatalog::load_for_scan(&path)?;
+        if catalog.tags_snapshot(root) != *tags {
+            catalog.replace_tags_snapshot(root, tags.clone());
+            catalog.save(&path)?;
+        }
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut sanitized = StateJournal {
             previous_config: self.previous_config.clone(),
             previous_queue: self.previous_queue.clone(),
             previous_intents: self.previous_intents.clone(),
             intents_managed: self.intents_managed,
+            previous_tags: self.previous_tags.clone(),
             committed: self.committed,
         };
         if !sanitized.previous_config.username.is_empty()
@@ -376,6 +393,9 @@ fn recover_state_replace(config_path: &Path, state_path: &Path) -> anyhow::Resul
         }
     };
     if !journal.committed {
+        journal
+            .restore_tags(config_path)
+            .context("恢复原书库标签失败，事务日志已保留")?;
         // 旧配置可能来自更早的 schema：逐字段修复而不是整体拒绝，避免启动失败
         let base_dir = config_path
             .parent()
@@ -480,6 +500,45 @@ fn quarantine(path: &Path) {
 mod tests {
     use super::*;
     #[test]
+    fn interrupted_restore_rolls_back_only_the_managed_library_tags() -> anyhow::Result<()> {
+        use crate::library_catalog::LibraryCatalog;
+        for committed in [false, true] {
+            let dir =
+                std::env::temp_dir().join(format!("jm-restore-tags-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir)?;
+            let root = dir.join("A");
+            let other = dir.join("B");
+            let config = dir.join("config.json");
+            let path = dir.join(".library.json");
+            let mut catalog = LibraryCatalog::default();
+            let before = catalog.create_tag(&root, "之前", "blue")?;
+            let journal = StateJournal {
+                previous_config: crate::config::Config::default(&dir),
+                previous_queue: None,
+                previous_intents: None,
+                intents_managed: false,
+                previous_tags: Some((root.clone(), before.clone())),
+                committed,
+            };
+            journal.save(&dir.join(".state-replace.json"))?;
+            let after = catalog.create_tag(&root, "恢复", "pink")?;
+            let unrelated = catalog.create_tag(&other, "另一书库", "slate")?;
+            catalog.save(&path)?;
+            recover(&config);
+            recover(&config);
+            let restored = LibraryCatalog::load_for_scan(&path)?;
+            assert_eq!(
+                restored.tags_snapshot(&root),
+                if committed { after } else { before }
+            );
+            assert_eq!(restored.tags_snapshot(&other), unrelated);
+            assert!(!dir.join(".state-replace.json").exists());
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_state_replace_restores_archive_intents() {
         let root = std::env::temp_dir().join(format!("jm-state-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -501,6 +560,7 @@ mod tests {
             "sources": [{"chapter_id": 701, "path": manual_root.join("old.cbz")}],
         }]);
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             previous_intents: Some(serde_json::json!({
@@ -540,6 +600,7 @@ mod tests {
         });
         std::fs::write(&intents_path, serde_json::to_vec(&original).unwrap()).unwrap();
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             previous_intents: None,
@@ -566,6 +627,7 @@ mod tests {
         previous.username = "alice".to_string();
         previous.password = password.to_string();
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: previous,
             previous_queue: None,
             previous_intents: None,
@@ -600,6 +662,7 @@ mod tests {
         });
         std::fs::write(&intents_path, serde_json::to_vec(&original).unwrap()).unwrap();
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             // 不受支持的旧备份不能再写回；保留隔离日志，而不是每次启动重做配置回滚。
@@ -829,6 +892,7 @@ mod tests {
         config.username = "plain_user_name".to_string();
         config.password = "plain_super_secret".to_string();
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: config,
             previous_queue: None,
             previous_intents: None,
@@ -920,6 +984,7 @@ mod tests {
         std::fs::write(&intents_path, serde_json::to_vec(&original).unwrap()).unwrap();
 
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             previous_intents: Some(serde_json::json!({
@@ -966,6 +1031,7 @@ mod tests {
         .unwrap();
 
         let journal = StateJournal {
+            previous_tags: None,
             previous_config: crate::config::Config::default(&root),
             previous_queue: None,
             previous_intents: Some(serde_json::json!({

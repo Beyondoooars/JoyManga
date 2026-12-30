@@ -42,6 +42,8 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
   let libraryRefresh: { epoch: number; promise: Promise<boolean> } | undefined
   let observedImportRevision = 0
   let diagnosisRequest = 0
+  let tagRequest = 0
+  let pendingTagWrite: Promise<LibraryTagsSnapshot> | undefined
 
   function clearComicDownloadMarkers(comic: Comic) {
     comic.isDownloaded = false
@@ -59,7 +61,9 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
 
   function applyLibraryTagsSnapshot(snapshot: LibraryTagsSnapshot) {
     libraryTags.value = snapshot.tags ?? []
-    comicTagsMap.value = snapshot.comicTags ?? {}
+    const tags = { ...snapshot.comicTags }
+    for (const id of sessionRemovedComicIds.value) delete tags[String(id)]
+    comicTagsMap.value = tags
   }
 
   function getComicTags(comicId: number): LibraryTag[] {
@@ -70,54 +74,63 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
   }
 
   async function refreshLibraryTags(expectedRoot = getLibraryRoot()) {
-    if (typeof commands.getLibraryTags !== 'function') return
+    if (typeof commands.getLibraryTags !== 'function' || expectedRoot !== getLibraryRoot()) return
+    const request = ++tagRequest
     try {
       const result = await commands.getLibraryTags(expectedRoot ?? null)
+      if (request !== tagRequest || expectedRoot !== getLibraryRoot()) return
       if (result.status === 'error') {
         console.error('加载自定义标签失败', result.error)
         return
       }
-      if (expectedRoot !== undefined && expectedRoot !== getLibraryRoot()) return
       applyLibraryTagsSnapshot(result.data)
     } catch (error) {
       console.error('加载自定义标签失败', error)
     }
   }
 
-  async function createLibraryTag(name: string, color: string) {
+  // 同一书库串行提交。写入完成后，之前发出的查询即使较晚返回也不得覆盖新快照。
+  async function mutateLibraryTags(operation: (root: string) => ReturnType<typeof commands.createLibraryTag>) {
     const root = getLibraryRoot()
     if (!root) throw new Error('书库目录尚未就绪')
-    const result = await commands.createLibraryTag(name, color, root)
-    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
-    applyLibraryTagsSnapshot(result.data)
-    return result.data
+    const epoch = downloadedLibraryResetEpoch.value
+    const verify = () => {
+      if (getLibraryRoot() !== root || downloadedLibraryResetEpoch.value !== epoch) {
+        throw new Error('书库已切换，请在当前书库重新确认标签')
+      }
+    }
+    const submit = async () => {
+      verify()
+      const result = await operation(root)
+      verify()
+      if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
+      tagRequest++
+      applyLibraryTagsSnapshot(result.data)
+      return result.data
+    }
+    const write = pendingTagWrite ? pendingTagWrite.then(submit, submit) : submit()
+    pendingTagWrite = write
+    try {
+      return await write
+    } finally {
+      if (pendingTagWrite === write) pendingTagWrite = undefined
+    }
   }
 
-  async function updateLibraryTag(tagId: string, name: string, color: string) {
-    const root = getLibraryRoot()
-    if (!root) throw new Error('书库目录尚未就绪')
-    const result = await commands.updateLibraryTag(tagId, name, color, root)
-    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
-    applyLibraryTagsSnapshot(result.data)
-    return result.data
+  function createLibraryTag(name: string, color: string) {
+    return mutateLibraryTags((root) => commands.createLibraryTag(name, color, root))
   }
 
-  async function deleteLibraryTag(tagId: string) {
-    const root = getLibraryRoot()
-    if (!root) throw new Error('书库目录尚未就绪')
-    const result = await commands.deleteLibraryTag(tagId, root)
-    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
-    applyLibraryTagsSnapshot(result.data)
-    return result.data
+  function updateLibraryTag(tagId: string, name: string, color: string) {
+    return mutateLibraryTags((root) => commands.updateLibraryTag(tagId, name, color, root))
   }
 
-  async function setComicTags(comicIds: number[], addTagIds: string[], removeTagIds: string[]) {
-    const root = getLibraryRoot()
-    if (!root) throw new Error('书库目录尚未就绪')
-    const result = await commands.setComicTags(comicIds, addTagIds, removeTagIds, root)
-    if (result.status === 'error') throw new Error(`${result.error.err_title}：${result.error.err_message}`)
-    applyLibraryTagsSnapshot(result.data)
-    return result.data
+  function deleteLibraryTag(tagId: string) {
+    return mutateLibraryTags((root) => commands.deleteLibraryTag(tagId, root))
+  }
+
+  function setComicTags(comicIds: number[], addTagIds: string[], removeTagIds: string[]) {
+    return mutateLibraryTags((root) => commands.setComicTags(comicIds, addTagIds, removeTagIds, root))
   }
 
   function markComicRemoved(comicId: number) {
@@ -212,6 +225,8 @@ export function createLibrary(pickedComic: Ref<Comic | undefined>, getLibraryRoo
     if (clear) {
       observedImportRevision = 0
       downloadedLibraryResetEpoch.value++
+      tagRequest++
+      pendingTagWrite = undefined
       sessionDownloadedComicIds.value.clear()
       sessionRemovedComicIds.value.clear()
       downloadedComics.value = []

@@ -189,6 +189,53 @@ test('stale refreshDownloadedComics scan cannot overwrite newer removal state', 
   }
 })
 
+function tagSnapshot(name) {
+  return ok({ tags: [{ id: 'tag', name, color: 'pink' }], comicTags: { 42: ['tag'] } })
+}
+
+test('old tag writes cannot cross a switch or a reset back to the same path', async (t) => {
+  let root = 'A'
+  const library = createLibrary(ref(), () => root)
+  const old = deferred()
+  t.mock.method(commands, 'createLibraryTag', () => old.promise)
+  t.mock.method(commands, 'getLibraryTags', async (dir) => tagSnapshot(dir))
+  const pending = library.createLibraryTag('old', 'pink')
+  const queued = library.createLibraryTag('queued', 'pink')
+  root = 'B'
+  library.invalidateDownloadedLibrary({ clear: true })
+  await library.refreshLibraryTags()
+  assert.equal(library.getComicTags(42)[0].name, 'B')
+  root = 'A'
+  library.invalidateDownloadedLibrary({ clear: true })
+  await library.refreshLibraryTags()
+  old.resolve(tagSnapshot('old'))
+  await assert.rejects(pending, /书库已切换/)
+  await assert.rejects(queued, /书库已切换/)
+  assert.equal(commands.createLibraryTag.mock.callCount(), 1)
+  assert.equal(library.getComicTags(42)[0].name, 'A')
+})
+
+test('earlier tag queries cannot undo an edit, newer query or removal', async (t) => {
+  const library = createLibrary(ref(), () => 'A')
+  const beforeEdit = deferred()
+  const beforeRefresh = deferred()
+  const queries = [beforeEdit.promise, beforeRefresh.promise, tagSnapshot('newest')]
+  t.mock.method(commands, 'getLibraryTags', () => queries.shift())
+  t.mock.method(commands, 'updateLibraryTag', async () => tagSnapshot('edited'))
+  const first = library.refreshLibraryTags()
+  await library.updateLibraryTag('tag', 'edited', 'pink')
+  beforeEdit.resolve(tagSnapshot('old'))
+  await first
+  assert.equal(library.getComicTags(42)[0].name, 'edited')
+  const second = library.refreshLibraryTags()
+  await library.refreshLibraryTags()
+  library.markComicRemoved(42)
+  beforeRefresh.resolve(tagSnapshot('stale'))
+  await second
+  assert.equal(library.libraryTags.value[0].name, 'newest')
+  assert.deepEqual(library.getComicTags(42), [])
+})
+
 test('concurrent consumers share a library scan until the library changes', async (t) => {
   const store = useStore(createPinia())
   const earlier = deferred()

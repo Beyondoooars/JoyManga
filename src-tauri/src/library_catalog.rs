@@ -470,6 +470,8 @@ pub struct LibraryTagsSnapshot {
 }
 
 pub(crate) const VALID_TAG_COLORS: &[&str] = &["pink", "blue", "slate"];
+// 存量标签按原始值往返备份。新建只能使用当前 UI 的色板。
+const LEGACY_TAG_COLORS: &[&str] = &["teal", "amber", "purple"];
 const MAX_LIBRARY_TAGS: usize = 64;
 const MAX_TAG_NAME_CHARS: usize = 24;
 const MAX_TAGS_PER_COMIC: usize = 20;
@@ -827,7 +829,6 @@ impl LibraryCatalog {
         color: &str,
     ) -> anyhow::Result<LibraryTagsSnapshot> {
         let clean_name = normalize_tag_name(name)?;
-        let clean_color = normalize_tag_color(color)?;
         let key = root_key(root);
         let snap = self.tags_by_root.get_mut(&key).context("目标标签不存在")?;
         let lower_name = clean_name.to_lowercase();
@@ -843,8 +844,10 @@ impl LibraryCatalog {
             .iter_mut()
             .find(|tag| tag.id == tag_id)
             .context("目标标签不存在")?;
+        if color != target.color || !LEGACY_TAG_COLORS.contains(&color) {
+            target.color = normalize_tag_color(color)?;
+        }
         target.name = clean_name;
-        target.color = clean_color;
         Ok(snap.clone())
     }
 
@@ -921,7 +924,9 @@ impl LibraryCatalog {
                 seen_names.insert(clean_name.to_lowercase()),
                 "存在重复标签名称"
             );
-            normalize_tag_color(&tag.color)?;
+            if !LEGACY_TAG_COLORS.contains(&tag.color.as_str()) {
+                normalize_tag_color(&tag.color)?;
+            }
         }
         for (comic_key, tag_ids) in &snapshot.comic_tags {
             let parsed = comic_key.parse::<i64>().context("标签关联的作品编号无效")?;

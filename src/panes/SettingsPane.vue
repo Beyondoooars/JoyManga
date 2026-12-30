@@ -4,7 +4,7 @@ import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { useDialog, useMessage } from 'naive-ui'
-import { type ReaderFitMode, type ReadingDirection, type ReadingMode, type SearchSort } from '../bindings.ts'
+import { commands, type ReaderFitMode, type ReadingDirection, type ReadingMode, type SearchSort } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'
@@ -257,6 +257,8 @@ const autoCheckUpdate = computed({
 })
 
 function chooseDownloadDir(path: string) {
+  const expectedRoot = store.authoritativeConfig?.downloadDir
+  if (!expectedRoot) return
   openDialogWithBack(dialog, {
     tone: 'info',
     title: '更改漫画书库位置',
@@ -266,13 +268,20 @@ function chooseDownloadDir(path: string) {
     onPositiveClick: async () => {
       const config = store.config
       if (!config) return
-      const previous = config.downloadDir
-      config.downloadDir = path
       try {
-        await store.saveConfigNow()
+        if (isAndroid) {
+          await store.runConfigMaintenance(async () => {
+            const result = await commands.initializeAndroidStorage(path, expectedRoot)
+            if (result.status === 'error') throw result.error
+            store.applyConfig(result.data)
+          })
+        } else {
+          config.downloadDir = path
+          await store.saveConfigNow()
+        }
         message.success('书库位置已更新')
       } catch (error) {
-        config.downloadDir = previous
+        if (!isAndroid && config.downloadDir === path) config.downloadDir = expectedRoot
         message.error(`书库位置未能保存：${getErrorMessage(error)}`)
       }
     },
@@ -435,7 +444,7 @@ const generalSummary = computed(() => {
         <template v-if="activePanel === 'reading'">
           <section class="group">
             <div class="field">
-              <label class="field-label">阅读方式</label>
+              <label class="field-label">默认阅读方式</label>
               <n-select v-model:value="readingMode" :options="readingModeOptions" />
             </div>
             <div v-if="readingMode === 'Paginated'" class="field">

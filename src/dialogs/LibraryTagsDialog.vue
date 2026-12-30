@@ -7,7 +7,12 @@ import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { useDialogBack } from '../composables/useDialogBack.ts'
 import { getErrorMessage } from '../utils/errors.ts'
-import { LIBRARY_TAG_COLORS, libraryTagPillStyle, type LibraryTagColorId } from '../utils/libraryTags.ts'
+import {
+  getLibraryTagColor,
+  LIBRARY_TAG_COLORS,
+  libraryTagPillStyle,
+  type LibraryTagColorId,
+} from '../utils/libraryTags.ts'
 
 const props = defineProps<{
   show: boolean
@@ -115,6 +120,13 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => store.downloadedLibraryResetEpoch,
+  () => {
+    if (props.show) emit('update:show', false)
+  },
+)
+
 function closeDialog() {
   if (busy.value) return
   emit('update:show', false)
@@ -159,8 +171,7 @@ async function createTag(autoAssign = false) {
 function startEditTag(tag: LibraryTag) {
   editingTagId.value = tag.id
   editingTagName.value = tag.name
-  const color = LIBRARY_TAG_COLORS.find((item) => item.id === tag.color)?.id ?? 'pink'
-  editingTagColor.value = color
+  editingTagColor.value = getLibraryTagColor(tag.color).id
 }
 
 function cancelEditTag() {
@@ -176,7 +187,10 @@ async function saveEditTag(tagId: string) {
   if (busy.value) return
   busy.value = true
   try {
-    await store.updateLibraryTag(tagId, name, editingTagColor.value)
+    const original = store.libraryTags.find((tag) => tag.id === tagId)?.color
+    const color =
+      original && getLibraryTagColor(original).id === editingTagColor.value ? original : editingTagColor.value
+    await store.updateLibraryTag(tagId, name, color)
     editingTagId.value = null
     message.success('标签已更新')
   } catch (error) {
@@ -252,7 +266,7 @@ async function saveAssignments() {
 
 <template>
   <n-modal :show="show" :mask-closable="!busy" @update:show="(val: boolean) => !val && closeDialog()">
-    <div class="tags-modal" role="dialog" :aria-label="dialogTitle">
+    <div class="tags-modal" role="dialog" aria-modal="true" :aria-label="dialogTitle">
       <header class="tags-head">
         <div class="tags-title-wrap">
           <JmIcon name="tag" :size="18" variant="duotone" class="tags-head-icon" />
@@ -373,7 +387,7 @@ async function saveAssignments() {
             <template v-else>
               <span class="manage-pill" :style="libraryTagPillStyle(tag.color)">
                 <span class="pill-dot" aria-hidden="true"></span>
-                <span>{{ tag.name }}</span>
+                <span class="pill-name">{{ tag.name }}</span>
               </span>
               <span class="manage-count">{{ tagUsageCounts.get(tag.id) ?? 0 }} 本</span>
               <div class="manage-ops">
@@ -439,6 +453,9 @@ async function saveAssignments() {
   display: flex;
   width: min(420px, calc(100vw - 28px));
   max-height: min(78vh, 620px);
+  max-height: min(78dvh, 620px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex-direction: column;
   gap: 12px;
   padding: 16px;
@@ -446,6 +463,12 @@ async function saveAssignments() {
   border-radius: var(--jm-r-xl);
   background: var(--jm-surface);
   box-shadow: var(--jm-shadow-2);
+}
+
+.tags-head,
+.tags-create,
+.tags-foot {
+  flex: 0 0 auto;
 }
 
 .tags-head {
@@ -622,8 +645,14 @@ async function saveAssignments() {
   gap: 8px;
 }
 
+.pill-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .assign-pill {
   display: inline-flex;
+  max-width: 100%;
   min-height: 34px;
   align-items: center;
   gap: 6px;
@@ -711,6 +740,7 @@ async function saveAssignments() {
 }
 
 .manage-count {
+  white-space: nowrap;
   margin-left: auto;
   color: var(--jm-text-3);
   font-size: var(--jm-fs-xs);
@@ -753,6 +783,11 @@ async function saveAssignments() {
   gap: 8px;
 }
 
+.edit-box .tag-input {
+  flex: 0 0 36px;
+  width: 100%;
+}
+
 .edit-actions {
   display: flex;
   justify-content: flex-end;
@@ -778,6 +813,7 @@ async function saveAssignments() {
 
 .tags-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -810,5 +846,21 @@ async function saveAssignments() {
   margin-left: auto;
   align-items: center;
   gap: 8px;
+}
+@media (max-height: 460px) {
+  .tags-modal {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    gap: 8px;
+    padding: 12px;
+  }
+  .tags-create {
+    gap: 7px;
+    padding: 8px;
+  }
+  .tags-body {
+    min-height: 64px;
+    max-height: none;
+  }
 }
 </style>

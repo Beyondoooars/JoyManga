@@ -39,7 +39,9 @@ export const LIBRARY_TAG_COLORS: readonly LibraryTagColorSpec[] = [
 const COLOR_MAP = new Map<string, LibraryTagColorSpec>(LIBRARY_TAG_COLORS.map((spec) => [spec.id, spec]))
 
 export function getLibraryTagColor(color: string): LibraryTagColorSpec {
-  return COLOR_MAP.get(color) ?? LIBRARY_TAG_COLORS[0]
+  // 旧标签保留原始值，显示时沿用当前界面的三种颜色。
+  const display = color === 'teal' ? 'blue' : color === 'purple' ? 'slate' : color === 'amber' ? 'pink' : color
+  return COLOR_MAP.get(display) ?? LIBRARY_TAG_COLORS[0]
 }
 
 export function libraryTagPillStyle(color: string): Record<string, string> {

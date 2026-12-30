@@ -34,6 +34,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   const initializationError = ref('')
   // 首次启动（未完成过存储初始化且未获所有文件权限）时弹存储引导；不阻塞应用使用
   const storageOnboardingShowing = ref(false)
+  const storageChoicePending = ref(false)
   // 配置加载与监听注册全部完成前不渲染主界面：否则“拿到配置但监听注册失败”时
   // 错误页永远不出现，用户只看到一闪而过的提示、下载事件却无人接收。
   const appReady = ref(false)
@@ -126,13 +127,11 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     const config = store.authoritativeConfig
     if (!config?.downloadDir.trim()) return
     // 主界面可以先进入，但注册监听会通知 Android 释放暂存的外部打开请求。
-    if (
+    if (isAndroid && !hasAndroidBridge()) return
+    storageChoicePending.value =
       isAndroid &&
-      (!hasAndroidBridge() ||
-        !config.androidStorageInitialized ||
-        (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))
-    )
-      return
+      (!config.androidStorageInitialized || (requiresAllFilesAccess(config.downloadDir) && !hasAllFilesAccess()))
+    if (storageChoicePending.value) return
     stopOpenFileListener = onOpenExternalComic({
       capture: () => ({
         downloadDir: store.authoritativeConfig?.downloadDir,
@@ -170,7 +169,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
             // Android 10 既没有「所有文件访问」也无法申请写外部存储：未初始化时落到应用专用目录，
             // 从跨设备备份恢复出公共下载目录时弹出引导让用户确认切回应用专用目录。
             if (libraryLocationUninitialized) {
-              const result = await commands.initializeAndroidStorage(libraryPath())
+              const result = await commands.initializeAndroidStorage(libraryPath(), null)
               if (result.status === 'error') throw new Error(result.error.err_message)
               store.applyConfig(result.data)
             } else if (needsPublicPermission) {
@@ -184,7 +183,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
             }
             if (libraryLocationUninitialized) {
               if (hasAllFilesAccess() && canWritePublicDownloads()) {
-                const result = await commands.initializeAndroidStorage(downloadsPath())
+                const result = await commands.initializeAndroidStorage(downloadsPath(), null)
                 if (result.status === 'error') {
                   // 初始化失败不再让启动进入不可恢复的错误页，交给引导让用户选应用专用目录
                   console.error(result.error)
@@ -373,6 +372,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
     initializing,
     initializationError,
     storageOnboardingShowing,
+    storageChoicePending,
     appReady,
     initializeApp,
   }

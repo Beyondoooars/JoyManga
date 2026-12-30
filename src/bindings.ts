@@ -17,8 +17,8 @@ export const commands = {
   cancelImageSpeedTest: () => __TAURI_INVOKE<void>('cancel_image_speed_test'),
   getApiDomainStatus: () => typedError<NetworkProbe, CommandError>(__TAURI_INVOKE('get_api_domain_status')),
   refreshApiDomainsNow: () => typedError<NetworkProbe, CommandError>(__TAURI_INVOKE('refresh_api_domains_now')),
-  initializeAndroidStorage: (libraryDir: string) =>
-    typedError<Config, CommandError>(__TAURI_INVOKE('initialize_android_storage', { libraryDir })),
+  initializeAndroidStorage: (libraryDir: string, expectedRoot: string | null) =>
+    typedError<Config, CommandError>(__TAURI_INVOKE('initialize_android_storage', { libraryDir, expectedRoot })),
   getSession: () => __TAURI_INVOKE<SessionChangedEvent>('get_session'),
   cancelLogin: () => __TAURI_INVOKE<void>('cancel_login'),
   logout: () => typedError<null, CommandError>(__TAURI_INVOKE('logout')),

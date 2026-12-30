@@ -24,7 +24,7 @@ pub struct ValidatedDownloadDir {
 
 /// 目录浏览的安全边界：必须在 `/storage` 之下（公共卷），
 /// 拒绝浏览 `/data`、`/proc` 等系统目录与相对路径。
-fn ensure_browsable(candidate: &Path) -> anyhow::Result<PathBuf> {
+pub(super) fn ensure_browsable(candidate: &Path) -> anyhow::Result<PathBuf> {
     ensure!(candidate.is_absolute(), "路径必须是绝对路径（以 / 开头）");
     let canonical = std::fs::canonicalize(candidate)
         .map_err(|err| anyhow!("目录`{}`不存在或无法访问: {err}", candidate.display()))?;

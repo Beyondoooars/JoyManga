@@ -251,18 +251,32 @@ fn apply_config_effects(app: &AppHandle, previous: &Config, next: &Config) {
 pub async fn initialize_android_storage(
     app: AppHandle,
     library_dir: String,
+    expected_root: Option<String>,
 ) -> CommandResult<Config> {
     #[cfg(target_os = "android")]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            // 先做词法规范化再判定：`/storage/…/Download/../Documents/Download/JoyManga`
-            // 这类路径不能因为字符串后缀通过校验。目录可能尚不存在，不能用 canonicalize
-            // （它会解析到挂载命名空间路径，导致存储下来的书库路径与桥接层不一致）。
-            let candidate = validate_android_library_dir(
-                std::path::Path::new(&library_dir),
-                app.state::<ConfigStorage>().base_dir(),
-                &app.config().identifier,
-            )
+            // 首次引导只允许默认落点。手动选择必须是已存在、可写且未经替换的公共目录。
+            let raw = Path::new(&library_dir);
+            let candidate = if expected_root.is_some() {
+                super::storage_commands::ensure_browsable(raw).and_then(|path| {
+                    ensure!(
+                        path == raw && path != Path::new("/storage"),
+                        "目录已变更，请重新选择"
+                    );
+                    ensure!(
+                        crate::utils::probe_directory_writable(&path),
+                        "书库目录不可写，请检查存储权限"
+                    );
+                    Ok(path)
+                })
+            } else {
+                validate_android_library_dir(
+                    raw,
+                    app.state::<ConfigStorage>().base_dir(),
+                    &app.config().identifier,
+                )
+            }
             .map_err(|err| CommandError::from("初始化书库失败", err))?;
             let mut changed_pair: Option<(Config, Config)> = None;
             let saved = crate::network_state::with_download_policy(|| {
@@ -270,6 +284,15 @@ pub async fn initialize_android_storage(
                 let tasks_guard = manager.download_tasks.read();
                 let write_guard = crate::config_updates::write_guard();
                 let previous = app.get_config().read().clone();
+                if expected_root
+                    .as_deref()
+                    .is_some_and(|root| Path::new(root) != previous.download_dir)
+                {
+                    return Err(CommandError::from(
+                        "更改书库失败",
+                        anyhow!("当前书库已切换，请重新选择目录"),
+                    ));
+                }
                 let mut next = previous.clone();
                 if previous.download_dir != candidate {
                     let has_active_tasks =
@@ -313,7 +336,7 @@ pub async fn initialize_android_storage(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = library_dir;
+        let _ = (library_dir, expected_root);
         Ok(get_config(app))
     }
 }
@@ -351,6 +374,7 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
             default_config,
             Vec::new(),
             Some(IntentFile::default()),
+            None,
         )?;
 
         tracing::info!("应用已恢复出厂设置并重置任务队列");
@@ -540,6 +564,7 @@ fn replace_config_and_queue(
     config: Config,
     entries: Vec<StoredDownload>,
     intents: Option<IntentFile>,
+    tags: Option<LibraryTagsSnapshot>,
 ) -> CommandResult<()> {
     let manager = app.get_download_manager();
     let mut changes = None;
@@ -565,12 +590,27 @@ fn replace_config_and_queue(
             } else {
                 None
             };
+            // 和导入同序：先拿配置写锁，再拿目录锁。提交前读取原标签，遇到坏文件直接退出。
+            let _catalog_guard = tags.as_ref().map(|_| CATALOG_LOCK.lock());
+            let path = catalog_path(app);
+            let tag_change = tags
+                .map(|snapshot| -> anyhow::Result<_> {
+                    let mut catalog = LibraryCatalog::load_for_scan(&path)?;
+                    let prior = (
+                        config.download_dir.clone(),
+                        catalog.tags_snapshot(&config.download_dir),
+                    );
+                    catalog.replace_tags_snapshot(&config.download_dir, snapshot);
+                    Ok((prior, catalog))
+                })
+                .transpose()?;
             let journal_path = storage.config_path().with_file_name(".state-replace.json");
             let mut journal = crate::state_transactions::StateJournal {
                 previous_config: previous.clone(),
                 previous_queue,
                 previous_intents: previous_intents.clone(),
                 intents_managed,
+                previous_tags: tag_change.as_ref().map(|(prior, _)| prior.clone()),
                 committed: false,
             };
             journal.save(&journal_path)?;
@@ -579,6 +619,9 @@ fn replace_config_and_queue(
                 manager.queue.replace_entries(entries)?;
                 if let Some(intents) = intents {
                     app.state::<ArchiveIntentStore>().replace_entries(intents)?;
+                }
+                if let Some((_, catalog)) = tag_change {
+                    catalog.save(&path).context("保存恢复的自定义标签失败")?;
                 }
                 journal.committed = true;
                 journal.save(&journal_path)?;
@@ -598,6 +641,9 @@ fn replace_config_and_queue(
                 }
                 Err(error) => {
                     let mut rollback_errors = Vec::new();
+                    if let Err(rollback_error) = journal.restore_tags(storage.config_path()) {
+                        rollback_errors.push(format!("回退自定义标签失败：{rollback_error:#}"));
+                    }
                     if intents_managed {
                         if let Err(rollback_error) = app
                             .state::<ArchiveIntentStore>()
@@ -667,10 +713,12 @@ fn backup_app_data_blocking(
     let library_tags = {
         let _guard = CATALOG_LOCK.lock();
         let path = catalog_path(app);
-        LibraryCatalog::load(&path)
-            .ok()
-            .map(|catalog| catalog.tags_snapshot(&config.download_dir))
-            .filter(|snap| !snap.tags.is_empty() || !snap.comic_tags.is_empty())
+        let snapshot = LibraryCatalog::load_for_scan(&path)
+            .map_err(|err| CommandError::from("导出书库标签失败", err))?
+            .tags_snapshot(&config.download_dir);
+        LibraryCatalog::validate_tags_snapshot(&snapshot)
+            .map_err(|err| CommandError::from("导出书库标签失败", err))?;
+        Some(snapshot)
     };
 
     let timestamp = SystemTime::now()
@@ -818,18 +866,7 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     let archive_intents_restored = intents
         .as_ref()
         .map(|entries| u32::try_from(entries.len()).unwrap_or(u32::MAX));
-    let target_root = config.download_dir.clone();
-    replace_config_and_queue(&app, config, entries, intents)?;
-    if let Some(tags_snapshot) = library_tags {
-        let _guard = CATALOG_LOCK.lock();
-        let path = catalog_path(&app);
-        let mut catalog = LibraryCatalog::load(&path)
-            .map_err(|err| CommandError::from("恢复自定义标签失败", err))?;
-        catalog.replace_tags_snapshot(&target_root, tags_snapshot);
-        catalog
-            .save(&path)
-            .map_err(|err| CommandError::from("保存恢复的自定义标签失败", err))?;
-    }
+    replace_config_and_queue(&app, config, entries, intents, library_tags)?;
     app.get_download_manager()
         .restore_pending_after_commit()
         .map_err(|err| CommandError::from("恢复下载队列失败", err))?;
@@ -891,6 +928,40 @@ mod tests {
         assert_eq!(backup["config"]["password"], "");
         assert_eq!(config.username, "private-user");
         assert_eq!(config.password, "private-password");
+    }
+
+    #[test]
+    fn v2_round_trips_all_previous_tag_colors_but_rejects_unknown_colors() {
+        let config = Config::default(Path::new("app-data"));
+        for color in [
+            "pink", "blue", "slate", "teal", "amber", "purple", "unknown",
+        ] {
+            let snapshot = LibraryTagsSnapshot {
+                tags: vec![crate::library_catalog::LibraryTag {
+                    id: "tag1".into(),
+                    name: "旧书签".into(),
+                    color: color.into(),
+                }],
+                comic_tags: std::collections::BTreeMap::from([("-42".into(), vec!["tag1".into()])]),
+            };
+            let backup = build_backup_data(
+                &config,
+                empty_queue(),
+                IntentFile::default(),
+                Some(reading_state()),
+                Some(snapshot.clone()),
+                "0.4.1",
+                1,
+            );
+            let parsed = parse_backup_document(&backup);
+            if color == "unknown" {
+                assert!(parsed.is_err());
+            } else {
+                let parsed = parsed.unwrap();
+                assert_eq!(parsed.library_tags, Some(snapshot));
+                assert_eq!(parsed.reading_state, Some(reading_state()));
+            }
+        }
     }
 
     #[test]

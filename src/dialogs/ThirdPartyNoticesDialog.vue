@@ -72,7 +72,7 @@ useBackHandler(() => {
 
 <template>
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
-    <section class="notices-shell" role="dialog" aria-modal="true" aria-labelledby="notices-title">
+    <div class="notices-shell" role="dialog" aria-modal="true" aria-labelledby="notices-title">
       <header class="notices-header">
         <h2 id="notices-title">开源许可</h2>
         <button type="button" class="notices-close" aria-label="关闭开源许可" @click="show = false">
@@ -80,7 +80,7 @@ useBackHandler(() => {
         </button>
       </header>
       <pre class="notices-body" tabindex="0">{{ attribution }}</pre>
-    </section>
+    </div>
   </n-modal>
 </template>
 

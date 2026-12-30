@@ -147,7 +147,7 @@ async function createFolder() {
 
 <template>
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
-    <section class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
+    <div class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
       <header class="storage-header">
         <h2 id="storage-title">选择保存目录</h2>
         <button class="storage-close" type="button" aria-label="关闭目录选择" @click="show = false">
@@ -225,7 +225,7 @@ async function createFolder() {
           </n-button>
         </div>
       </footer>
-    </section>
+    </div>
   </n-modal>
 </template>
 

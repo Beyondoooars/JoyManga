@@ -238,7 +238,7 @@ function resetSettings() {
           if (isAndroid && hasAndroidBridge() && !nextCfg.androidStorageInitialized) {
             const targetDir = hasAllFilesAccess() && canWritePublicDownloads() ? downloadsPath() : libraryPath()
             if (targetDir) {
-              const initResult = await commands.initializeAndroidStorage(targetDir)
+              const initResult = await commands.initializeAndroidStorage(targetDir, null)
               if (initResult.status === 'ok') {
                 nextCfg = initResult.data
               }

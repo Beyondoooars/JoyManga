@@ -41,7 +41,7 @@ async function initializeWith(path: string, successText: string): Promise<boolea
   if (initializing.value) return false
   initializing.value = true
   try {
-    const result = await commands.initializeAndroidStorage(path)
+    const result = await commands.initializeAndroidStorage(path, null)
     if (result.status === 'error') {
       message.error(formatCommandError(result.error))
       return false
@@ -84,6 +84,10 @@ function authorizePublicDownloads() {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     removePermissionListener()
   }
+  if (hasAllFilesAccess()) {
+    tryInitialize()
+    return
+  }
   requestAllFilesAccess()
   message.info('请在系统设置中授予「所有文件访问」，返回应用后自动完成')
 }
@@ -97,7 +101,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
 
 <template>
   <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
-    <section class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <div class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-header">
         <h2 id="onboarding-title">
           <JmIcon name="folder-open" :size="19" variant="duotone" aria-hidden="true" />
@@ -141,7 +145,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
         </n-button>
         <button class="onboarding-skip" type="button" :disabled="initializing" @click="show = false">跳过</button>
       </footer>
-    </section>
+    </div>
   </n-modal>
 </template>
 
@@ -150,7 +154,9 @@ onBeforeUnmount(clearAuthorizationWatcher)
   width: min(500px, calc(100vw - 28px));
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  overflow-y: auto;
   color: var(--jm-text);
   background: var(--jm-surface);
   border: 1px solid var(--jm-line);
@@ -286,6 +292,24 @@ onBeforeUnmount(clearAuthorizationWatcher)
   }
   .onboarding-footer {
     padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (min-width: 500px) and (max-height: 460px) {
+  .onboarding-header {
+    padding: 8px 14px;
+  }
+  .onboarding-body {
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .onboarding-option {
+    padding: 10px;
+  }
+  .onboarding-footer {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>
