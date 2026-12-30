@@ -1,5 +1,6 @@
 import { test } from 'node:test'
-import { commands } from '../src/bindings.ts'
+import { commands, events } from '../src/bindings.ts'
+import { ref } from 'vue'
 import { createTransfers } from '../src/store/transfers.ts'
 import assert from 'node:assert/strict'
 import { applyDownloadEvent, describeFailure, failureKindLabels } from '../src/utils/downloadProgress.ts'
@@ -24,6 +25,64 @@ function snapshot(revision, state = 'Downloading', taskId = 'first', overrides =
     },
   }
 }
+
+test('only the current library participates in display, batch status and notification cancellation', async (t) => {
+  const root = ref('/a')
+  const store = createTransfers(
+    () => {},
+    () => root.value,
+  )
+  const cancel = t.mock.method(commands, 'cancelDownloadTask', async () => ({ status: 'ok' }))
+  for (const [id, dir] of [
+    [11, '/a'],
+    [12, '/a/sub'],
+  ]) {
+    store.progresses.value.set(
+      id,
+      snapshot(id, 'Pending', 'task-' + id, {
+        comic: { id: 1, name: '书', comicDownloadDir: dir },
+        chapterInfo: { chapterId: id, chapterTitle: String(id) },
+      }).data,
+    )
+  }
+  assert.deepEqual([...store.libraryProgresses.value.keys()], [11])
+  assert.equal(store.otherLibraryTaskCount.value, 1)
+  assert.equal(store.activeDownloadCount.value, 1)
+  await store.cancelCurrentDownload()
+  assert.deepEqual(cancel.mock.calls[0].arguments, [11, 'task-11'])
+  root.value = '/a/sub'
+  assert.deepEqual([...store.libraryProgresses.value.keys()], [12])
+  await store.cancelCurrentDownload()
+  assert.deepEqual(cancel.mock.calls[1].arguments, [12, 'task-12'])
+})
+
+test('reset while snapshots are loading releases event buffering without a second reload', async (t) => {
+  const transfers = createTransfers(() => {})
+  let emit
+  t.mock.method(events.downloadTaskEvent, 'listen', async (fn) => {
+    emit = fn
+    return () => {}
+  })
+  const old = Promise.withResolvers()
+  let initial = true
+  t.mock.method(commands, 'getDownloadTasks', async () => {
+    if (initial) {
+      initial = false
+      return []
+    }
+    return old.promise
+  })
+  await transfers.initDownloadListener()
+  const pending = transfers.reloadTasks()
+  transfers.resetProgressHistory()
+  old.resolve([snapshot(8, 'Paused', 'old').data])
+  await pending
+  emit({ payload: snapshot(1, 'Pending', 'fresh') })
+  assert.equal(transfers.loadingTasks.value, false)
+  assert.equal(transfers.progresses.value.get(12)?.taskId, 'fresh')
+  assert.equal(transfers.activeDownloadCount.value, 1)
+  transfers.disposeTransferListeners()
+})
 
 test('late startup snapshot cannot roll back a newer completion event', () => {
   const tasks = new Map()

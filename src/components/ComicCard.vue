@@ -52,7 +52,7 @@ async function downloadComic() {
   if (downloading.value || downloadStatus.value !== false) return
   downloading.value = true
   try {
-    const result = await commands.downloadComic(props.comicId, null)
+    const result = await commands.downloadComic(props.comicId, null, store.authoritativeConfig?.downloadDir ?? '')
     if (result.status === 'error') {
       console.error(result.error)
       message.error(formatCommandError(result.error))

@@ -427,7 +427,7 @@ test('bootstrap reports download status only after its first successful task sna
       revision: 1,
       state: 'Downloading',
       stage: 'downloading',
-      comic: { id: 1 },
+      comic: { id: 1, name: '测试', comicDownloadDir: '/private/library' },
       chapterInfo: { chapterId: 2 },
       downloadedImgCount: 3,
       totalImgCount: 7,

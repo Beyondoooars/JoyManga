@@ -22,7 +22,7 @@ const selectedIds = ref<Set<number>>(new Set())
 const selectionMode = ref(false)
 
 const onlyFailed = ref(false)
-const groups = computed(() => groupTransfers(store.progresses, 'uncompleted'))
+const groups = computed(() => groupTransfers(store.libraryProgresses, 'uncompleted'))
 const visibleGroups = computed(() =>
   onlyFailed.value ? groups.value.filter((group) => group.failed > 0) : groups.value,
 )
@@ -108,14 +108,14 @@ async function handleProgressDoubleClick(state: DownloadTaskState, chapterId: nu
   if (selectionMode.value || pendingActions.value.has(chapterId)) return
   pendingActions.value.add(chapterId)
   try {
-    const progress = store.progresses.get(chapterId)
+    const progress = store.libraryProgresses.get(chapterId)
     if (progress === undefined) return
     const result =
       state === 'Downloading' || state === 'Pending'
-        ? await commands.pauseDownloadTask(chapterId)
+        ? await commands.pauseDownloadTask(chapterId, progress.taskId)
         : state === 'Paused'
-          ? await commands.resumeDownloadTask(chapterId)
-          : await commands.createDownloadTask(progress.comic, chapterId, null)
+          ? await commands.resumeDownloadTask(chapterId, progress.taskId)
+          : await commands.retryDownloadTask(chapterId, progress.taskId)
     if (result.status === 'error') message.error(formatCommandError(result.error))
   } catch (error) {
     message.error(getErrorMessage(error))
@@ -128,7 +128,9 @@ async function removeFailedTask(chapterId: number) {
   if (pendingActions.value.has(chapterId)) return
   pendingActions.value.add(chapterId)
   try {
-    const result = await commands.cancelDownloadTask(chapterId)
+    const task = store.libraryProgresses.get(chapterId)
+    if (!task) return
+    const result = await commands.cancelDownloadTask(chapterId, task.taskId)
     if (result.status === 'error') message.error(formatCommandError(result.error))
   } catch (error) {
     message.error(getErrorMessage(error))
@@ -170,100 +172,72 @@ async function runBatch<T>(
   }
 }
 
+function selectedTasks() {
+  return visibleTasks.value.filter(([id]) => selectedIds.value.has(id))
+}
+
 async function resumeSelected() {
   await runBatch(
-    [...selectedIds.value],
-    async (chapterId) => {
-      const progressData = store.progresses.get(chapterId)
-      if (progressData === undefined) return undefined
-      const { state, comic } = progressData
-      if (state === 'Completed' || state === 'Downloading' || state === 'Pending') return undefined
-      return state === 'Cancelled' || state === 'Failed'
-        ? commands.createDownloadTask(comic, chapterId, null)
-        : commands.resumeDownloadTask(chapterId)
-    },
+    selectedTasks().filter(([, task]) => task.state === 'Failed' || task.state === 'Paused'),
+    ([chapterId, { state, taskId }]) =>
+      state === 'Failed'
+        ? commands.retryDownloadTask(chapterId, taskId)
+        : commands.resumeDownloadTask(chapterId, taskId),
     (failed) => `${failed} 个任务继续失败`,
   )
 }
 
 async function pauseSelected() {
   await runBatch(
-    [...selectedIds.value],
-    async (chapterId) => {
-      const progressData = store.progresses.get(chapterId)
-      if (
-        progressData === undefined ||
-        progressData.state === 'Cancelled' ||
-        progressData.state === 'Completed' ||
-        progressData.state === 'Failed'
-      ) {
-        return undefined
-      }
-      return commands.pauseDownloadTask(chapterId)
-    },
+    selectedTasks().filter(([, task]) => task.state === 'Downloading' || task.state === 'Pending'),
+    ([chapterId, { taskId }]) => commands.pauseDownloadTask(chapterId, taskId),
     (failed) => `${failed} 个任务暂停失败`,
   )
 }
 
 async function cancelSelected() {
   await runBatch(
-    [...selectedIds.value],
-    async (chapterId) => {
-      const progressData = store.progresses.get(chapterId)
-      if (progressData === undefined || progressData.state === 'Cancelled' || progressData.state === 'Completed') {
-        return undefined
-      }
-      return commands.cancelDownloadTask(chapterId)
-    },
+    selectedTasks(),
+    ([chapterId, { taskId }]) => commands.cancelDownloadTask(chapterId, taskId),
     (failed) => `${failed} 个任务取消失败`,
   )
 }
 
-const hasActiveTasks = computed(() =>
-  uncompletedProgresses.value.some(([, { state }]) => state === 'Downloading' || state === 'Pending'),
+const activeTasks = computed(() =>
+  uncompletedProgresses.value.filter(([, { state }]) => state === 'Downloading' || state === 'Pending'),
 )
-
-const hasPausedTasks = computed(() => uncompletedProgresses.value.some(([, { state }]) => state === 'Paused'))
-
-const hasFailedTasks = computed(() => uncompletedProgresses.value.some(([, { state }]) => state === 'Failed'))
+const pausedTasks = computed(() => uncompletedProgresses.value.filter(([, { state }]) => state === 'Paused'))
+const failedTasks = computed(() => uncompletedProgresses.value.filter(([, { state }]) => state === 'Failed'))
 
 async function pauseAll() {
-  const active = uncompletedProgresses.value
-    .filter(([, { state }]) => state === 'Downloading' || state === 'Pending')
-    .map(([chapterId]) => chapterId)
-  await runBatch(active, (chapterId) => commands.pauseDownloadTask(chapterId))
+  await runBatch(activeTasks.value, ([id, { taskId }]) => commands.pauseDownloadTask(id, taskId))
 }
 
 async function resumeAll() {
-  const paused = uncompletedProgresses.value
-    .filter(([, { state }]) => state === 'Paused')
-    .map(([chapterId]) => chapterId)
-  await runBatch(paused, (chapterId) => commands.resumeDownloadTask(chapterId))
+  await runBatch(pausedTasks.value, ([id, { taskId }]) => commands.resumeDownloadTask(id, taskId))
 }
 
 async function retryAllFailed() {
-  const failed = uncompletedProgresses.value.filter(([, { state }]) => state === 'Failed')
   await runBatch(
-    failed,
-    ([chapterId, { comic }]) => commands.createDownloadTask(comic, chapterId, null),
+    failedTasks.value,
+    ([id, { taskId }]) => commands.retryDownloadTask(id, taskId),
     (count) => `${count} 个任务重试失败`,
   )
 }
 
 async function cancelAll() {
   if (batchOperating.value) return
-  const ids = uncompletedProgresses.value.map(([chapterId]) => chapterId)
-  if (ids.length === 0) return
-  // “全部取消”不可恢复，先二次确认；返回/Escape 与其他关闭路径都结束等待。
+  const tasks = uncompletedProgresses.value.map(([id, task]) => ({ id, taskId: task.taskId }))
+  if (tasks.length === 0) return
   const confirmed = await openDialogWithBack(dialog, {
     tone: 'error',
     title: '取消全部任务？',
-    content: `将取消 ${ids.length} 个未完成任务，并清理当前书库中这些任务尚未打包的临时图片；需要稍后继续请使用暂停。`,
+    content: `将取消当前书库的 ${tasks.length} 个未完成任务，并清理当前书库中这些任务尚未打包的临时图片。需要稍后继续时请使用暂停。`,
     positiveText: '全部取消',
     negativeText: '返回',
   })
   if (!confirmed) return
-  await runBatch(ids, (chapterId) => commands.cancelDownloadTask(chapterId))
+  await runBatch(tasks, ({ id, taskId }) => commands.cancelDownloadTask(id, taskId))
 }
 
 function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
@@ -315,7 +289,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
         </template>
         <template v-else>
           <button
-            v-if="hasActiveTasks && !onlyFailed"
+            v-if="activeTasks.length > 0 && !onlyFailed"
             type="button"
             class="batch-btn"
             :disabled="batchOperating"
@@ -324,7 +298,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             暂停
           </button>
           <button
-            v-if="hasPausedTasks && !onlyFailed"
+            v-if="pausedTasks.length > 0 && !onlyFailed"
             type="button"
             class="batch-btn is-accent"
             :disabled="batchOperating"
@@ -333,7 +307,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             继续
           </button>
           <button
-            v-if="hasFailedTasks"
+            v-if="failedTasks.length > 0"
             type="button"
             class="batch-btn is-danger"
             :disabled="batchOperating"
@@ -342,7 +316,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
             重试失败
           </button>
           <button
-            v-if="hasFailedTasks || onlyFailed"
+            v-if="failedTasks.length > 0 || onlyFailed"
             type="button"
             class="batch-btn"
             :aria-pressed="onlyFailed"

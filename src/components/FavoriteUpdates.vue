@@ -170,7 +170,7 @@ async function enqueue() {
           existing++
         } else {
           try {
-            const result = await commands.createDownloadTask(comic, item.id, 'merge')
+            const result = await commands.createDownloadTask(comic, item.id, 'merge', currentRoot ?? '')
             if (result.status === 'error') throw new Error(formatCommandError(result.error))
             added++
           } catch (e) {

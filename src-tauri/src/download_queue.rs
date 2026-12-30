@@ -67,6 +67,27 @@ pub struct DownloadTaskSnapshot<C = Arc<Comic>> {
     pub image_failures: Vec<FailureCount>,
 }
 
+/// WebView 只需要显示信息。完整章节目录留在队列中供恢复和重试复用。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferComic {
+    pub id: i64,
+    pub name: String,
+    pub comic_download_dir: PathBuf,
+}
+
+pub type TransferSnapshot = DownloadTaskSnapshot<TransferComic>;
+
+impl DownloadTaskSnapshot {
+    pub(crate) fn for_display(self, root: &Path) -> TransferSnapshot {
+        self.map_comic(|c| TransferComic {
+            id: c.id,
+            name: c.name.clone(),
+            comic_download_dir: root.to_owned(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadSettings {
     pub download_dir: PathBuf,
@@ -337,6 +358,27 @@ impl DownloadQueue {
             .is_some_and(|entry| {
                 entry.settings != *settings && should_restore(entry.snapshot.state)
             })
+    }
+
+    pub(crate) fn entry(&self, chapter_id: i64) -> Option<StoredDownload> {
+        self.state.lock().entries.get(&chapter_id).cloned()
+    }
+
+    pub(crate) fn verified_entry(
+        &self,
+        chapter_id: i64,
+        task_id: &str,
+        root: &Path,
+    ) -> anyhow::Result<StoredDownload> {
+        let entry = self
+            .entry(chapter_id)
+            .context("下载任务已移除，请刷新队列")?;
+        ensure!(
+            entry.snapshot.task_id == task_id,
+            "下载任务已更新，请重新选择"
+        );
+        entry.settings.ensure_current_root(root)?;
+        Ok(entry)
     }
 
     pub fn entries(&self) -> Vec<StoredDownload> {
@@ -754,6 +796,33 @@ mod tests {
         assert!(serde_json::to_vec_pretty(&backup).unwrap().len() < 512 * 1024);
         let restored = DownloadQueue::parse_backup_entries(Some(&backup), 2).unwrap();
         assert_eq!(restored.len(), 200);
+        let visible: Vec<_> = restored
+            .iter()
+            .map(|e| e.snapshot.clone().for_display(&e.settings.download_dir))
+            .collect();
+        assert!(serde_json::to_vec(&visible).unwrap().len() < 200 * 1024);
+        assert!(serde_json::to_value(&visible[0]).unwrap()["comic"]
+            .get("chapterInfos")
+            .is_none());
+        assert_eq!(visible[199].comic.comic_download_dir, root.join("other"));
+        let first = &visible[0];
+        let id = first.chapter_info.chapter_id;
+        assert!(queue
+            .verified_entry(id, &first.task_id, &root.join("other"))
+            .is_err());
+        assert!(queue
+            .verified_entry(id, "earlier-task", &first.comic.comic_download_dir)
+            .is_err());
+        assert_eq!(
+            queue
+                .verified_entry(id, &first.task_id, &first.comic.comic_download_dir)
+                .unwrap()
+                .snapshot
+                .comic
+                .chapter_infos
+                .len(),
+            200
+        );
         assert!(Arc::ptr_eq(
             &restored[0].snapshot.comic,
             &restored[198].snapshot.comic

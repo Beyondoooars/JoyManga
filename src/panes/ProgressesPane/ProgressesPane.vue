@@ -10,10 +10,11 @@ const store = useStore()
 const message = useMessage()
 const uncompletedCount = computed(
   () =>
-    [...store.progresses.values()].filter((task) => task.state !== 'Completed' && task.state !== 'Cancelled').length,
+    [...store.libraryProgresses.values()].filter((task) => task.state !== 'Completed' && task.state !== 'Cancelled')
+      .length,
 )
 const completedCount = computed(
-  () => [...store.progresses.values()].filter((task) => task.state === 'Completed').length,
+  () => [...store.libraryProgresses.values()].filter((task) => task.state === 'Completed').length,
 )
 
 const tabs = computed(() => [
@@ -37,6 +38,9 @@ onMounted(() => {
 
 <template>
   <div v-if="store.config !== undefined" class="progress-pane">
+    <div v-if="store.otherLibraryTaskCount" class="other-library-note" role="status">
+      另有 {{ store.otherLibraryTaskCount }} 话在其他书库，请切回原目录管理
+    </div>
     <div v-if="taskLoadError" class="queue-error" role="alert">
       <JmIcon name="alert-circle" :size="16" variant="duotone" aria-hidden="true" />
       <span>{{ taskLoadError }}</span>
@@ -77,6 +81,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.other-library-note {
+  padding: 8px var(--jm-gutter);
+  color: var(--jm-text-2);
+  background: var(--jm-sunken);
+  font-size: var(--jm-fs-sm);
+}
 .progress-pane {
   display: flex;
   height: 100%;

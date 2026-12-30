@@ -3,7 +3,7 @@ import { groupTransfers } from '../../../utils/transferGroups.ts'
 import TransferGroupRow from './TransferGroupRow.vue'
 import { computed } from 'vue'
 import { useStore } from '../../../store.ts'
-import { type Comic } from '../../../bindings.ts'
+import { type TransferComic } from '../../../bindings.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
 import JmIcon from '../../../components/JmIcon.vue'
 import { useMessage } from 'naive-ui'
@@ -11,7 +11,7 @@ import { useMessage } from 'naive-ui'
 const store = useStore()
 const message = useMessage()
 
-const groups = computed(() => groupTransfers(store.progresses, 'completed'))
+const groups = computed(() => groupTransfers(store.libraryProgresses, 'completed'))
 const chapterCount = computed(() => groups.value.reduce((sum, group) => sum + group.completed, 0))
 
 function clearCompleted() {
@@ -22,14 +22,14 @@ function normalizeDirPrefix(dir: string | undefined | null): string {
   return (dir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
-function isInCurrentLibrary(comic: Comic): boolean {
+function isInCurrentLibrary(comic: TransferComic): boolean {
   const currentRoot = normalizeDirPrefix(store.authoritativeConfig?.downloadDir ?? store.config?.downloadDir)
   const comicDir = normalizeDirPrefix(comic.comicDownloadDir)
   if (!currentRoot || !comicDir) return true
-  return comicDir === currentRoot || comicDir.startsWith(`${currentRoot}/`)
+  return comicDir === currentRoot
 }
 
-function openReader(comic: Comic, chapterId: number) {
+function openReader(comic: TransferComic, chapterId: number) {
   if (!isInCurrentLibrary(comic)) {
     message.warning('该漫画保存在其他书库目录，请切回对应目录后再打开阅读')
     return
@@ -41,7 +41,7 @@ function openReader(comic: Comic, chapterId: number) {
   store.openReader(comic.id, chapterId, comic.name)
 }
 
-async function showComicDir(comic: Comic) {
+async function showComicDir(comic: TransferComic) {
   const dir = comic.comicDownloadDir
   if (!dir) return
   await copyPathWithToast(dir, message, '已复制下载目录到剪贴板')

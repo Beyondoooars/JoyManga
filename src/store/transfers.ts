@@ -3,15 +3,31 @@ import { commands, events, type DownloadTaskEvent } from '../bindings.ts'
 import type { ProgressData, ProgressesPaneTabName } from '../types.ts'
 import { applyDownloadEvent } from '../utils/downloadProgress.ts'
 
-export function createTransfers(applyCompletedDownload: (progress: ProgressData, libraryChanged: boolean) => void) {
+export function createTransfers(
+  applyCompletedDownload: (progress: ProgressData, libraryChanged: boolean) => void,
+  getRoot: () => string | undefined = () => undefined,
+) {
   const progresses = ref<Map<number, ProgressData>>(new Map())
+  // 保留其他书库快照以便切回，但所有界面操作只针对当前根目录。
+  const libraryProgresses = computed(() => {
+    const root = getRoot()
+    if (!root) return progresses.value
+    return new Map([...progresses.value].filter(([, task]) => task.comic.comicDownloadDir === root))
+  })
+  const otherLibraryTaskCount = computed(() => {
+    let count = 0
+    for (const [chapterId, task] of progresses.value) {
+      if (!libraryProgresses.value.has(chapterId) && task.state !== 'Completed' && task.state !== 'Cancelled') count++
+    }
+    return count
+  })
   const progressesPaneTabName = ref<ProgressesPaneTabName>('uncompleted')
 
   const downloadSpeed = ref<string>('')
   /** 当前正在下载的章节页进度（供 Android 通知进度条使用，优先展示已开始拉取页面图片的活跃章节） */
   const activeDownloadPages = computed(() => {
     let fallback: { current: number; total: number } | undefined
-    for (const progress of progresses.value.values()) {
+    for (const progress of libraryProgresses.value.values()) {
       if (progress.state !== 'Downloading') continue
       const total = progress.totalImgCount ?? 0
       const current = progress.downloadedImgCount ?? 0
@@ -25,7 +41,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
 
   const activeDownloadCount = computed(() => {
     let count = 0
-    for (const progress of progresses.value.values()) {
+    for (const progress of libraryProgresses.value.values()) {
       if (progress.state === 'Downloading' || progress.state === 'Pending') {
         count++
       }
@@ -40,7 +56,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
    */
   async function cancelCurrentDownload(onAccepted?: () => void): Promise<string | null> {
     let target: [number, ProgressData] | undefined
-    for (const entry of progresses.value.entries()) {
+    for (const entry of libraryProgresses.value.entries()) {
       if (entry[1].state === 'Downloading') {
         target = entry
         break
@@ -52,7 +68,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     if (!target) return null
     const [chapterId, progress] = target
     onAccepted?.()
-    const result = await commands.cancelDownloadTask(chapterId)
+    const result = await commands.cancelDownloadTask(chapterId, progress.taskId)
     if (result.status === 'error') {
       throw new Error(`${result.error.err_title}：${result.error.err_message}`)
     }
@@ -97,6 +113,9 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   function resetProgressHistory() {
     reloadEpoch++
     reloadTasksPromise = undefined
+    tasksHydrating = false
+    loadingTasks.value = false
+    taskLoadError.value = ''
     bufferedTasks.length = 0
     progresses.value.clear()
     dismissedCompleted.clear()
@@ -106,7 +125,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
   }
 
   function dismissCompletedComicProgresses(comicId?: number) {
-    for (const [chapterId, progress] of progresses.value.entries()) {
+    for (const [chapterId, progress] of libraryProgresses.value.entries()) {
       if (progress.state !== 'Completed') continue
       if (comicId !== undefined && progress.comic.id !== comicId) continue
       dismissedCompleted.set(dismissedCompletedKey(chapterId, progress.taskId), progress.revision)
@@ -126,7 +145,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
     } else if (event.event === 'Create') {
       dismissedCompleted.delete(dismissedCompletedKey(chapterId, event.data.taskId))
     }
-    const prevActiveCount = activeDownloadCount.value
+    const prevActiveCount = tasksHydrating ? 0 : activeDownloadCount.value
     const previous = progresses.value.get(chapterId)?.state
     const progress = applyDownloadEvent(progresses.value, event)
     if (!tasksHydrating && progress) {
@@ -151,7 +170,10 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
       progress.chapterInfo.isDownloaded = true
       applyCompletedDownload(progress, !tasksHydrating)
     }
-    if (event.event === 'Create' || progress?.state === 'Completed' || progress?.state === 'Cancelled') {
+    if (
+      !tasksHydrating &&
+      (event.event === 'Create' || progress?.state === 'Completed' || progress?.state === 'Cancelled')
+    ) {
       trimProgressHistory()
     }
   }
@@ -174,6 +196,7 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
           }
         }
         for (const snapshot of snapshots) handleTaskEvent({ event: 'Create', data: snapshot })
+        trimProgressHistory()
       } catch (error) {
         if (epoch === reloadEpoch) {
           taskLoadError.value = String(error)
@@ -246,6 +269,8 @@ export function createTransfers(applyCompletedDownload: (progress: ProgressData,
 
   return {
     progresses,
+    libraryProgresses,
+    otherLibraryTaskCount,
     progressesPaneTabName,
     downloadSpeed,
     activeDownloadPages,

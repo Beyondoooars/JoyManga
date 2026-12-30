@@ -17,7 +17,7 @@ pub struct DownloadSpeedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(tag = "event", content = "data")]
 pub enum DownloadTaskEvent {
-    Create(crate::download_queue::DownloadTaskSnapshot),
+    Create(crate::download_queue::TransferSnapshot),
 
     #[serde(rename_all = "camelCase")]
     Update {

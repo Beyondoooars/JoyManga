@@ -431,7 +431,7 @@ function confirmDeleteComics(selected: Comic[]) {
 
 const pendingCount = computed(() => {
   let count = 0
-  for (const progress of store.progresses.values()) {
+  for (const progress of store.libraryProgresses.values()) {
     if (progress.state !== 'Completed' && progress.state !== 'Cancelled') count++
   }
   return count

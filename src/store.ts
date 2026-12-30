@@ -15,7 +15,10 @@ export const useStore = defineStore('store', () => {
   })
   const { handleArchiveSnapshot, handleArchiveEvent, handleImportsCommitted, applyCompletedDownload, ...library } =
     createLibrary(session.pickedComic, (): string | undefined => configuration.authoritativeConfig.value?.downloadDir)
-  const { dismissCompletedComicProgresses, ...transfers } = createTransfers(applyCompletedDownload)
+  const { dismissCompletedComicProgresses, ...transfers } = createTransfers(
+    applyCompletedDownload,
+    (): string | undefined => configuration.authoritativeConfig.value?.downloadDir,
+  )
   const configuration = createConfiguration({
     onDownloadDirectoryChanged: () => library.invalidateDownloadedLibrary({ clear: true }),
     onCredentialsChanged: () => {

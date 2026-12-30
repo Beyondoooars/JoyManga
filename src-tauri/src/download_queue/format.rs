@@ -24,24 +24,30 @@ pub(super) enum QueueDocument {
 
 impl<C> StoredDownload<C> {
     fn map_comic<D>(self, map: impl FnOnce(C) -> D) -> StoredDownload<D> {
-        let s = self.snapshot;
         StoredDownload {
             settings: self.settings,
             archive_on_completion: self.archive_on_completion,
-            snapshot: DownloadTaskSnapshot {
-                comic: map(s.comic),
-                task_id: s.task_id,
-                revision: s.revision,
-                state: s.state,
-                chapter_info: s.chapter_info,
-                downloaded_img_count: s.downloaded_img_count,
-                total_img_count: s.total_img_count,
-                error_message: s.error_message,
-                stage: s.stage,
-                failure: s.failure,
-                attempts: s.attempts,
-                image_failures: s.image_failures,
-            },
+            snapshot: self.snapshot.map_comic(map),
+        }
+    }
+}
+
+impl<C> DownloadTaskSnapshot<C> {
+    pub(super) fn map_comic<D>(self, map: impl FnOnce(C) -> D) -> DownloadTaskSnapshot<D> {
+        let s = self;
+        DownloadTaskSnapshot {
+            comic: map(s.comic),
+            task_id: s.task_id,
+            revision: s.revision,
+            state: s.state,
+            chapter_info: s.chapter_info,
+            downloaded_img_count: s.downloaded_img_count,
+            total_img_count: s.total_img_count,
+            error_message: s.error_message,
+            stage: s.stage,
+            failure: s.failure,
+            attempts: s.attempts,
+            image_failures: s.image_failures,
         }
     }
 }

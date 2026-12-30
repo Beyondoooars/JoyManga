@@ -100,6 +100,8 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             get_daily_check_in,
             daily_check_in,
             create_download_task,
+            create_download_tasks,
+            retry_download_task,
             get_download_tasks,
             get_archive_snapshot,
             get_startup_notices,

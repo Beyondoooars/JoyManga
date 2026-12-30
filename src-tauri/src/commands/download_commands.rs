@@ -8,6 +8,8 @@ use tauri_specta::Event;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::config_updates::LibraryRoot;
+use crate::download_manager::CreateDownloadTasksResult;
 use crate::errors::{CommandError, CommandErrorKind, CommandResult};
 use crate::events::DownloadAllFavoritesEvent;
 use crate::extensions::{AnyhowErrorToStringChain, AppHandleExt};
@@ -52,7 +54,7 @@ impl Drop for SingleFlightGuard<'_> {
 #[tauri::command(async)]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
-pub fn get_download_tasks(app: AppHandle) -> Vec<crate::download_queue::DownloadTaskSnapshot> {
+pub fn get_download_tasks(app: AppHandle) -> Vec<crate::download_queue::TransferSnapshot> {
     app.get_download_manager().snapshots()
 }
 
@@ -95,41 +97,52 @@ pub async fn promote_comic_archive(
 #[specta::specta]
 pub async fn create_download_task(
     app: AppHandle,
-    mut comic: Comic,
+    comic: Comic,
     chapter_id: i64,
     cbz_mode: Option<CbzMode>,
+    expected_root: std::path::PathBuf,
 ) -> CommandResult<()> {
+    let _ = cbz_mode;
+    create_download_tasks(app, comic, vec![chapter_id], expected_root)
+        .await?
+        .require_one()
+        .map_err(|err| CommandError::from("创建下载任务失败", err))
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn create_download_tasks(
+    app: AppHandle,
+    mut comic: Comic,
+    chapter_ids: Vec<i64>,
+    expected_root: std::path::PathBuf,
+) -> CommandResult<CreateDownloadTasksResult> {
+    let root = LibraryRoot::accept(&app.get_config(), Some(&expected_root))
+        .map_err(|err| CommandError::from("创建下载任务失败", err))?;
     tauri::async_runtime::spawn_blocking(move || {
-        let download_manager = app.get_download_manager();
-        let comic_title = comic.name.clone();
-
         ensure_download_allowed(&app, "无法开始下载")?;
-
         if comic.is_downloaded.is_none() {
-            // 在线详情可能没有本地状态；写操作须独立完成严格的本地查询。
             super::jm_commands::resolve_local_download_state(&app, &mut comic)
                 .map_err(|err| CommandError::from("无法核对本地下载状态", err))?;
-            if comic.chapter_infos.iter().any(|chapter| {
-                chapter.chapter_id == chapter_id && chapter.is_downloaded == Some(true)
-            }) {
-                return Err(CommandError::from("无法开始下载", anyhow!("该章节已下载")));
-            }
         } else {
-            // 详情可能来自更早的完整扫描。当前索引有缺口时拒绝使用旧状态入队。
             super::jm_commands::ensure_complete_local_download_index(&app)
                 .map_err(|err| CommandError::from("无法核对本地下载状态", err))?;
         }
-
-        download_manager
-            .create_download_task_with_intent(comic, chapter_id, cbz_mode)
-            .map_err(|err| {
-                let err_title =
-                    format!("`{comic_title}`的章节ID为`{chapter_id}`的下载任务创建失败");
-                CommandError::from(&err_title, err)
-            })?;
-
-        tracing::debug!("创建章节ID为`{chapter_id}`的下载任务成功");
-        Ok(())
+        let existing: std::collections::HashSet<_> = comic
+            .chapter_infos
+            .iter()
+            .filter(|chapter| chapter.is_downloaded == Some(true))
+            .map(|chapter| chapter.chapter_id)
+            .collect();
+        let mut pending = chapter_ids;
+        let total = pending.len();
+        pending.retain(|id| !existing.contains(id));
+        let mut result = app
+            .get_download_manager()
+            .create_download_tasks_with_intent(comic, &pending, &root, None)
+            .map_err(|err| CommandError::from("创建下载任务失败", err))?;
+        result.skipped += total - pending.len();
+        Ok(result)
     })
     .await
     .map_err(|err| CommandError::from("创建下载任务失败", err))?
@@ -137,12 +150,35 @@ pub async fn create_download_task(
 
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn pause_download_task(app: AppHandle, chapter_id: i64) -> CommandResult<()> {
+pub async fn retry_download_task(
+    app: AppHandle,
+    chapter_id: i64,
+    task_id: String,
+) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_download_allowed(&app, "重试下载失败")?;
+        super::jm_commands::ensure_complete_local_download_index(&app)
+            .map_err(|err| CommandError::from("无法核对本地下载状态", err))?;
+        app.get_download_manager()
+            .retry_download_task(chapter_id, &task_id)
+            .map_err(|err| CommandError::from("重试下载失败", err))
+    })
+    .await
+    .map_err(|err| CommandError::from("重试下载失败", err))?
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub async fn pause_download_task(
+    app: AppHandle,
+    chapter_id: i64,
+    task_id: String,
+) -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let download_manager = app.get_download_manager();
 
         download_manager
-            .pause_download_task(chapter_id)
+            .pause_download_task(chapter_id, &task_id)
             .map_err(|err| {
                 CommandError::from(&format!("暂停章节ID为`{chapter_id}`的下载任务失败"), err)
             })?;
@@ -156,12 +192,16 @@ pub async fn pause_download_task(app: AppHandle, chapter_id: i64) -> CommandResu
 
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn resume_download_task(app: AppHandle, chapter_id: i64) -> CommandResult<()> {
+pub async fn resume_download_task(
+    app: AppHandle,
+    chapter_id: i64,
+    task_id: String,
+) -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let download_manager = app.get_download_manager();
 
         download_manager
-            .resume_download_task(chapter_id)
+            .resume_download_task(chapter_id, &task_id)
             .map_err(|err| {
                 CommandError::from(&format!("恢复章节ID为`{chapter_id}`的下载任务失败"), err)
             })?;
@@ -175,12 +215,16 @@ pub async fn resume_download_task(app: AppHandle, chapter_id: i64) -> CommandRes
 
 #[tauri::command(async)]
 #[specta::specta]
-pub async fn cancel_download_task(app: AppHandle, chapter_id: i64) -> CommandResult<()> {
+pub async fn cancel_download_task(
+    app: AppHandle,
+    chapter_id: i64,
+    task_id: String,
+) -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let download_manager = app.get_download_manager();
 
         download_manager
-            .cancel_download_task(chapter_id)
+            .cancel_download_task(chapter_id, &task_id)
             .map_err(|err| {
                 CommandError::from(&format!("取消章节ID为`{chapter_id}`的下载任务失败"), err)
             })?;
@@ -198,9 +242,12 @@ pub async fn download_comic(
     app: AppHandle,
     aid: i64,
     cbz_mode: Option<CbzMode>,
+    expected_root: std::path::PathBuf,
 ) -> CommandResult<()> {
+    let _ = cbz_mode;
     ensure_download_allowed(&app, "一键下载漫画失败")?;
-    let expected_root = app.get_config().read().download_dir.clone();
+    let root = LibraryRoot::accept(&app.get_config(), Some(&expected_root))
+        .map_err(|err| CommandError::from("一键下载漫画失败", err))?;
 
     let comic = super::jm_commands::load_comic_for_download(app.clone(), aid, None)
         .await
@@ -229,7 +276,7 @@ pub async fn download_comic(
 
     let result = tauri::async_runtime::spawn_blocking(move || {
         app.get_download_manager()
-            .create_download_tasks_with_intent(comic, &chapter_ids, cbz_mode, false, None)
+            .create_download_tasks_with_intent(comic, &chapter_ids, &root, None)
     })
     .await
     .map_err(|err| CommandError::from("一键下载漫画失败", err))?
@@ -264,7 +311,7 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     comic: &Comic,
     batch_errors: &mut Vec<String>,
     task_context: &str,
-    cbz_mode: CbzMode,
+    root: LibraryRoot,
     session: SessionIdentity,
     mut on_start: OnStart,
     mut on_progress: OnProgress,
@@ -294,13 +341,7 @@ async fn dispatch_uncompleted_chapters<OnStart, OnProgress, OnEnd>(
     let create_result = tauri::async_runtime::spawn_blocking(move || {
         app_clone
             .get_download_manager()
-            .create_download_tasks_with_intent(
-                comic_clone,
-                &chapter_ids,
-                Some(cbz_mode),
-                true,
-                Some(&session),
-            )
+            .create_download_tasks_with_intent(comic_clone, &chapter_ids, &root, Some(&session))
     })
     .await
     .map_err(anyhow::Error::from)
@@ -366,6 +407,7 @@ pub async fn download_all_favorites(
     app: AppHandle,
     folder_id: Option<i64>,
     session_epoch: u64,
+    expected_root: std::path::PathBuf,
 ) -> CommandResult<()> {
     ensure_download_allowed(&app, "下载收藏夹失败")?;
     let _single_flight = SingleFlightGuard::acquire(&DOWNLOAD_ALL_FAVORITES_RUNNING)
@@ -373,8 +415,8 @@ pub async fn download_all_favorites(
     let config = app.get_config();
     let jm_client = app.get_jm_client().inner().clone();
     let mut batch_errors = Vec::new();
-    let default_cbz_mode = config.read().default_cbz_mode;
-    let expected_root = config.read().download_dir.clone();
+    let root = LibraryRoot::accept(&config, Some(&expected_root))
+        .map_err(|err| CommandError::from("下载收藏夹失败", err))?;
 
     let session = jm_client
         .require_session("下载收藏夹")
@@ -492,7 +534,7 @@ pub async fn download_all_favorites(
             &comic,
             &mut batch_errors,
             "批量创建收藏章节下载任务",
-            default_cbz_mode,
+            root.clone(),
             session.clone(),
             |total_chapters| {
                 let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {

@@ -740,7 +740,8 @@ impl DownloadTask {
     pub(crate) fn emit_download_task_create_event(&self) {
         let _guard = self.event_lock.lock();
         if let Some(snapshot) = self.download_manager.queue.update(self.snapshot()) {
-            let _ = DownloadTaskEvent::Create(snapshot).emit(&self.app);
+            let _ = DownloadTaskEvent::Create(snapshot.for_display(&self.settings.download_dir))
+                .emit(&self.app);
         }
     }
 }

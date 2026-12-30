@@ -116,7 +116,11 @@ async function run() {
   const runEpoch = store.sessionEpoch
   running.value = true
   try {
-    const result = await commands.downloadAllFavorites(props.folderId, runEpoch)
+    const result = await commands.downloadAllFavorites(
+      props.folderId,
+      runEpoch,
+      store.authoritativeConfig?.downloadDir ?? '',
+    )
     if (disposed || runEpoch !== store.sessionEpoch) {
       clearProgressMessages()
       return

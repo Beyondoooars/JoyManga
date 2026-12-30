@@ -98,7 +98,7 @@ const chapterInfos = computed<(ChapterInfo & { state: State })[]>(() => {
   }
 
   return pickedComic.chapterInfos.map((chapterInfo) => {
-    const progressData = store.progresses.get(chapterInfo.chapterId)
+    const progressData = store.libraryProgresses.get(chapterInfo.chapterId)
     if (progressData === undefined) {
       return {
         ...chapterInfo,
@@ -199,35 +199,28 @@ async function downloadChapters() {
   if (chapterIdsToDownload.length === 0) {
     return
   }
-  const rootEpoch = store.downloadedLibraryResetEpoch
-  const taskComic = { ...comic, localCoverData: null }
+  const expectedRoot = store.authoritativeConfig?.downloadDir
+  if (!expectedRoot || store.pickedComicLibraryEpoch !== store.downloadedLibraryResetEpoch) {
+    message.warning('书库已切换，请刷新章节后重试')
+    return
+  }
   downloadingSelected.value = true
-  let failedCount = 0
-  let submittedCount = 0
   try {
-    for (const chapterId of chapterIdsToDownload) {
-      if (store.downloadedLibraryResetEpoch !== rootEpoch) {
-        break
-      }
-      try {
-        const result = await commands.createDownloadTask(taskComic, chapterId, 'merge')
-        if (result.status === 'error') {
-          failedCount += 1
-          console.error(result.error)
-        } else {
-          submittedCount += 1
-        }
-      } catch (error) {
-        failedCount += 1
-        console.error(error)
-      }
+    const result = await commands.createDownloadTasks(
+      { ...comic, localCoverData: null },
+      chapterIdsToDownload,
+      expectedRoot,
+    )
+    if (result.status === 'error') {
+      message.error(formatCommandError(result.error))
+      return
     }
-
-    if (failedCount > 0) {
-      message.warning(`有 ${failedCount} 个章节未能加入下载队列，请查看日志`)
-    } else if (submittedCount > 0) {
-      message.success(`已将 ${submittedCount} 个章节加入下载队列`)
-    }
+    const { created, skipped, failed } = result.data
+    const summary = [`已加入 ${created} 话`, skipped ? `跳过 ${skipped} 话` : ''].filter(Boolean).join('，')
+    if (failed.length > 0) message.warning(`${summary}，${failed.length} 话失败：${failed[0][1]}`)
+    else message.success(summary)
+  } catch (error) {
+    message.error(`创建下载任务失败：${getErrorMessage(error)}`)
   } finally {
     downloadingSelected.value = false
   }

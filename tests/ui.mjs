@@ -1,9 +1,12 @@
 // 仅通过 /tests/ui.html 加载；所有 IPC 都在内存中模拟，不读写真实账号或下载文件。
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { version as appVersion } from '../package.json'
 import { useStore } from '../src/store.ts'
 import '../src/styles.css'
 
+const versionTag = `v${appVersion}`
+const releaseUrl = `https://github.com/Beyondoooars/JoyManga/releases/tag/${versionTag}`
 const query = new URLSearchParams(location.search)
 const externalOpenMode = query.get('external-open')
 const searchFilterMock = query.get('search-filter-fixture') === '1'
@@ -22,10 +25,10 @@ window.fetch = (input, init) => {
     return Promise.resolve(
       new Response(
         JSON.stringify({
-          tag_name: 'v0.3.33',
-          name: 'v0.3.33',
+          tag_name: versionTag,
+          name: versionTag,
           body: '',
-          html_url: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.3.33',
+          html_url: releaseUrl,
           assets: [],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -133,12 +136,13 @@ comics.forEach((comic, index) => {
   comic.localCoverData = mockImage(comic.name, index)
 })
 let revision = 3
+const transferComic = (comic) => ({ id: comic.id, name: comic.name, comicDownloadDir: config.downloadDir })
 const tasks = [
   {
     taskId: 'failed',
     revision: 1,
     state: 'Failed',
-    comic: comics[0],
+    comic: transferComic(comics[0]),
     chapterInfo: comics[0].chapterInfos[0],
     downloadedImgCount: 2,
     totalImgCount: 5,
@@ -160,7 +164,7 @@ const tasks = [
     taskId: 'paused',
     revision: 2,
     state: 'Paused',
-    comic: comics[1],
+    comic: transferComic(comics[1]),
     chapterInfo: comics[1].chapterInfos[0],
     downloadedImgCount: 0,
     totalImgCount: 0,
@@ -254,6 +258,7 @@ window.__uiFixtureSetNetwork = ({ vpn, metered, networkKey } = {}) => {
 const pendingExternalFiles = []
 let externalFileId = 0
 let externalOpenReady = false
+let externalPageId = null
 let allFilesAccess = !androidStorageMock || externalOpenMode === 'manual'
 const externalOpenTrace = []
 window.__uiFixtureExternalOpenTrace = externalOpenTrace
@@ -299,7 +304,10 @@ window.__uiFixtureChangeLibrary = (downloadDir, notify = true) => {
   config.revision++
   if (notify) emitEvent('config-changed-event', { config: structuredClone(config) })
 }
-const dispatchExternalFile = (detail) => window.dispatchEvent(new CustomEvent('jm-open-file', { detail }))
+const dispatchExternalFile = (detail) =>
+  window.dispatchEvent(
+    new CustomEvent('jm-open-file', { cancelable: true, detail: { ...detail, pageId: externalPageId } }),
+  )
 window.__uiFixtureOpenFile = (name = 'travel.cbz') => {
   const id = `open-${++externalFileId}`
   const detail = { id, path: `/data/staging/${id}/${name}` }
@@ -361,9 +369,10 @@ if (!window.JmAndroid) {
       for (const detail of pendingExternalFiles.splice(0)) dispatchExternalFile(detail)
     },
     notifyOpenFileReadyForPage: (pageId) => {
+      externalPageId = pageId
       externalOpenReady = true
       externalOpenTrace.push({ action: 'ready', pageId })
-      for (const detail of pendingExternalFiles.splice(0)) dispatchExternalFile({ ...detail, pageId })
+      for (const detail of pendingExternalFiles.splice(0)) dispatchExternalFile(detail)
     },
     inactiveStagingBytes: () => 0,
     clearNativeCache: () => {},
@@ -470,12 +479,12 @@ window.__uiFixtureInvoke = async (command, args) => {
     }
     return removed
   }
-  if (command === 'plugin:app|version') return '0.4.0'
+  if (command === 'plugin:app|version') return appVersion
   if (command === 'fetch_latest_release')
     return {
-      tagName: 'v0.4.0',
+      tagName: versionTag,
       body: '',
-      htmlUrl: 'https://github.com/Beyondoooars/JoyManga/releases/tag/v0.4.0',
+      htmlUrl: releaseUrl,
       assets: [],
     }
   if (command === 'get_library_tags') return structuredClone(libraryTagsState)
@@ -518,6 +527,9 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'get_config') return structuredClone(config)
   if (command === 'initialize_android_storage') {
     const previousRoot = config.downloadDir
+    if (args.expectedRoot != null && args.expectedRoot !== previousRoot) {
+      return Promise.reject({ err_title: '更改书库失败', err_message: '当前书库已切换，请重新选择目录' })
+    }
     externalOpenTrace.push({ action: 'initialize', libraryDir: args.libraryDir })
     config.revision++
     config.downloadDir = args.libraryDir
@@ -861,9 +873,16 @@ window.__uiFixtureInvoke = async (command, args) => {
     return null
   }
   if (command === 'download_comic' || command === 'download_all_favorites') return null
-  if (command === 'create_download_task') {
+  if (command === 'create_download_tasks') {
+    for (const chapterId of args.chapterIds) {
+      await window.__uiFixtureInvoke('create_download_task', { ...args, chapterId })
+    }
+    return { created: args.chapterIds.length, skipped: 0, failed: [] }
+  }
+  if (command === 'create_download_task' || command === 'retry_download_task') {
     let task = tasks.find((item) => item.chapterInfo.chapterId === args.chapterId)
     if (task) {
+      task.taskId = 'task-' + args.chapterId + '-' + revision
       task.state = 'Pending'
       task.errorMessage = null
       task.stage = 'queued'
@@ -885,7 +904,7 @@ window.__uiFixtureInvoke = async (command, args) => {
         taskId: `task-${args.chapterId}`,
         revision: ++revision,
         state: 'Pending',
-        comic: structuredClone(sourceComic),
+        comic: transferComic(sourceComic),
         chapterInfo: structuredClone(chapterInfo),
         downloadedImgCount: 0,
         totalImgCount: 5,
@@ -902,7 +921,8 @@ window.__uiFixtureInvoke = async (command, args) => {
   }
   if (['pause_download_task', 'resume_download_task', 'cancel_download_task'].includes(command)) {
     const task = tasks.find((item) => item.chapterInfo.chapterId === args.chapterId)
-    if (!task) throw new Error('模拟任务不存在')
+    if (!task || task.taskId !== args.taskId || task.comic.comicDownloadDir !== config.downloadDir)
+      throw new Error('模拟任务已失效')
     task.state =
       command === 'cancel_download_task' ? 'Cancelled' : command === 'pause_download_task' ? 'Paused' : 'Pending'
     task.errorMessage = null

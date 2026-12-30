@@ -12,9 +12,8 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::config::ConfigStorage;
-use crate::download_queue::{
-    DownloadQueue, DownloadSettings, DownloadTaskSnapshot, StoredDownload,
-};
+use crate::config_updates::{write_guard, LibraryRoot};
+use crate::download_queue::{DownloadQueue, DownloadSettings, StoredDownload};
 use crate::download_scheduler::DownloadLimiter;
 use crate::events::DownloadTaskEvent;
 use crate::extensions::AppHandleExt;
@@ -49,11 +48,24 @@ pub struct DownloadManager {
     pub(crate) queue: Arc<DownloadQueue>,
 }
 
-#[derive(Default)]
-pub(crate) struct CreateDownloadTasksResult {
+#[derive(Default, Serialize, Type)]
+pub struct CreateDownloadTasksResult {
     pub created: usize,
     pub skipped: usize,
     pub failed: Vec<(i64, String)>,
+}
+
+impl CreateDownloadTasksResult {
+    pub(crate) fn require_one(self) -> anyhow::Result<()> {
+        if let Some((_, error)) = self.failed.into_iter().next() {
+            return Err(anyhow!(error));
+        }
+        anyhow::ensure!(
+            self.created == 1,
+            "该章节已有下载任务，可在传输页继续或取消后重试"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -128,11 +140,11 @@ impl DownloadManager {
         Ok(manager)
     }
 
-    pub fn snapshots(&self) -> Vec<DownloadTaskSnapshot> {
+    pub fn snapshots(&self) -> Vec<crate::download_queue::TransferSnapshot> {
         self.queue
             .entries()
             .into_iter()
-            .map(|entry| entry.snapshot)
+            .map(|entry| entry.snapshot.for_display(&entry.settings.download_dir))
             .collect()
     }
 
@@ -218,21 +230,23 @@ impl DownloadManager {
     /// 若均在排队（Pending）则取消第一个排队章节。
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn cancel_first_active_task(&self) -> bool {
-        let target_id = {
+        let target = {
             let tasks = self.download_tasks.read();
             let downloading = tasks.iter().find_map(|(&id, task)| {
-                (*task.state_sender.borrow() == DownloadTaskState::Downloading).then_some(id)
+                (*task.state_sender.borrow() == DownloadTaskState::Downloading)
+                    .then(|| (id, task.task_id.to_string()))
             });
             downloading.or_else(|| {
                 tasks.iter().find_map(|(&id, task)| {
-                    (*task.state_sender.borrow() == DownloadTaskState::Pending).then_some(id)
+                    (*task.state_sender.borrow() == DownloadTaskState::Pending)
+                        .then(|| (id, task.task_id.to_string()))
                 })
             })
         };
-        let Some(chapter_id) = target_id else {
+        let Some((chapter_id, task_id)) = target else {
             return false;
         };
-        match self.cancel_download_task(chapter_id) {
+        match self.cancel_download_task(chapter_id, &task_id) {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(chapter_id, %error, "原生 JNI 取消下载任务失败");
@@ -436,7 +450,11 @@ impl DownloadManager {
                 .extend([format!("{title}：{error:#}")]);
         }
         for snapshot in self.queue.update_many(failed) {
-            let _ = DownloadTaskEvent::Create(snapshot).emit(&self.app);
+            if let Some(stored) = self.queue.entry(snapshot.chapter_info.chapter_id) {
+                let _ =
+                    DownloadTaskEvent::Create(snapshot.for_display(&stored.settings.download_dir))
+                        .emit(&self.app);
+            }
         }
         if !deferred_comics.is_empty() {
             self.app
@@ -466,42 +484,34 @@ impl DownloadManager {
         Ok(())
     }
 
-    pub(crate) fn create_download_task_with_intent(
-        &self,
-        comic: Comic,
-        chapter_id: i64,
-        _cbz_mode: Option<crate::types::CbzMode>,
-    ) -> anyhow::Result<()> {
-        crate::network_state::with_download_permission(|| {
+    pub(crate) fn retry_download_task(&self, chapter_id: i64, task_id: &str) -> anyhow::Result<()> {
+        let root = LibraryRoot::accept(&self.app.get_config(), None)?;
+        let entry = self.queue.verified_entry(chapter_id, task_id, &root.path)?;
+        let result = crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
-            self.create_download_task_permitted(comic, chapter_id)
-        })
-    }
-
-    fn create_download_task_permitted(&self, comic: Comic, chapter_id: i64) -> anyhow::Result<()> {
-        let result = self.create_download_tasks_locked(comic, &[chapter_id], None)?;
-        if let Some((_, error)) = result.failed.first() {
-            Err(anyhow!(error.clone()))
-        } else if result.created == 0 {
-            Err(anyhow!("该章节已有下载任务，可在传输页继续或取消后重试"))
-        } else {
-            Ok(())
-        }
+            self.create_download_tasks_locked(
+                (*entry.snapshot.comic).clone(),
+                &[chapter_id],
+                &root,
+                None,
+                Some(task_id),
+            )
+        })?;
+        result.require_one()
     }
 
     pub(crate) fn create_download_tasks_with_intent(
         &self,
         comic: Comic,
         chapter_ids: &[i64],
-        _cbz_mode: Option<crate::types::CbzMode>,
-        _preserve_existing_intent: bool,
+        root: &LibraryRoot,
         session: Option<&crate::jm_client::SessionIdentity>,
     ) -> anyhow::Result<CreateDownloadTasksResult> {
         crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
-            self.create_download_tasks_locked(comic, chapter_ids, session)
+            self.create_download_tasks_locked(comic, chapter_ids, root, session, None)
         })
     }
 
@@ -509,11 +519,23 @@ impl DownloadManager {
         &self,
         comic: Comic,
         chapter_ids: &[i64],
+        root: &LibraryRoot,
         session: Option<&crate::jm_client::SessionIdentity>,
+        retry: Option<&str>,
     ) -> anyhow::Result<CreateDownloadTasksResult> {
         use DownloadTaskState::{Downloading, Paused, Pending};
         let mut result = CreateDownloadTasksResult::default();
         let mut tasks = self.download_tasks.write();
+        // 换根也要取得任务锁，故此处验证后直到入队都不会换书库。
+        root.verify(&self.app.get_config(), &write_guard())?;
+        if let Some(task_id) = retry {
+            let id = *chapter_ids.first().context("没有要重试的章节")?;
+            let saved = self.queue.verified_entry(id, task_id, &root.path)?;
+            anyhow::ensure!(
+                saved.snapshot.state == DownloadTaskState::Failed,
+                "仅能重试失败的任务"
+            );
+        }
         if let Some(state) = self
             .app
             .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
@@ -685,10 +707,14 @@ impl DownloadManager {
         }
     }
 
-    pub fn pause_download_task(&self, chapter_id: i64) -> anyhow::Result<()> {
-        let task = self
-            .download_tasks
-            .read()
+    pub fn pause_download_task(&self, chapter_id: i64, task_id: &str) -> anyhow::Result<()> {
+        let tasks = self.download_tasks.read();
+        self.queue.verified_entry(
+            chapter_id,
+            task_id,
+            &self.app.get_config().read().download_dir,
+        )?;
+        let task = tasks
             .get(&chapter_id)
             .cloned()
             .ok_or_else(|| anyhow!("未找到章节ID为`{chapter_id}`的下载任务"))?;
@@ -696,6 +722,7 @@ impl DownloadManager {
             DownloadTaskState::Paused,
             &[DownloadTaskState::Pending, DownloadTaskState::Downloading],
         );
+        drop(tasks);
         if paused {
             self.maybe_spawn_archive_finalize([task.comic.id]);
         }
@@ -722,12 +749,15 @@ impl DownloadManager {
         count
     }
 
-    pub fn resume_download_task(&self, chapter_id: i64) -> anyhow::Result<()> {
+    pub fn resume_download_task(&self, chapter_id: i64, task_id: &str) -> anyhow::Result<()> {
         crate::network_state::with_download_permission(|| {
             crate::network_state::download_allowed(self.app.get_config().read().download_only_wifi)
                 .map_err(anyhow::Error::msg)?;
             let mut tasks = self.download_tasks.write();
             let settings = DownloadSettings::from(&*self.app.get_config().read());
+            let saved = self
+                .queue
+                .verified_entry(chapter_id, task_id, &settings.download_dir)?;
             if let Some(task) = tasks.get(&chapter_id) {
                 task.settings.ensure_current_root(&settings.download_dir)?;
                 if let Some(state) = self
@@ -739,16 +769,9 @@ impl DownloadManager {
                 task.change_state(DownloadTaskState::Pending, &[DownloadTaskState::Paused]);
                 return Ok(());
             }
-            anyhow::ensure!(
-                !self.queue.foreign_unfinished(chapter_id, &settings),
-                "任务属于另一书库，请切回原目录后继续"
-            );
-            // 若此前因维护操作卸载过同目录的纯 Paused 内存任务，直接从持久化队列原身份重建唤醒。
-            if let Some(entry) = self.queue.entries().into_iter().find(|entry| {
-                entry.snapshot.chapter_info.chapter_id == chapter_id
-                    && entry.settings == settings
-                    && entry.snapshot.state == DownloadTaskState::Paused
-            }) {
+            // 维护操作可能卸载已暂停的内存任务，使用原来的持久化身份重建。
+            if saved.snapshot.state == DownloadTaskState::Paused {
+                let entry = saved;
                 if let Some(state) = self
                     .app
                     .try_state::<crate::archive_finalize::ArchiveFinalizeState>()
@@ -777,18 +800,27 @@ impl DownloadManager {
         })
     }
 
-    pub fn cancel_download_task(&self, chapter_id: i64) -> anyhow::Result<()> {
+    pub fn cancel_download_task(&self, chapter_id: i64, task_id: &str) -> anyhow::Result<()> {
         // 占有任务映射直到取消栅栏和清理完成，避免新任务复用同一章节临时目录。
         let tasks = self.download_tasks.write();
         let current_root = self.app.get_config().read().download_dir.clone();
+        let entry = self
+            .queue
+            .verified_entry(chapter_id, task_id, &current_root)?;
         if let Some(task) = tasks.get(&chapter_id) {
             Self::cancel_live_task(task, &current_root);
-        } else if let Some(entry) = self
-            .queue
-            .entries()
-            .into_iter()
-            .find(|entry| entry.snapshot.chapter_info.chapter_id == chapter_id)
-        {
+            anyhow::ensure!(
+                *task.state_sender.borrow() == DownloadTaskState::Cancelled,
+                "任务已进入提交阶段，未能取消"
+            );
+        } else {
+            anyhow::ensure!(
+                !matches!(
+                    entry.snapshot.state,
+                    DownloadTaskState::Completed | DownloadTaskState::Cancelled
+                ),
+                "任务已经结束"
+            );
             self.cancel_stored_task(entry, &current_root);
         }
         Ok(())
@@ -843,7 +875,8 @@ impl DownloadManager {
             if entry.settings.ensure_current_root(current_root).is_ok() {
                 cleanup_temp_download_dir(&snapshot.chapter_info, current_root);
             }
-            let _ = DownloadTaskEvent::Create(snapshot).emit(&self.app);
+            let _ = DownloadTaskEvent::Create(snapshot.for_display(&entry.settings.download_dir))
+                .emit(&self.app);
         }
     }
 
@@ -1187,7 +1220,7 @@ mod regression_tests {
                 settings: DownloadSettings {
                     download_dir: lib_root.clone(),
                 },
-                snapshot: DownloadTaskSnapshot {
+                snapshot: crate::download_queue::DownloadTaskSnapshot {
                     task_id: uuid::Uuid::new_v4().to_string(),
                     revision: 0,
                     state,

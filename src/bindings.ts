@@ -64,9 +64,15 @@ export const commands = {
   getDailyCheckIn: () => typedError<DailyCheckInState, CommandError>(__TAURI_INVOKE('get_daily_check_in')),
   dailyCheckIn: (sessionEpoch: number) =>
     typedError<DailyCheckInOutcome, CommandError>(__TAURI_INVOKE('daily_check_in', { sessionEpoch })),
-  createDownloadTask: (comic: Comic, chapterId: number, cbzMode: CbzMode | null) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('create_download_task', { comic, chapterId, cbzMode })),
-  getDownloadTasks: () => __TAURI_INVOKE<DownloadTaskSnapshot[]>('get_download_tasks'),
+  createDownloadTask: (comic: Comic, chapterId: number, cbzMode: CbzMode | null, expectedRoot: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('create_download_task', { comic, chapterId, cbzMode, expectedRoot })),
+  createDownloadTasks: (comic: Comic, chapterIds: number[], expectedRoot: string) =>
+    typedError<CreateDownloadTasksResult, CommandError>(
+      __TAURI_INVOKE('create_download_tasks', { comic, chapterIds, expectedRoot }),
+    ),
+  retryDownloadTask: (chapterId: number, taskId: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('retry_download_task', { chapterId, taskId })),
+  getDownloadTasks: () => __TAURI_INVOKE<DownloadTaskSnapshot<TransferComic>[]>('get_download_tasks'),
   getArchiveSnapshot: () => __TAURI_INVOKE<ComicArchiveSnapshot>('get_archive_snapshot'),
   getStartupNotices: () => __TAURI_INVOKE<string[]>('get_startup_notices'),
   /**
@@ -75,16 +81,16 @@ export const commands = {
    */
   promoteComicArchive: (comicId: number, cbzMode: CbzMode, expectedRoot: string) =>
     typedError<null, CommandError>(__TAURI_INVOKE('promote_comic_archive', { comicId, cbzMode, expectedRoot })),
-  pauseDownloadTask: (chapterId: number) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('pause_download_task', { chapterId })),
-  resumeDownloadTask: (chapterId: number) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('resume_download_task', { chapterId })),
-  cancelDownloadTask: (chapterId: number) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('cancel_download_task', { chapterId })),
-  downloadComic: (aid: number, cbzMode: CbzMode | null) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('download_comic', { aid, cbzMode })),
-  downloadAllFavorites: (folderId: number | null, sessionEpoch: number) =>
-    typedError<null, CommandError>(__TAURI_INVOKE('download_all_favorites', { folderId, sessionEpoch })),
+  pauseDownloadTask: (chapterId: number, taskId: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('pause_download_task', { chapterId, taskId })),
+  resumeDownloadTask: (chapterId: number, taskId: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('resume_download_task', { chapterId, taskId })),
+  cancelDownloadTask: (chapterId: number, taskId: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('cancel_download_task', { chapterId, taskId })),
+  downloadComic: (aid: number, cbzMode: CbzMode | null, expectedRoot: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('download_comic', { aid, cbzMode, expectedRoot })),
+  downloadAllFavorites: (folderId: number | null, sessionEpoch: number, expectedRoot: string) =>
+    typedError<null, CommandError>(__TAURI_INVOKE('download_all_favorites', { folderId, sessionEpoch, expectedRoot })),
   getDownloadedComics: () =>
     typedError<DownloadedLibrarySnapshot, CommandError>(__TAURI_INVOKE('get_downloaded_comics')),
   /**
@@ -443,6 +449,12 @@ export type ConfigChangedEvent = {
   config: Config
 }
 
+export type CreateDownloadTasksResult = {
+  created: number
+  skipped: number
+  failed: [number, string][]
+}
+
 /**
  *  一次签到的结果。成败以「签到前后已签天数是否增加」为准，
  *  服务端文案只作提示——官方 App 靠 `msg.includes(...)` 判断，文案一改就误判。
@@ -541,7 +553,7 @@ export type DownloadSpeedEvent = {
 }
 
 export type DownloadTaskEvent =
-  | { event: 'Create'; data: DownloadTaskSnapshot }
+  | { event: 'Create'; data: DownloadTaskSnapshot<TransferComic> }
   | {
       event: 'Update'
       data: {
@@ -921,6 +933,13 @@ export type TaskFailure = {
 
 /**  任务当前正在执行的步骤。与 `DownloadTaskState`（生命周期）互补，不互相替代。 */
 export type TaskStage = 'queued' | 'fetchMeta' | 'downloading' | 'verifying' | 'archiving' | 'done'
+
+/**  WebView 只需要显示信息。完整章节目录留在队列中供恢复和重试复用。 */
+export type TransferComic = {
+  id: number
+  name: string
+  comicDownloadDir: string
+}
 
 export type ValidatedDownloadDir = {
   canonicalPath: string
