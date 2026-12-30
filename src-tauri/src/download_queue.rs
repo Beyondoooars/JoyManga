@@ -169,8 +169,35 @@ fn active_queue_path(path: &Path) -> PathBuf {
     state_recovery::active_path_with(path, "download-queue", |bytes| parse_queue(bytes).is_ok())
 }
 
+/// 原生服务在 WebView 暂停时无法收到前端的批次结果。只追踪本次运行中实际
+/// 入队或恢复的章节，历史完成记录不能作为本轮成功的依据。
+#[derive(Default)]
+struct DownloadBatch {
+    active: std::collections::HashSet<i64>,
+    all_succeeded: bool,
+}
+
+impl DownloadBatch {
+    fn observe(&mut self, snapshot: &DownloadTaskSnapshot) {
+        let id = snapshot.chapter_info.chapter_id;
+        if matches!(
+            snapshot.state,
+            DownloadTaskState::Pending | DownloadTaskState::Downloading
+        ) {
+            if self.active.is_empty() {
+                self.all_succeeded = true;
+            }
+            self.active.insert(id);
+        } else if self.active.remove(&id) {
+            self.all_succeeded &=
+                snapshot.state == DownloadTaskState::Completed && snapshot.stage == TaskStage::Done;
+        }
+    }
+}
+
 #[derive(Default)]
 struct QueueState {
+    batch: DownloadBatch,
     revision: u64,
     entries: IndexMap<i64, StoredDownload>,
     mutation_seq: u64,
@@ -279,6 +306,7 @@ impl DownloadQueue {
         let mut state = self.state.lock();
         state.revision = candidate_revision;
         state.entries = candidate_entries;
+        state.batch = DownloadBatch::default();
         state.mutation_seq += 1;
         state.persisted_seq = state.mutation_seq;
         state.dirty = false;
@@ -381,6 +409,13 @@ impl DownloadQueue {
         Ok(entry)
     }
 
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn batch_completed(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_some_and(|state| state.batch.active.is_empty() && state.batch.all_succeeded)
+    }
+
     pub fn entries(&self) -> Vec<StoredDownload> {
         self.state.lock().entries.values().cloned().collect()
     }
@@ -432,6 +467,9 @@ impl DownloadQueue {
         self.write_queue_file(&file)?;
         let need_follow_up_flush = {
             let mut state = self.state.lock();
+            for snapshot in &snapshots {
+                state.batch.observe(snapshot);
+            }
             if state.mutation_seq == base_seq && state.revision == base_revision {
                 state.revision = candidate_revision;
                 state.entries = candidate_entries;
@@ -565,6 +603,9 @@ impl DownloadQueue {
             || entry.snapshot.failure != snapshot.failure
             || entry.snapshot.attempts != snapshot.attempts
             || entry.snapshot.image_failures != snapshot.image_failures;
+        if entry.snapshot.state != snapshot.state {
+            state.batch.observe(&snapshot);
+        }
         state.revision += 1;
         snapshot.revision = state.revision;
         state
@@ -715,6 +756,35 @@ mod tests {
                 download_dir: PathBuf::from("downloads"),
             },
         }
+    }
+
+    #[test]
+    fn native_batch_needs_confirmed_success_for_every_active_task() {
+        use DownloadTaskState::{Cancelled, Completed, Downloading, Failed, Paused, Pending};
+        let root = std::env::temp_dir().join(format!("jm-batch-{}", uuid::Uuid::new_v4()));
+        let path = root.join("queue.json");
+        let queue = DownloadQueue::load(path.clone()).unwrap();
+        assert!(!queue.batch_completed());
+        for (id, terminal) in [(1, Failed), (3, Paused), (5, Cancelled), (7, Completed)] {
+            let mut tasks = queue
+                .insert_many(vec![entry(id, Downloading), entry(id + 1, Pending)], false)
+                .unwrap();
+            assert!(!queue.batch_completed());
+            tasks[0].state = terminal;
+            if terminal == Completed {
+                tasks[0].stage = TaskStage::Done;
+            }
+            queue.update(tasks[0].clone()).unwrap();
+            assert!(!queue.batch_completed());
+            tasks[1].state = Completed;
+            tasks[1].stage = TaskStage::Done;
+            queue.update(tasks[1].clone()).unwrap();
+            assert_eq!(queue.batch_completed(), terminal == Completed);
+        }
+        assert!(!DownloadQueue::load(path).unwrap().batch_completed());
+        queue.replace_entries(vec![]).unwrap();
+        assert!(!queue.batch_completed());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -158,6 +158,21 @@ pub extern "system" fn Java_com_joymanga_app_NativeRuntimeBridge_nativeActiveDow
 
 #[cfg(target_os = "android")]
 #[no_mangle]
+pub extern "system" fn Java_com_joymanga_app_NativeRuntimeBridge_nativeDownloadBatchCompleted(
+    _env: *mut core::ffi::c_void,
+    _class: *mut core::ffi::c_void,
+) -> u8 {
+    let Some(app) = crate::global_app_handle() else {
+        return 0;
+    };
+    let Some(manager) = app.try_state::<crate::download_manager::DownloadManager>() else {
+        return 0;
+    };
+    u8::from(manager.queue.batch_completed())
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
 pub extern "system" fn Java_com_joymanga_app_NativeRuntimeBridge_nativeCancelCurrentDownload(
     _env: *mut core::ffi::c_void,
     _class: *mut core::ffi::c_void,

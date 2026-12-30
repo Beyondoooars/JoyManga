@@ -89,14 +89,7 @@ internal object AndroidDownloadNotifications {
             DownloadStatusState.Change.STOPPED -> stopOngoing(context)
             DownloadStatusState.Change.COMPLETED -> {
                 stopOngoing(context)
-                postNotification(context, DONE_ID) {
-                    notificationBuilder(context)
-                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                        .setContentTitle("下载完成")
-                        .setContentText("点击查看下载与传输")
-                        .setAutoCancel(true)
-                        .build()
-                }
+                postCompletion(context)
             }
         }
         if (progress != null && mainActivityState.foreground) requestPermissionIfNeeded(activity)
@@ -108,19 +101,21 @@ internal object AndroidDownloadNotifications {
         stopOngoing(context)
     }
 
-    /** 锁屏/后台期间由 DownloadService 看门狗检测到全部在途下载结束：收敛前台服务并补发完成通知。 */
-    fun completeFromBackground(context: Context) {
-        val hadActiveProgress = progress != null
+    /** 归零也可能是失败、暂停或取消。只有 Rust 确认整批完成时才补发通知。 */
+    fun finishFromBackground(context: Context, confirmed: Boolean) {
+        val change = state.update(0, "", 0, 0, notifyCompleted = confirmed)
         clear(context)
-        if (hadActiveProgress) {
-            postNotification(context, DONE_ID) {
-                notificationBuilder(context)
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle("下载完成")
-                    .setContentText("点击查看下载与传输")
-                    .setAutoCancel(true)
-                    .build()
-            }
+        if (change == DownloadStatusState.Change.COMPLETED) postCompletion(context)
+    }
+
+    private fun postCompletion(context: Context) {
+        postNotification(context, DONE_ID) {
+            notificationBuilder(context)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("下载完成")
+                .setContentText("点击查看下载与传输")
+                .setAutoCancel(true)
+                .build()
         }
     }
 

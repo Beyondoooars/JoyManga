@@ -27,6 +27,12 @@ internal object NativeRuntimeBridge {
         -1
     }
 
+    fun downloadBatchCompleted(): Boolean = try {
+        nativeDownloadBatchCompleted()
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
     fun cancelCurrentDownload(): Boolean = try {
         nativeCancelCurrentDownload()
     } catch (_: UnsatisfiedLinkError) {
@@ -44,6 +50,9 @@ internal object NativeRuntimeBridge {
 
     @JvmStatic
     private external fun nativeActiveDownloadCount(): Int
+
+    @JvmStatic
+    private external fun nativeDownloadBatchCompleted(): Boolean
 
     @JvmStatic
     private external fun nativeCancelCurrentDownload(): Boolean

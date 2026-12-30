@@ -47,7 +47,9 @@ class DownloadService : Service() {
                     consecutiveIdleChecks += 1
                     if (consecutiveIdleChecks >= 2) {
                         consecutiveIdleChecks = 0
-                        AndroidDownloadNotifications.completeFromBackground(applicationContext)
+                        AndroidDownloadNotifications.finishFromBackground(
+                            applicationContext, NativeRuntimeBridge.downloadBatchCompleted(),
+                        )
                         return
                     }
                 } else {
