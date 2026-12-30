@@ -106,6 +106,9 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
       - name: Setup Android SDK & NDK
         run: |
           set -euo pipefail
@@ -113,6 +116,30 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" "platforms;android-35" "build-tools;$BUILD_TOOLS_VERSION" "ndk;$NDK_VERSION"
+      # Gradle 脚本与 Kotlin 桥接代码含本机路径。用锁定的 crate 生成，不需要打包或签名。
+      - name: Generate Tauri and Wry Android sources
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          source ../scripts/android-toolchain.properties
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export NDK_HOME="$ndk" ANDROID_NDK_HOME="$ndk" ANDROID_NDK_ROOT="$ndk"
+          export CC_aarch64_linux_android="$toolchain/aarch64-linux-android${MIN_SDK}-clang"
+          export CXX_aarch64_linux_android="$toolchain/aarch64-linux-android${MIN_SDK}-clang++"
+          export AR_aarch64_linux_android="$toolchain/llvm-ar"
+          export RANLIB_aarch64_linux_android="$toolchain/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/gen/android"
+          export WRY_ANDROID_PACKAGE="com.joymanga.app"
+          export WRY_ANDROID_LIBRARY="joymanga_lib"
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$TAURI_ANDROID_PROJECT_PATH/app/src/main/java/${WRY_ANDROID_PACKAGE//./\/}/generated"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          cargo check --locked --lib --target aarch64-linux-android
+          test -s "$TAURI_ANDROID_PROJECT_PATH/tauri.settings.gradle"
+          test -s "$TAURI_ANDROID_PROJECT_PATH/app/tauri.build.gradle.kts"
+          test -s "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR/TauriActivity.kt"
+          test -s "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR/WryActivity.kt"
       - name: Run Android Kotlin JVM Unit Tests
         working-directory: src-tauri/gen/android
         run: |
