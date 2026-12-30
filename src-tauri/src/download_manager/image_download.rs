@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{ensure, Context};
 use bytes::Bytes;
-use image::{AnimationDecoder, ImageDecoder, ImageFormat};
+use image::ImageFormat;
 use parking_lot::Mutex;
 use tauri::AppHandle;
 use tokio::sync::watch;
@@ -417,23 +417,7 @@ fn verify_page(path: &Path, bytes: &[u8]) -> anyhow::Result<VerifiedPage> {
         ImageFormat::from_path(path).ok() == Some(format),
         "图片扩展名与实际格式不匹配"
     );
-    match format {
-        ImageFormat::Png => image_data::verify_png_pixels(bytes)?,
-        ImageFormat::WebP => image_data::verify_webp_pixels(bytes)?,
-        ImageFormat::Gif => {
-            image_data::validate_image(bytes)?;
-            let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
-            decoder.set_limits(image_data::image_decode_limits())?;
-            let mut frames = decoder.into_frames();
-            frames.next().context("GIF 缺少图帧")??;
-            for frame in frames {
-                frame?;
-            }
-        }
-        _ => {
-            decode_image_limited(bytes)?;
-        }
-    }
+    image_data::verify_pixels(bytes, format)?;
     VerifiedPage::from_encoded(path.to_path_buf(), bytes)
 }
 

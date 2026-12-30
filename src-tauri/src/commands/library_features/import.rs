@@ -6,7 +6,8 @@ use parking_lot::RwLock;
 use tauri::{AppHandle, Manager};
 
 use crate::config::Config;
-use crate::config_updates::{write_guard, ConfigWriteGuard};
+use crate::config_updates::write_guard;
+pub(super) use crate::config_updates::LibraryRoot as ImportRoot;
 use crate::errors::{CommandError, CommandResult};
 use crate::events::LibraryImportsCommittedEvent;
 use crate::extensions::{AppHandleExt, PathIsCbz, PathIsImg};
@@ -40,35 +41,6 @@ enum ImportOutcome {
     RegisteredCopy(crate::library_catalog::RegisteredCbz, FileFingerprint),
     RegisterPath(PathBuf, FileFingerprint),
     Skipped,
-}
-
-pub(super) struct ImportRoot {
-    path: PathBuf,
-    generation: u64,
-}
-
-impl ImportRoot {
-    pub(super) fn accept(config: &RwLock<Config>, expected: Option<&Path>) -> anyhow::Result<Self> {
-        let guard = write_guard();
-        let path = config.read().download_dir.clone();
-        ensure!(
-            expected.is_none_or(|expected| expected == path),
-            "书库位置已变化，请重新选择文件"
-        );
-        Ok(Self {
-            path,
-            generation: guard.library_root_generation(),
-        })
-    }
-
-    fn verify(&self, config: &RwLock<Config>, guard: &ConfigWriteGuard) -> anyhow::Result<()> {
-        ensure!(
-            self.generation == guard.library_root_generation()
-                && config.read().download_dir == self.path,
-            "书库位置已变化，请重新选择文件"
-        );
-        Ok(())
-    }
 }
 
 type PreparedImport = (PathBuf, anyhow::Result<ImportOutcome>);
@@ -645,19 +617,36 @@ pub(super) fn validate_batch(paths: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn find_folder_contents(source: &Path) -> anyhow::Result<(Vec<PathBuf>, bool)> {
-    let mut files = Vec::new();
-    let mut has_image_pages = false;
-    for entry in walkdir::WalkDir::new(source)
+// 与 AndroidStorageHelper.copyTree 共用十层子目录上限，文件允许在第十层内。
+fn folder_entries(source: &Path) -> impl Iterator<Item = anyhow::Result<walkdir::DirEntry>> {
+    walkdir::WalkDir::new(source)
+        .sort_by_file_name()
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
         })
-    {
-        let entry = entry.context("读取导入文件夹失败")?;
-        has_image_pages |=
-            entry.depth() <= 2 && entry.file_type().is_file() && entry.path().is_img();
+        .map(|entry| {
+            let entry = entry.context("读取导入文件夹失败")?;
+            ensure!(
+                !entry.path_is_symlink(),
+                "导入目录包含链接，请选择普通文件夹"
+            );
+            ensure!(
+                !entry.file_type().is_dir() || entry.depth() <= 10,
+                "目录层级过深：{}",
+                entry.path().display()
+            );
+            Ok(entry)
+        })
+}
+
+fn find_folder_contents(source: &Path) -> anyhow::Result<(Vec<PathBuf>, bool)> {
+    let mut files = Vec::new();
+    let mut has_image_pages = false;
+    for entry in folder_entries(source) {
+        let entry = entry?;
+        has_image_pages |= entry.file_type().is_file() && entry.path().is_img();
         if entry.file_type().is_file() && entry.path().is_cbz() {
             ensure!(files.len() < MAX_PAGES, "单次最多导入 10000 个 CBZ 文件");
             files.push(entry.into_path());
@@ -2035,6 +2024,102 @@ mod tests {
         assert!(old_dir.join("元数据.json").is_file());
         assert!(source.join("chapter2/1.png").is_file());
         assert_eq!(num_pages(test.comic(content_id(&archive))), 1);
+    }
+
+    #[test]
+    fn nested_images_are_readable_in_natural_order_and_reimport_is_idempotent() {
+        let test = TestLibrary::new();
+        let source = test.root.join("collection");
+        for name in ["Book/Ch10", "Book/Ch2", "Volume/Ch2"] {
+            let chapter = source.join(name);
+            std::fs::create_dir_all(&chapter).unwrap();
+            std::fs::write(chapter.join("page.png"), png()).unwrap();
+        }
+        std::fs::write(source.join("cover.png"), png()).unwrap();
+        std::fs::write(source.join("Book/Ch2/page2.png"), png()).unwrap();
+        let archive = source.join("Book/other.cbz");
+        write_cbz(&archive, "standalone.png");
+        let first = test.import(&[&source]);
+        assert!(first.errors.is_empty(), "{:?}", first.errors);
+        assert_eq!((first.imported, first.skipped), (2, 0));
+        let book = test.comic(first.comic_ids[0]);
+        let chapters: Vec<_> = book
+            .chapter_infos
+            .iter()
+            .map(|chapter| {
+                let pages = chapter_reader_data_from_comic(book.clone(), chapter.chapter_id)
+                    .unwrap()
+                    .total_images;
+                (chapter.chapter_title.as_str(), pages)
+            })
+            .collect();
+        assert_eq!(
+            chapters,
+            [
+                ("第1话 collection", 1),
+                ("第2话 Book · Ch2", 2),
+                ("第3话 Book · Ch10", 1),
+                ("第4话 Volume · Ch2", 1),
+            ]
+        );
+        assert_eq!(num_pages(test.comic(content_id(&archive))), 1);
+        let repeat = test.import(&[&source]);
+        assert!(repeat.errors.is_empty(), "{:?}", repeat.errors);
+        assert_eq!((repeat.imported, repeat.skipped), (0, 2));
+        assert_eq!(repeat.comic_ids, first.comic_ids);
+    }
+
+    #[test]
+    fn rejects_empty_text_and_truncated_pages_before_publication() {
+        let test = TestLibrary::new();
+        let empty = test.root.join("empty.cbz");
+        let text = test.root.join("text.cbz");
+        let truncated = test.root.join("truncated.cbz");
+        let valid = test.root.join("valid.cbz");
+        let partial = png();
+        for (path, bytes) in [
+            (&empty, &b""[..]),
+            (&text, &b"not an image"[..]),
+            (&truncated, &partial[..partial.len() - 16]),
+        ] {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("001.png", options).unwrap();
+            zip.write_all(&png()).unwrap();
+            zip.start_file("002.png", options).unwrap();
+            zip.write_all(bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        write_cbz(&valid, "page.png");
+        let images = test.root.join("loose");
+        std::fs::create_dir(&images).unwrap();
+        std::fs::write(images.join("002.png"), b"").unwrap();
+        for expected in [(1, 0), (0, 1)] {
+            let report = test.import(&[&empty, &text, &truncated, &images, &valid]);
+            assert_eq!(
+                (report.imported, report.skipped),
+                expected,
+                "{:?}",
+                report.errors
+            );
+            assert_eq!(report.errors.len(), 4);
+            assert!(
+                report
+                    .errors
+                    .iter()
+                    .all(|message| message.contains("002.png")),
+                "{:?}",
+                report.errors
+            );
+            assert_eq!(report.comic_ids, [content_id(&valid)]);
+            assert_eq!(num_pages(test.comic(report.comic_ids[0])), 1);
+            assert_eq!(
+                std::fs::read_dir(test.library.join("本地导入"))
+                    .unwrap()
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

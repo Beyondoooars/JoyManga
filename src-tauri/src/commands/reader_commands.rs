@@ -8,7 +8,6 @@ use tauri::AppHandle;
 use crate::errors::{CommandError, CommandResult};
 use crate::extensions::{mime_for_image, AppHandleExt};
 use crate::types::Comic;
-use crate::utils;
 
 struct CachedArchive {
     path: PathBuf,
@@ -183,34 +182,15 @@ pub(crate) fn chapter_reader_data_from_comic(
                 .context(format!("解析章节CBZ文件`{}`失败", chapter_target.display()))
                 .map_err(|err| CommandError::from("读取章节图片失败", err))?;
 
-            let mut img_names = crate::comic_scanner::image_entry_names(&mut archive);
-
-            // 独立章节文件直接使用全部页面；整本合并归档按话切片，只显示本章的页面。
-            let is_own_chapter_file =
-                crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)
-                    .ok()
-                    .flatten()
-                    == Some((comic.id, chapter_id));
-            let img_names = if is_own_chapter_file {
-                img_names.sort_by(|a, b| utils::natural_cmp(a, b));
-                img_names
-            } else {
-                let slice_order = crate::comic_scanner::read_merged_chapter_orders_from_archive(
-                    &mut archive,
-                    comic.id,
-                )
-                .get(&chapter_id)
-                .copied()
-                .unwrap_or(current_chapter.order);
-                crate::comic_scanner::select_archive_chapter_pages(
-                    &mut archive,
-                    &img_names,
-                    slice_order,
-                )
-                .ok_or_else(|| {
-                    CommandError::from("读取章节失败", anyhow!("归档中没有该章节的页面"))
-                })?
-            };
+            let names = crate::comic_scanner::image_entry_names(&mut archive);
+            let shared = sorted_chapters.iter().any(|chapter| {
+                chapter.chapter_id != chapter_id
+                    && chapter.chapter_download_dir.as_ref() == Some(chapter_target)
+            });
+            let img_names =
+                crate::comic_scanner::ArchiveChapters::inspect(&mut archive, comic.id, shared)
+                    .and_then(|index| index.pages(&mut archive, &names, comic.id, current_chapter))
+                    .map_err(|err| CommandError::from("读取章节失败", err))?;
 
             // 尺寸必须在把 img_names 挪走之前取：优先命中原归档自带的 pages.json，
             // 其次磁盘指纹缓存（导入/旧版书库免重读），最后现读文件头。

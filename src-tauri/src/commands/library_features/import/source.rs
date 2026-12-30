@@ -6,7 +6,7 @@ use anyhow::{ensure, Context};
 
 use crate::comic_scanner::{collect_page_images, inspect_cbz_chapters, is_page_image};
 use crate::extensions::PathIsImg;
-use crate::image_data::MAX_PAGE_BYTES;
+use crate::image_data::{self, MAX_PAGE_BYTES};
 use crate::types::{ChapterInfo, Comic, ComicInfo};
 use crate::utils;
 
@@ -141,20 +141,6 @@ impl StagedImport {
     }
 }
 
-fn sorted_files(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        ensure!(
-            !entry.file_type()?.is_symlink(),
-            "导入目录包含链接，请选择普通文件夹"
-        );
-        files.push(entry.path());
-    }
-    files.sort_by(|a, b| utils::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
-    Ok(files)
-}
-
 fn fingerprint_to_id(fingerprint: md5::Context) -> anyhow::Result<i64> {
     let key = format!("{:x}", fingerprint.finalize());
     Ok(-i64::from_str_radix(&key[..13], 16)?.max(1))
@@ -185,46 +171,63 @@ pub(in crate::commands::library_features) fn copy_archive_with_content_id(
     fingerprint_to_id(fingerprint)
 }
 
-fn image_folder_id(source: &Path) -> anyhow::Result<i64> {
+struct ImageChapter {
+    directory: PathBuf,
+    pages: Vec<(PathBuf, Fingerprint)>,
+}
+
+fn verify_image(reader: impl Read, size: u64) -> anyhow::Result<Vec<u8>> {
+    let bytes = image_data::read_limited(reader, size, MAX_PAGE_BYTES)?;
+    ensure!(bytes.len() as u64 == size, "图片大小与记录不一致");
+    image_data::verify_pixels(&bytes, image::guess_format(&bytes)?)?;
+    Ok(bytes)
+}
+
+fn image_folder(source: &Path) -> anyhow::Result<(i64, Vec<ImageChapter>)> {
     let mut fingerprint = md5::Context::new();
-    let mut has_root_pages = false;
-    let mut has_chapter_pages = false;
-    for entry in walkdir::WalkDir::new(source)
-        .max_depth(2)
-        .follow_links(false)
-        .sort_by_file_name()
-        .into_iter()
-    {
+    let mut groups = std::collections::BTreeMap::new();
+    // 保留旧版按文件名遍历的编号算法。显示顺序另按目录和页码自然排序。
+    for entry in super::folder_entries(source) {
         let entry = entry?;
-        ensure!(!entry.file_type().is_symlink(), "源目录包含链接");
-        if entry.file_type().is_file() && entry.path().is_img() {
-            has_root_pages |= entry.depth() == 1;
-            has_chapter_pages |= entry.depth() == 2;
-            let metadata = entry.metadata()?;
-            fingerprint.consume(
-                entry
-                    .path()
-                    .strip_prefix(source)?
-                    .to_string_lossy()
-                    .as_bytes(),
-            );
-            ensure!(metadata.len() <= MAX_CBZ_IMPORT_BYTES, "导入文件过大");
-            let mut file = std::fs::File::open(entry.path())?;
-            let mut buffer = [0_u8; 65536];
-            loop {
-                let count = file.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                fingerprint.consume(&buffer[..count]);
-            }
+        if !entry.file_type().is_file() || !entry.path().is_img() {
+            continue;
         }
+        let image = entry.into_path();
+        let dir = image.parent().context("图片没有父目录")?;
+        let group = groups
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| ImageChapter {
+                directory: dir.to_path_buf(),
+                pages: Vec::new(),
+            });
+        ensure!(group.pages.len() < MAX_PAGES, "单章图片过多");
+        let file = std::fs::File::open(&image)?;
+        let bytes = verify_image(&file, file.metadata()?.len())
+            .with_context(|| format!("图片无法读取：{}", image.display()))?;
+        fingerprint.consume(image.strip_prefix(source)?.to_string_lossy().as_bytes());
+        fingerprint.consume(&bytes);
+        let expected = Fingerprint::stream(&bytes[..], std::io::sink())?;
+        group.pages.push((image, expected));
+        ensure!(groups.len() <= 1_000, "章节文件夹超过 1000 个");
     }
-    if has_root_pages && has_chapter_pages {
+    ensure!(!groups.is_empty(), "未找到可导入的漫画页面");
+    if groups.contains_key(source) && groups.len() > 1 {
         // 旧版本也哈希了子目录，却只复制顶层图片。新布局必须能与旧的不完整副本共存。
         fingerprint.consume(b"\0JoyManga/mixed-image-chapters/v1");
     }
-    fingerprint_to_id(fingerprint)
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.sort_by(|a, b| {
+        utils::natural_cmp(
+            &a.directory.to_string_lossy(),
+            &b.directory.to_string_lossy(),
+        )
+    });
+    for group in &mut groups {
+        group
+            .pages
+            .sort_by(|a, b| utils::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy()));
+    }
+    Ok((fingerprint_to_id(fingerprint)?, groups))
 }
 
 pub(super) fn stage_cbz(source: &Path, download_dir: &Path) -> anyhow::Result<ImportOutcome> {
@@ -332,7 +335,7 @@ pub(super) fn stage_image_folder(
         }
     }
 
-    let id = image_folder_id(&source)?;
+    let (id, groups) = image_folder(&source)?;
     let mut staged = StagedImport {
         staging: StagingDir::new(download_dir)?,
         id,
@@ -355,38 +358,35 @@ pub(super) fn stage_image_folder(
         author: vec!["本地导入".into()],
         ..Comic::default()
     };
-    let children = sorted_files(&source)?;
-    let mut groups = Vec::new();
-    if children.iter().any(|path| path.is_file() && path.is_img()) {
-        groups.push(source.clone());
-    }
-    groups.extend(children.into_iter().filter(|path| path.is_dir()));
-    ensure!(
-        !groups.is_empty() && groups.len() <= 1_000,
-        "未找到图片或章节文件夹，或章节文件夹超过 1000 个"
-    );
     for group in groups {
         let order = i64::try_from(comic.chapter_infos.len() + 1)?;
-        let title = format!("第{order}话 {}", folder_title(&group).unwrap_or_default());
-        let images: Vec<_> = sorted_files(&group)?
-            .into_iter()
-            .filter(|path| path.is_file() && path.is_img())
-            .collect();
-        if images.is_empty() {
-            continue;
-        }
-        ensure!(images.len() <= MAX_PAGES, "单章图片过多");
+        let label = if group.directory == source {
+            comic.name.clone()
+        } else {
+            group
+                .directory
+                .strip_prefix(&source)?
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let title = format!("第{order}话 {label}");
         let chapter_dir = PathBuf::from(utils::filename_filter(&title));
         std::fs::create_dir(staged.staging.0.join(&chapter_dir))?;
-        for (index, image) in images.iter().enumerate() {
+        for (index, (image, expected)) in group.pages.iter().enumerate() {
+            let extension = image
+                .extension()
+                .context("图片缺少扩展名")?
+                .to_string_lossy();
+            let relative = chapter_dir.join(format!("{:04}.{extension}", index + 1));
+            let file = std::fs::File::open(image)?;
+            let dst = std::fs::File::create_new(staged.staging.0.join(&relative))?;
             ensure!(
-                std::fs::metadata(image)?.len() <= MAX_PAGE_BYTES,
-                "图片过大：{}",
+                Fingerprint::stream(file.take(expected.bytes + 1), dst)? == *expected,
+                "图片在导入过程中被修改：{}",
                 image.display()
             );
-            let extension = image.extension().unwrap().to_string_lossy();
-            let relative = chapter_dir.join(format!("{:04}.{extension}", index + 1));
-            std::fs::copy(image, staged.staging.0.join(&relative))?;
             staged.files.push(relative);
         }
         comic.chapter_infos.push(ChapterInfo {
@@ -486,7 +486,7 @@ fn validate_zip_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> anyhow:
     ensure!(zip.len() <= MAX_PAGES + 100, "压缩包条目过多");
     let mut pages = 0;
     for index in 0..zip.len() {
-        let entry = zip.by_index(index)?;
+        let mut entry = zip.by_index(index)?;
         ensure!(entry.size() <= MAX_PAGE_BYTES, "压缩包中的文件过大");
         ensure!(
             entry.enclosed_name().is_some(),
@@ -494,7 +494,10 @@ fn validate_zip_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> anyhow:
         );
         let entry_name = entry.name()?;
         if is_page_image(entry_name.as_ref()) {
-            ensure!(entry.size() <= MAX_PAGE_BYTES, "压缩包中的图片过大");
+            ensure!(pages < MAX_PAGES, "压缩包中的图片过多");
+            let name = entry_name.into_owned();
+            let size = entry.size();
+            verify_image(&mut entry, size).with_context(|| format!("图片无法读取：{name}"))?;
             pages += 1;
         }
     }

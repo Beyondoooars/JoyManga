@@ -29,6 +29,44 @@ pub fn write_guard() -> ConfigWriteGuard {
     )
 }
 
+/// 文件选择或网络请求开始时记录书库，持提交锁验证，避免 A → B → A 误用旧结果。
+#[derive(Clone)]
+pub(crate) struct LibraryRoot {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) generation: u64,
+}
+
+impl LibraryRoot {
+    pub(crate) fn accept(
+        config: &parking_lot::RwLock<Config>,
+        expected: Option<&std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        let guard = write_guard();
+        let path = config.read().download_dir.clone();
+        ensure!(
+            expected.is_none_or(|expected| expected == path),
+            "书库位置已变化，请重新选择"
+        );
+        Ok(Self {
+            path,
+            generation: guard.library_root_generation(),
+        })
+    }
+
+    pub(crate) fn verify(
+        &self,
+        config: &parking_lot::RwLock<Config>,
+        guard: &ConfigWriteGuard,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.generation == guard.library_root_generation()
+                && config.read().download_dir == self.path,
+            "书库位置已变化，请重新选择"
+        );
+        Ok(())
+    }
+}
+
 pub fn merge_config_changes(
     current: &Config,
     base: &Config,
@@ -127,6 +165,24 @@ mod tests {
         desired.api_domain_mode = crate::config::ApiDomainMode::Domain4;
         assert!(merge_config_changes(&current, &base, &desired).is_err());
     }
+    #[test]
+    fn library_root_rechecks_path_and_generation_at_commit() {
+        let config = parking_lot::RwLock::new(Config::default(std::path::Path::new("root")));
+        let path = config.read().download_dir.clone();
+        let original = LibraryRoot::accept(&config, Some(&path)).unwrap();
+        assert!(LibraryRoot::accept(&config, Some(std::path::Path::new("other"))).is_err());
+        let guard = write_guard();
+        let newer = LibraryRoot {
+            path: path.clone(),
+            generation: guard.library_root_generation().wrapping_add(1),
+        };
+        assert!(original.verify(&config, &guard).is_ok());
+        config.write().download_dir = "other".into();
+        assert!(original.verify(&config, &guard).is_err());
+        config.write().download_dir = path;
+        assert!(newer.verify(&config, &guard).is_err());
+    }
+
     #[test]
     fn library_dir_change_merges_cleanly() {
         let base = Config::default(std::path::Path::new("app"));

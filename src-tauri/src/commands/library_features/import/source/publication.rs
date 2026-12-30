@@ -606,17 +606,29 @@ fn cleanup_file(path: &Path) -> anyhow::Result<()> {
 }
 
 fn cleanup_empty_dir(path: &Path) -> anyhow::Result<()> {
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
-            ) =>
-        {
-            Ok(())
+    // Windows 上刚删除的文件有时会短暂留下 .tmp 项。仅重试删除空目录，
+    // 即使同名文件一直存在也不枚举删除，以免误删其他应用写入的内容。
+    const RETRY_MS: &[u64] = if cfg!(windows) {
+        &[1, 2, 4, 8, 16]
+    } else {
+        &[]
+    };
+    let mut delays = RETRY_MS.iter();
+    loop {
+        match fs::remove_dir(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                let Some(&delay) = delays.next() else {
+                    return Ok(());
+                };
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("回退导入目录 `{}` 失败", path.display()))
+            }
         }
-        Err(error) => Err(error).with_context(|| format!("回退导入目录 `{}` 失败", path.display())),
     }
 }
 
@@ -835,7 +847,9 @@ pub(crate) fn recover_interrupted_imports(root: &Path, records_path: &Path) -> a
             import_book_id(&path).filter(|_| entry.file_type().is_ok_and(|ty| ty.is_dir()))
         {
             if let Err(error) = recover_target(&path, id, &root, records_path) {
-                tracing::warn!(%error, path = %path.display(), "核对未完成的导入失败");
+                tracing::warn!(error = ?error, path = %path.display(), "核对未完成的导入失败");
+                #[cfg(test)]
+                eprintln!("恢复导入失败 {}：{error:#}", path.display());
             }
         }
     }
@@ -944,6 +958,18 @@ mod tests {
             set_pending_import_journal(&self.target, None);
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn cleanup_retries_never_remove_an_unowned_temporary_file() {
+        let fixture = Fixture::new();
+        let publication = fixture.reserve(false);
+        let foreign = fixture.target.join("ONE.CBZ.tmp");
+        fs::write(&foreign, b"foreign data").unwrap();
+        publication.rollback().unwrap();
+        assert_eq!(fs::read(foreign).unwrap(), b"foreign data");
+        assert!(fixture.target.is_dir());
+        assert!(!publication.journal.exists());
     }
 
     #[test]
@@ -1149,7 +1175,14 @@ mod tests {
             assert!(source.is_file() && destination.is_file());
             set_pending_import_journal(&fixture.target, None);
             recover_interrupted_imports(&fixture.root, &fixture.records).unwrap();
-            assert!(!fixture.target.exists());
+            assert!(
+                !fixture.target.exists(),
+                "回退 {name}（完整复制 {copied_in_full}）后目录仍在，日志存在 {}，剩余文件 {:?}",
+                publication.journal.exists(),
+                fs::read_dir(&fixture.target).map(|entries| entries
+                    .map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<Vec<_>>())
+            );
             assert!(!fixture.staging.exists());
             assert!(!publication.journal.exists());
         }

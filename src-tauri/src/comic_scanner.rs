@@ -365,6 +365,9 @@ pub(crate) fn from_cbz_with_cover(cbz_path: &Path, load_cover: bool) -> anyhow::
         && metadata_present
         && chapter_count >= 2
         && archive_has_chapter_layout(&archive);
+    if merged_full_book {
+        verify_chapter_layout(&archive, &comic.chapter_infos)?;
+    }
     for chapter in &mut comic.chapter_infos {
         chapter.chapter_download_dir = None;
         chapter.is_downloaded = None;
@@ -802,16 +805,19 @@ pub(crate) fn read_chapter_identity(path: &Path) -> anyhow::Result<Option<(i64, 
 pub(crate) fn read_chapter_identity_from_archive<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> anyhow::Result<Option<(i64, i64)>> {
-    let Some(mut entry) =
-        recognized_archive_data(archive.by_name("chapter.json").map_err(Into::into))?
-    else {
-        return Ok(None);
+    let mut entry = match archive.by_name("chapter.json") {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(error).context("无法核对章节身份"),
     };
     let size = entry.size();
     let bytes =
         crate::image_data::read_limited(&mut entry, size, crate::image_data::MAX_METADATA_BYTES)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(value["comicId"].as_i64().zip(value["chapterId"].as_i64()))
+    Ok(Some((
+        value["comicId"].as_i64().context("章节缺少漫画编号")?,
+        value["chapterId"].as_i64().context("章节缺少章节编号")?,
+    )))
 }
 
 /// 解析整本合并归档条目名中的话序号前缀，如 `[02] 第2话/0001.jpg` -> Some(2)。
@@ -836,16 +842,10 @@ pub(crate) fn bracket_order(entry_name: &str) -> Option<i64> {
 fn archive_has_chapter_layout<R: std::io::Read + std::io::Seek>(
     archive: &zip::ZipArchive<R>,
 ) -> bool {
-    let mut has_images = false;
-    for name in archive.file_names().filter_map(Result::ok) {
-        if is_page_image(&name) {
-            has_images = true;
-            if bracket_order(&name).is_none() {
-                return false;
-            }
-        }
-    }
-    has_images
+    archive
+        .file_names()
+        .filter_map(Result::ok)
+        .any(|name| is_page_image(&name) && bracket_order(&name).is_some())
 }
 
 /// 从归档的图片条目中选出指定话的页面。
@@ -931,38 +931,127 @@ pub(crate) fn read_merged_archive_identity(
     if !has_chapter_layout && comic.chapter_infos.len() != 1 {
         return Ok(None);
     }
+    drop(entry);
+    if has_chapter_layout {
+        verify_chapter_layout(&archive, &comic.chapter_infos)?;
+    }
     Ok(Some((comic.id, comic.chapter_infos)))
 }
 
-/// 从整本合并归档自身内嵌的 `元数据.json` 读取各 `chapter_id` 打包当时的 `order`，
-/// 避免线上增删/重排章节导致 `order` 偏移后按新 `order` 误切旧归档的 `[NN]` 目录。
-pub(crate) fn read_merged_chapter_orders_from_archive<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    expected_comic_id: i64,
-) -> HashMap<i64, i64> {
-    if archive.by_name("chapter.json").is_ok() {
-        return HashMap::new();
+/// 只有普通外部包才按目录序号兜底。已知作品的内嵌清单与当前章节冲突时必须停止。
+pub(crate) enum ArchiveChapters {
+    Standalone(i64, i64),
+    Declared(HashMap<i64, i64>),
+    External,
+}
+
+fn verify_chapter_layout<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+    chapters: &[ChapterInfo],
+) -> anyhow::Result<()> {
+    let mut orders = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    for chapter in chapters {
+        ensure!(
+            ids.insert(chapter.chapter_id) && orders.insert(chapter.order),
+            "归档中的章节编号或顺序重复"
+        );
     }
-    let Ok(mut entry) = archive.by_name("元数据.json") else {
-        return HashMap::new();
-    };
-    let size = entry.size();
-    let Ok(bytes) =
-        crate::image_data::read_limited(&mut entry, size, crate::image_data::MAX_METADATA_BYTES)
-    else {
-        return HashMap::new();
-    };
-    let Ok(comic) = serde_json::from_slice::<Comic>(&bytes) else {
-        return HashMap::new();
-    };
-    if comic.id != expected_comic_id {
-        return HashMap::new();
+    let mut present = std::collections::HashSet::new();
+    for name in archive.file_names() {
+        let name = name?;
+        if is_page_image(&name) {
+            present.insert(bracket_order(&name).context("整本归档混有未分话的页面")?);
+        }
     }
-    comic
-        .chapter_infos
-        .into_iter()
-        .map(|chapter| (chapter.chapter_id, chapter.order))
-        .collect()
+    ensure!(
+        !present.is_empty() && present == orders,
+        "归档的章节清单与实际页面不一致，已保留原文件"
+    );
+    Ok(())
+}
+
+impl ArchiveChapters {
+    pub(crate) fn inspect<R: Read + Seek>(
+        archive: &mut ZipArchive<R>,
+        comic_id: i64,
+        shared: bool,
+    ) -> anyhow::Result<Self> {
+        if let Some((owner, chapter)) = read_chapter_identity_from_archive(archive)? {
+            ensure!(!shared, "多话共用的归档已变为单话文件，请刷新书库");
+            return Ok(Self::Standalone(owner, chapter));
+        }
+        // 同一文件被多话引用时，单目录或平铺布局不能作为任意一话的回退来源。
+        if shared {
+            let mut orders = std::collections::HashSet::new();
+            for name in archive.file_names() {
+                let name = name?;
+                if is_page_image(&name) {
+                    orders
+                        .insert(bracket_order(&name).context("多话归档缺少分话目录，请刷新书库")?);
+                }
+            }
+            ensure!(orders.len() > 1, "多话归档已缺失章节，请刷新书库");
+        }
+        // 本地复制导入按内容分配负数 ID，原始 CBZ 中的在线 ID 与本地 ID 不同。
+        let embedded = read_embedded_comic_metadata(archive, |bytes| {
+            serde_json::from_slice::<Comic>(bytes).ok()
+        })?;
+        let Some(embedded) = embedded else {
+            ensure!(
+                comic_id < 0
+                    || !archive
+                        .file_names()
+                        .flatten()
+                        .any(|name| matches!(name.as_ref(), "元数据.json" | "metadata.json")),
+                "无法确认归档的作品身份"
+            );
+            return Ok(Self::External);
+        };
+        if comic_id < 0 && embedded.id != comic_id {
+            return Ok(Self::External);
+        }
+        if archive_has_chapter_layout(archive) {
+            verify_chapter_layout(archive, &embedded.chapter_infos)?;
+        }
+        ensure!(embedded.id == comic_id, "归档的作品身份已改变，请刷新书库");
+        // 老式单话 CBZ 可能包含多话清单并以平铺方式存放本章图片。
+        let orders: HashMap<_, _> = embedded
+            .chapter_infos
+            .iter()
+            .map(|ch| (ch.chapter_id, ch.order))
+            .collect();
+        ensure!(
+            orders.len() == embedded.chapter_infos.len(),
+            "归档的章节编号重复"
+        );
+        Ok(Self::Declared(orders))
+    }
+
+    pub(crate) fn pages<R: Read + Seek>(
+        &self,
+        archive: &mut ZipArchive<R>,
+        names: &[String],
+        comic_id: i64,
+        chapter: &ChapterInfo,
+    ) -> anyhow::Result<Vec<String>> {
+        let order = match self {
+            Self::Standalone(owner, id) => {
+                ensure!(
+                    comic_id < 0 || (*owner, *id) == (comic_id, chapter.chapter_id),
+                    "归档的作品或章节身份已改变，请刷新书库"
+                );
+                let mut pages = names.to_vec();
+                pages.sort_by(|a, b| utils::natural_cmp(a, b));
+                return Ok(pages);
+            }
+            Self::Declared(orders) => *orders
+                .get(&chapter.chapter_id)
+                .context("归档中没有当前章节编号，请刷新书库")?,
+            Self::External => chapter.order,
+        };
+        select_archive_chapter_pages(archive, names, order).context("归档中没有该章节的页面")
+    }
 }
 
 fn bracket_folder_title(entry_name: &str, order: i64) -> String {

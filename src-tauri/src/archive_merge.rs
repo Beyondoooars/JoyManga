@@ -21,7 +21,11 @@ impl Drop for TempFileCleanup {
     }
 }
 
-fn validate_merge_sources(comic: &Comic, chapters: &[&ChapterInfo]) -> anyhow::Result<()> {
+fn validate_merge_sources(
+    comic: &Comic,
+    chapters: &[&ChapterInfo],
+) -> anyhow::Result<HashSet<PathBuf>> {
+    let mut shared = HashSet::new();
     let mut ids = HashSet::new();
     let mut single_chapter_paths = HashSet::new();
     let mut identity_cache: std::collections::HashMap<PathBuf, Option<(i64, i64)>> =
@@ -58,7 +62,11 @@ fn validate_merge_sources(comic: &Comic, chapters: &[&ChapterInfo]) -> anyhow::R
                 }
                 Some(_) => return Err(anyhow!("章节文件的漫画或话数身份不匹配")),
                 // 无 chapter.json 的整本归档：允许同漫画的多个话按序切片引用同一文件
-                None => {}
+                None => {
+                    if !single_chapter_paths.insert(canonical.clone()) {
+                        shared.insert(canonical);
+                    }
+                }
             }
         } else {
             ensure!(
@@ -67,7 +75,7 @@ fn validate_merge_sources(comic: &Comic, chapters: &[&ChapterInfo]) -> anyhow::R
             );
         }
     }
-    Ok(())
+    Ok(shared)
 }
 
 fn validate_merge_target(
@@ -203,7 +211,7 @@ fn write_archive(
     check_root: impl FnOnce() -> anyhow::Result<()>,
     mut on_progress: impl FnMut(u32),
 ) -> anyhow::Result<()> {
-    validate_merge_sources(comic, downloaded_chapter_infos)?;
+    let shared_sources = validate_merge_sources(comic, downloaded_chapter_infos)?;
     match save_path.symlink_metadata() {
         Ok(_) => validate_merge_target(comic, downloaded_chapter_infos, save_path)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -251,8 +259,7 @@ fn write_archive(
     struct CachedSourceArchive {
         archive: zip::ZipArchive<std::fs::File>,
         all_img_names: Vec<String>,
-        identity: Option<(i64, i64)>,
-        archived_orders: std::collections::HashMap<i64, i64>,
+        chapters: crate::comic_scanner::ArchiveChapters,
         pages: std::collections::BTreeMap<String, crate::types::PageSize>,
     }
     let mut merged_page_sizes: std::collections::BTreeMap<String, crate::types::PageSize> =
@@ -297,29 +304,24 @@ fn write_archive(
                         all_img_names.push(name.into_owned());
                     }
                 }
-                let identity =
-                    crate::comic_scanner::read_chapter_identity_from_archive(&mut archive)?;
-                let archived_orders = if identity.is_some() {
-                    std::collections::HashMap::new()
-                } else {
-                    crate::comic_scanner::read_merged_chapter_orders_from_archive(
-                        &mut archive,
-                        comic.id,
-                    )
-                };
+                let shared = !shared_sources.is_empty()
+                    && shared_sources.contains(&chapter_download_dir.canonicalize()?);
+                let chapters =
+                    crate::comic_scanner::ArchiveChapters::inspect(&mut archive, comic.id, shared)
+                        .with_context(|| {
+                            format!("无法核验来源归档 {}", chapter_download_dir.display())
+                        })?;
                 let pages = crate::page_size::read_pages_entry(&mut archive);
                 let opened = CachedSourceArchive {
                     archive,
                     all_img_names,
-                    identity,
-                    archived_orders,
+                    chapters,
                     pages,
                 };
-                if let Some(identity) = identity {
-                    ensure!(
-                        identity == (comic.id, chapter_info.chapter_id),
-                        "章节来源身份已改变"
-                    );
+                if matches!(
+                    opened.chapters,
+                    crate::comic_scanner::ArchiveChapters::Standalone(..)
+                ) {
                     standalone = opened;
                     &mut standalone
                 } else {
@@ -329,32 +331,26 @@ fn write_archive(
                 }
             };
 
-            // 来源是独立章节文件时使用全部图片；来源是整本归档（无本章身份）时按源归档自身的
-            // 章节序号切片（避免服务端增删章节引发 order 偏移后切错话）。
-            let is_own_chapter_file = cached.identity == Some((comic.id, chapter_info.chapter_id));
-            let slice_order = cached
-                .archived_orders
-                .get(&chapter_info.chapter_id)
-                .copied()
-                .unwrap_or(chapter_info.order);
-            let mut img_names = if is_own_chapter_file {
-                cached.all_img_names.clone()
-            } else {
-                crate::comic_scanner::select_chapter_pages(&cached.all_img_names, slice_order)
-                    .with_context(|| {
-                        format!(
-                            "整本归档`{}`中找不到章节`{}`的页面",
-                            chapter_download_dir.display(),
-                            chapter_info.chapter_title
-                        )
-                    })?
-            };
+            let img_names = cached
+                .chapters
+                .pages(
+                    &mut cached.archive,
+                    &cached.all_img_names,
+                    comic.id,
+                    chapter_info,
+                )
+                .with_context(|| {
+                    format!(
+                        "无法读取来源归档 {} 中的章节 {}",
+                        chapter_download_dir.display(),
+                        chapter_info.chapter_id
+                    )
+                })?;
             ensure!(
                 !img_names.is_empty(),
                 "章节 {} 没有可归档的页面",
                 chapter_info.chapter_title
             );
-            img_names.sort_by(|a, b| utils::natural_cmp(a, b));
             total_pages += i64::try_from(img_names.len()).unwrap_or(0);
 
             for (page_idx, entry_name) in img_names.iter().enumerate() {

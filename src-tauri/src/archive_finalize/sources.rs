@@ -359,6 +359,100 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_or_replaced_sources_cannot_overwrite_a_good_book() -> anyhow::Result<()> {
+        use crate::commands::reader_commands::chapter_reader_data_from_comic;
+        use std::io::Read;
+
+        let temp = std::env::temp_dir().join(format!("jm-missing-page-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp)?;
+        let root = temp.canonicalize()?;
+        let target = root.join("书.cbz");
+        let copy = root.join("副本.cbz");
+        let new = root.join("3.cbz");
+        let book = Comic {
+            id: 101,
+            name: "书".into(),
+            chapter_infos: vec![
+                chapter(111, "一", 1, &copy),
+                chapter(112, "二", 2, &copy),
+                chapter(113, "三", 3, &new),
+            ],
+            ..Default::default()
+        };
+        make_merged_book(&target, 101, &[111, 112]);
+        make_chapter_cbz_with_page(&new, 101, 113, b"page-three");
+        let original = std::fs::read(&target)?;
+        let merge = || run_finalize(&root, &book, None, |_| Ok(()), || Ok(()), |_, _| {});
+        for (owner, ids) in [(202, vec![111, 112]), (101, vec![111, 333])] {
+            make_merged_book(&copy, owner, &ids);
+            assert!(chapter_reader_data_from_comic(book.clone(), 112).is_err());
+            assert!(merge().is_err());
+            assert_eq!(std::fs::read(&target)?, original);
+            assert!(new.exists());
+        }
+        // 整本源包被替换为仅含平铺页的旧格式时，也不能把同一页复制给两话。
+        for with_metadata in [true, false] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&copy)?);
+            let opts = zip::write::SimpleFileOptions::default();
+            if with_metadata {
+                let mut meta = book.clone();
+                meta.chapter_infos.truncate(2);
+                meta.sanitized_for_archive();
+                z.start_file("元数据.json", opts)?;
+                serde_json::to_writer(&mut z, &meta)?;
+            }
+            z.start_file("0001.png", opts)?;
+            z.write_all(b"flat-page")?;
+            z.finish()?;
+            assert!(chapter_reader_data_from_comic(book.clone(), 112).is_err());
+            assert!(merge().is_err());
+            assert_eq!(std::fs::read(&target)?, original);
+            assert!(new.exists());
+        }
+        let write_copy = |count: usize| -> anyhow::Result<()> {
+            let mut meta = book.clone();
+            meta.chapter_infos.truncate(2);
+            meta.sanitized_for_archive();
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&copy)?);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("元数据.json", opts)?;
+            serde_json::to_writer(&mut z, &meta)?;
+            for (index, content) in ["page-one", "page-two"].iter().take(count).enumerate() {
+                z.start_file(format!("[{:02}] chapter/0001.png", index + 1), opts)?;
+                z.write_all(content.as_bytes())?;
+            }
+            z.finish()?;
+            Ok(())
+        };
+        write_copy(1)?;
+        assert!(crate::comic_scanner::from_cbz_with_cover(&copy, false).is_err());
+        assert!(crate::comic_scanner::read_merged_archive_identity(&copy).is_err());
+        assert!(chapter_reader_data_from_comic(book.clone(), 112).is_err());
+        assert!(merge().is_err());
+        assert_eq!(std::fs::read(&target)?, original);
+        assert!(new.exists());
+
+        write_copy(2)?;
+        let result = merge()?;
+        assert_eq!(result.path, target);
+        let mut z = ZipArchive::new(File::open(&target)?)?;
+        for (order, title, contents) in [
+            (1, "一", "page-one"),
+            (2, "二", "page-two"),
+            (3, "三", "page-three"),
+        ] {
+            let mut data = String::new();
+            z.by_name(&format!("[{order:02}] {title}/0001.png"))?
+                .read_to_string(&mut data)?;
+            assert_eq!(data, contents);
+        }
+        drop(z);
+        assert!(!new.exists());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
     fn merged_target_prefers_comic_name_and_avoids_other_comics_files() {
         let root = std::env::temp_dir().join(format!("jm-target-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

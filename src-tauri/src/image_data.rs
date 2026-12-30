@@ -108,8 +108,31 @@ fn validate_dimensions(width: u32, height: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 在落盘前逐张解码，拒绝只有文件头、像素已损坏的页面。
+pub(crate) fn verify_pixels(bytes: &[u8], format: image::ImageFormat) -> anyhow::Result<()> {
+    use image::{AnimationDecoder, ImageDecoder, ImageFormat};
+    match format {
+        ImageFormat::Png => verify_png_pixels(bytes)?,
+        ImageFormat::WebP => verify_webp_pixels(bytes)?,
+        ImageFormat::Gif => {
+            validate_image(bytes)?;
+            let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
+            decoder.set_limits(image_decode_limits())?;
+            let mut frames = decoder.into_frames();
+            frames.next().context("GIF 缺少图帧")??;
+            for frame in frames {
+                frame?;
+            }
+        }
+        _ => {
+            decode_image_limited(bytes)?;
+        }
+    }
+    Ok(())
+}
+
 /// 逐帧复用原始像素缓冲，包含独立封面及 16 位 APNG。
-pub(crate) fn verify_png_pixels(bytes: &[u8]) -> anyhow::Result<()> {
+fn verify_png_pixels(bytes: &[u8]) -> anyhow::Result<()> {
     let limits = png::Limits {
         bytes: usize::try_from(MAX_DECODE_ALLOC_BYTES)?,
     };
@@ -129,7 +152,7 @@ pub(crate) fn verify_png_pixels(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn verify_webp_pixels(bytes: &[u8]) -> anyhow::Result<()> {
+fn verify_webp_pixels(bytes: &[u8]) -> anyhow::Result<()> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))?;
     let (width, height) = decoder.dimensions();
     validate_dimensions(width, height)?;
