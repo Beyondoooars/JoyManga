@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useDialog, useMessage } from 'naive-ui'
+import { JmButton, JmModal, useDialog, useMessage } from '../ui/index.ts'
 import type { Comic, LibraryTag } from '../bindings.ts'
 import JmIcon from '../components/JmIcon.vue'
 import { useStore } from '../store.ts'
@@ -265,7 +265,7 @@ async function saveAssignments() {
 </script>
 
 <template>
-  <n-modal :show="show" :mask-closable="!busy" @update:show="(val: boolean) => !val && closeDialog()">
+  <JmModal :show="show" :mask-closable="!busy" @update:show="(val: boolean) => !val && closeDialog()">
     <div class="tags-modal" role="dialog" aria-modal="true" :aria-label="dialogTitle">
       <header class="tags-head">
         <div class="tags-title-wrap">
@@ -436,16 +436,16 @@ async function saveAssignments() {
         </button>
         <div class="foot-right">
           <template v-if="activeMode === 'assign'">
-            <n-button quaternary :disabled="busy" @click="closeDialog">取消</n-button>
-            <n-button type="primary" :loading="busy" :disabled="busy || !hasAssignChanges" @click="saveAssignments">
+            <JmButton quaternary :disabled="busy" @click="closeDialog">取消</JmButton>
+            <JmButton type="primary" :loading="busy" :disabled="busy || !hasAssignChanges" @click="saveAssignments">
               保存
-            </n-button>
+            </JmButton>
           </template>
-          <n-button v-else type="primary" :disabled="busy" @click="closeDialog">完成</n-button>
+          <JmButton v-else type="primary" :disabled="busy" @click="closeDialog">完成</JmButton>
         </div>
       </footer>
     </div>
-  </n-modal>
+  </JmModal>
 </template>
 
 <style scoped>

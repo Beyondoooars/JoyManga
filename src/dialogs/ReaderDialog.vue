@@ -13,6 +13,7 @@ import { getErrorMessage } from '../utils/errors.ts'
 import { imageUrlFor } from '../utils/imageCache.ts'
 import { bookmarkId, type BookViewer, type ReadingBookmark, type ReadingProgress } from '../utils/readingState.ts'
 import JmIcon from '../components/JmIcon.vue'
+import { JmButton, JmSlider, JmSpin, JmSwitch } from '../ui/index.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
 import {
@@ -500,7 +501,7 @@ function usesOwnPageKeys(target: HTMLElement | null) {
   return (
     target?.isContentEditable ||
     !!target?.closest?.(
-      'input, textarea, select, .n-slider, [role="slider"], [role="textbox"], [role="combobox"], [role="spinbutton"]',
+      'input, textarea, select, .jm-ui-slider, [role="slider"], [role="textbox"], [role="combobox"], [role="spinbutton"]',
     )
   )
 }
@@ -759,17 +760,17 @@ onUnmounted(() => {
             <strong>屏幕常亮</strong>
             <span>所有漫画共用，阅读时保持唤醒</span>
           </div>
-          <n-switch v-model:value="store.config.keepScreenOn" aria-label="屏幕常亮" />
+          <JmSwitch v-model:value="store.config.keepScreenOn" aria-label="屏幕常亮" />
         </div>
       </aside>
       <main class="reader-body">
         <div v-if="loading" class="reader-loading">
-          <n-spin size="large" />
+          <JmSpin size="large" />
         </div>
 
         <div v-else-if="error" class="reader-error">
           <p class="reader-error-text">{{ error }}</p>
-          <n-button size="small" type="primary" @click="retryChapter">重试</n-button>
+          <JmButton size="small" type="primary" @click="retryChapter">重试</JmButton>
         </div>
 
         <template v-else-if="chapterData">
@@ -793,7 +794,7 @@ onUnmounted(() => {
               <div v-if="imageErrors.has(path)" class="image-skeleton image-error">
                 <span>P{{ index + 1 }} 读取失败</span>
                 <small>{{ imageErrors.get(path) }}</small>
-                <n-button size="small" @click.stop="retryImage(path)">重试</n-button>
+                <JmButton size="small" @click.stop="retryImage(path)">重试</JmButton>
               </div>
               <img
                 v-else-if="isScrollPageMounted(index + 1)"
@@ -843,7 +844,7 @@ onUnmounted(() => {
                 <div v-if="currentImagePath && imageErrors.has(currentImagePath)" class="image-skeleton image-error">
                   <span>P{{ currentPage }} 读取失败</span>
                   <small>{{ imageErrors.get(currentImagePath) }}</small>
-                  <n-button size="small" @click.stop="retryImage(currentImagePath)">重试</n-button>
+                  <JmButton size="small" @click.stop="retryImage(currentImagePath)">重试</JmButton>
                 </div>
                 <img
                   v-else-if="currentImagePath"
@@ -891,7 +892,7 @@ onUnmounted(() => {
               @click="prevPage">
               <JmIcon name="chevron-left" :size="15" />
             </button>
-            <n-slider
+            <JmSlider
               v-model:value="sliderPage"
               :min="1"
               :max="chapterData.totalImages"
@@ -1553,17 +1554,32 @@ onUnmounted(() => {
   touch-action: none;
 }
 
-.page-slider :deep(.n-slider-rail) {
+.setting-switch-row :deep(.jm-ui-switch:not(.is-checked)) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.image-error :deep(.jm-ui-btn--default) {
+  color: var(--jm-reader-text);
+  border-color: var(--jm-reader-line-strong);
+  background: var(--jm-reader-elevated);
+}
+
+.image-error :deep(.jm-ui-btn--default:hover:not(:disabled)) {
+  border-color: var(--jm-brand-border);
+  background: var(--jm-reader-hover);
+}
+
+.page-slider :deep(.jm-ui-slider__rail) {
   height: 6px;
   border-radius: 3px;
   background-color: rgba(255, 255, 255, 0.16);
 }
 
-.page-slider :deep(.n-slider-rail__fill) {
+.page-slider :deep(.jm-ui-slider__fill) {
   background-color: var(--jm-brand);
 }
 
-.page-slider :deep(.n-slider-handle) {
+.page-slider :deep(.jm-ui-slider__thumb) {
   width: 18px;
   height: 18px;
   border: 2px solid #fff;
@@ -1574,10 +1590,12 @@ onUnmounted(() => {
     box-shadow var(--jm-dur-fast) var(--jm-ease-out);
 }
 
-.page-slider :deep(.n-slider-handle:hover),
-.page-slider :deep(.n-slider-handle:active) {
-  transform: scale(1.2);
-  box-shadow: 0 0 10px rgba(251, 114, 153, 0.75);
+.page-slider:hover:not(.is-disabled) :deep(.jm-ui-slider__thumb),
+.page-slider.is-dragging :deep(.jm-ui-slider__thumb) {
+  transform: translate(-50%, -50%) scale(1.2);
+  box-shadow:
+    0 0 0 6px rgba(251, 114, 153, 0.24),
+    0 0 10px rgba(251, 114, 153, 0.75);
 }
 
 .page-indicator {
@@ -1702,7 +1720,7 @@ onUnmounted(() => {
     gap: 10px !important;
   }
 
-  .page-slider :deep(.n-slider-handle) {
+  .page-slider :deep(.jm-ui-slider__thumb) {
     width: 20px;
     height: 20px;
   }

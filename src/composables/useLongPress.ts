@@ -3,7 +3,6 @@ import { getCurrentInstance, onBeforeUnmount, onDeactivated } from 'vue'
 export interface UseLongPressOptions<T = void> {
   delayMs?: number
   moveTolerancePx?: number
-  vibrateMs?: number
   shouldStart?: (event: PointerEvent) => boolean
   onLongPress: (payload: T) => void
 }
@@ -15,7 +14,6 @@ export interface UseLongPressOptions<T = void> {
 export function useLongPress<T = void>(options: UseLongPressOptions<T>) {
   const delayMs = options.delayMs ?? 480
   const moveTolerancePx = options.moveTolerancePx ?? 10
-  const vibrateMs = options.vibrateMs ?? 12
 
   let pressTimer: ReturnType<typeof setTimeout> | undefined
   let longResetTimer: ReturnType<typeof setTimeout> | undefined
@@ -54,7 +52,6 @@ export function useLongPress<T = void>(options: UseLongPressOptions<T>) {
     pressTimer = setTimeout(() => {
       pressTimer = undefined
       longPressed = true
-      if (vibrateMs > 0 && navigator.vibrate) navigator.vibrate(vibrateMs)
       options.onLongPress(payload)
     }, delayMs)
   }

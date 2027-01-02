@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { commands } from '../bindings.ts'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import FloatLabelInput from '../components/FloatLabelInput.vue'
 import DailyCheckInCard from '../components/DailyCheckInCard.vue'
 import { useStore } from '../store.ts'
@@ -331,7 +331,7 @@ async function clearUsernameAndPasswordInConfig() {
           <FloatLabelInput label="密码" v-model:value="password" type="password" @keydown.enter="onLogin" />
         </div>
         <div class="login-options">
-          <n-checkbox v-model:checked="remember">记住密码</n-checkbox>
+          <JmCheckbox v-model:checked="remember">记住密码</JmCheckbox>
           <button
             v-if="hasSavedCredentials"
             type="button"
@@ -340,14 +340,20 @@ async function clearUsernameAndPasswordInConfig() {
             清除已存
           </button>
         </div>
-        <n-button type="primary" class="submit-login-btn" :loading="loggingIn" :disabled="loggingIn" @click="onLogin">
+        <JmButton
+          type="primary"
+          block
+          class="submit-login-btn"
+          :loading="loggingIn"
+          :disabled="loggingIn"
+          @click="onLogin">
           <template #icon><JmIcon name="log-in" :size="18" /></template>
           登录
-        </n-button>
-        <n-button v-if="loggingIn" size="small" quaternary @click="cancelLogin">取消</n-button>
-        <n-button v-if="userProfile !== undefined" size="small" quaternary @click="showLoginForm = false">
+        </JmButton>
+        <JmButton v-if="loggingIn" size="small" quaternary block @click="cancelLogin">取消</JmButton>
+        <JmButton v-if="userProfile !== undefined" size="small" quaternary block @click="showLoginForm = false">
           返回
-        </n-button>
+        </JmButton>
       </section>
 
       <button v-if="isPhone" type="button" class="settings-row" @click="openSettings">

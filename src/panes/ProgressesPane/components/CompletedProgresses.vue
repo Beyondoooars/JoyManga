@@ -6,7 +6,7 @@ import { useStore } from '../../../store.ts'
 import { type TransferComic } from '../../../bindings.ts'
 import { copyPathWithToast } from '../../../utils/clipboard.ts'
 import JmIcon from '../../../components/JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../../../ui/index.ts'
 
 const store = useStore()
 const message = useMessage()

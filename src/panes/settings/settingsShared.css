@@ -8,6 +8,7 @@
   border: 1px solid var(--jm-line);
   border-radius: var(--jm-r-lg);
   background: var(--jm-surface);
+  box-shadow: inset 0 1px 0 var(--jm-rim-highlight);
   animation: settings-group-in var(--jm-dur-base) var(--jm-ease-out);
 }
 
@@ -53,6 +54,10 @@
 .nav-row > svg {
   flex-shrink: 0;
   color: var(--jm-text-4);
+}
+
+.nav-row > :deep(.jm-ui-spin) {
+  flex-shrink: 0;
 }
 
 .nav-copy {

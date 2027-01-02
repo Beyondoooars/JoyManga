@@ -10,7 +10,7 @@ test('chapter list does not mount the empty-selector viselect layer', () => {
 
 test('chapter list removes desktop context menu and supports single-tap reading on downloaded chapters', () => {
   assert.match(source, /<div class="selection-container">/)
-  assert.match(source, /<n-checkbox-group v-model:value="checkedIds"/)
+  assert.match(source, /<(?:JmCheckboxGroup|jm-checkbox-group)\b[^>]*v-model:value="checkedIds"/)
   assert.match(source, /@click="downloadChapters"/)
   assert.match(source, /@click="openChapterReader\(item\.chapterId\)"/)
   assert.doesNotMatch(source, /custom-scrollbar|@contextmenu|showCbzModeDialog|@dblclick/)

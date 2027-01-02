@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Version-v0.4.2-ff69b4.svg" alt="Version 0.4.2" />
   <img src="https://img.shields.io/badge/Platform-Android%20(arm64--v8a)-0969da.svg" alt="Platform Android" />
   <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-ea580c.svg" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Frontend-Vue%203%20%2B%20Naive%20UI-10b981.svg" alt="Vue 3" />
+  <img src="https://img.shields.io/badge/Frontend-Vue%203%20%2B%20TypeScript-10b981.svg" alt="Vue 3" />
 </p>
 
 ---
@@ -22,7 +22,7 @@
 **JoyManga** 是一款面向 64 位 Android 设备（`arm64-v8a`，Android 7.0+）的开源漫画下载与离线阅读应用。
 
 - **后端核心**：基于 Rust 与 Tokio 异步运行时，负责章节并发抓取、切片图像反混淆还原、整本 CBZ 归档打包与本地书库索引维护。
-- **前端界面**：基于 Vue 3、Pinia、Naive UI 与原生 CSS（Design Tokens），围绕手机与平板触控交互设计。
+- **前端界面**：基于 Vue 3、Pinia、自研移动端 UI 原语（`src/ui/`）与原生 CSS（Design Tokens），围绕手机与平板触控交互设计。
 - **原生集成**：通过 Kotlin 原生桥接处理 Android 前台下载服务、公共存储（`Download/JoyManga`）读写、SAF 导入导出、系统网络/VPN 监测及版本更新检测。
 
 ---
@@ -71,8 +71,8 @@
 
 请前往 [GitHub Releases](https://github.com/Beyondoooars/JoyManga/releases) 下载最新版本：
 
-| 平台 | 安装包 | 系统要求与说明 |
-| :--- | :--- | :--- |
+| 平台        | 安装包                   | 系统要求与说明                                                    |
+| :---------- | :----------------------- | :---------------------------------------------------------------- |
 | **Android** | `joymanga-arm64-v8a.apk` | Android 7.0+ 64 位设备（`arm64-v8a`），同源发布版支持直接覆盖更新 |
 
 ---

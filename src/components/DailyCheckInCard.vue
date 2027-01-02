@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, ref, watch } from 'vue'
-import { useMessage } from 'naive-ui'
+import { JmButton, JmSpin, useMessage } from '../ui/index.ts'
 import { commands } from '../bindings.ts'
 import type { DailyCheckInRecordDay, DailyCheckInState } from '../bindings.ts'
 import { useStore } from '../store.ts'
@@ -153,7 +153,7 @@ function dayClass(day: DailyCheckInRecordDay) {
     </header>
 
     <div v-if="loading && state === undefined" class="check-in-loading">
-      <n-spin size="small" />
+      <JmSpin size="small" />
     </div>
 
     <p v-else-if="errorMessage" class="check-in-error">
@@ -203,7 +203,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         </div>
       </div>
 
-      <n-button
+      <JmButton
         type="primary"
         size="small"
         class="check-in-btn"
@@ -211,7 +211,7 @@ function dayClass(day: DailyCheckInRecordDay) {
         :disabled="loading || signing || signedToday"
         @click="signIn">
         {{ signedToday ? '已签到' : '签到' }}
-      </n-button>
+      </JmButton>
     </template>
   </section>
 </template>
@@ -456,10 +456,10 @@ function dayClass(day: DailyCheckInRecordDay) {
   }
 }
 
-/* 已签到时按钮处于禁用态：naive 默认给 50% 透明度，白字在浅粉底上几乎看不清。
-   改成浅粉底 + 品牌色文字，既表明不可点又保持可读。 */
-.check-in-btn.n-button--disabled {
+/* 已签到时按钮处于禁用态：浅粉底 + 品牌色文字，既表明不可点又保持清晰可读。 */
+.check-in-btn.jm-ui-btn--disabled {
   color: var(--jm-brand) !important;
+  border-color: var(--jm-brand-border) !important;
   background: var(--jm-brand-soft) !important;
   opacity: 1;
 }

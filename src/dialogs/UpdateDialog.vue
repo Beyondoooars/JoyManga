@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, watch } from 'vue'
-import { NModal, NButton } from 'naive-ui'
+import { JmButton, JmModal } from '../ui/index.ts'
 import JmIcon from '../components/JmIcon.vue'
 import { useAppUpdate } from '../composables/useAppUpdate.ts'
 import { isAndroid } from '../composables/useIsMobile.ts'
@@ -56,7 +56,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <n-modal v-model:show="showUpdateDialog" :mask-closable="false">
+  <JmModal v-model:show="showUpdateDialog" :mask-closable="false">
     <div class="update-shell" role="dialog" aria-modal="true" aria-labelledby="update-title">
       <!-- 标题栏：新版本号直接给出，不再单独做版本对照卡片 -->
       <header class="update-header">
@@ -73,16 +73,16 @@ onUnmounted(() => {
 
       <!-- 操作区：一个主按钮 + 跳过；关闭即稍后提醒，不再重复一个链接 -->
       <footer class="update-footer">
-        <n-button type="primary" block class="update-action" @click="downloadUpdate">
+        <JmButton type="primary" block class="update-action" @click="downloadUpdate">
           <template #icon>
             <JmIcon name="download" :size="16" aria-hidden="true" />
           </template>
           {{ isAndroid ? '浏览器下载更新' : '下载新版本' }}
-        </n-button>
+        </JmButton>
         <button type="button" class="update-skip" @click="ignoreCurrentUpdate">跳过此版本</button>
       </footer>
     </div>
-  </n-modal>
+  </JmModal>
 </template>
 
 <style scoped>

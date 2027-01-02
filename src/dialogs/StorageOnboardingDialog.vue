@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { JmButton, JmModal, useMessage } from '../ui/index.ts'
 import { commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
@@ -100,7 +100,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
 </script>
 
 <template>
-  <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
+  <JmModal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <div class="onboarding-shell" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-header">
         <h2 id="onboarding-title">
@@ -129,24 +129,24 @@ onBeforeUnmount(clearAuthorizationWatcher)
         </div>
       </div>
       <footer class="onboarding-footer">
-        <n-button
+        <JmButton
           v-if="publicStorageAvailable"
           type="primary"
           :loading="initializing"
           @click="authorizePublicDownloads">
           使用公共下载
-        </n-button>
-        <n-button
+        </JmButton>
+        <JmButton
           :type="publicStorageAvailable ? 'default' : 'primary'"
           :secondary="publicStorageAvailable"
           :loading="initializing"
           @click="useAppStorage">
           使用应用目录
-        </n-button>
+        </JmButton>
         <button class="onboarding-skip" type="button" :disabled="initializing" @click="show = false">跳过</button>
       </footer>
     </div>
-  </n-modal>
+  </JmModal>
 </template>
 
 <style scoped>
@@ -248,7 +248,7 @@ onBeforeUnmount(clearAuthorizationWatcher)
   padding: 14px 18px calc(14px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--jm-line);
 }
-.onboarding-footer :deep(.n-button) {
+.onboarding-footer :deep(.jm-ui-btn) {
   min-height: 44px;
 }
 .onboarding-skip {

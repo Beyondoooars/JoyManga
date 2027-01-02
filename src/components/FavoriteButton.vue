@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import JmIcon from './JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import { useStore } from '../store.ts'
 import { getErrorMessage } from '../utils/errors.ts'
 

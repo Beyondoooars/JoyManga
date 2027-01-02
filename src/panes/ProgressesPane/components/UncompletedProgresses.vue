@@ -3,7 +3,7 @@ import { groupTransfers } from '../../../utils/transferGroups.ts'
 import TransferGroupRow from './TransferGroupRow.vue'
 import { ref, watch, computed } from 'vue'
 import { commands, DownloadTaskState } from '../../../bindings.ts'
-import { ProgressProps, useDialog, useMessage } from 'naive-ui'
+import { type ProgressProps, useDialog, useMessage } from '../../../ui/index.ts'
 import { getErrorMessage, formatCommandError } from '../../../utils/errors.ts'
 import { describeFailure } from '../../../utils/downloadProgress.ts'
 import { useStore } from '../../../store.ts'
@@ -381,7 +381,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
                 </button>
               </div>
 
-              <n-progress
+              <JmProgress
                 v-if="!isNaN(percentage)"
                 class="task-progress"
                 :status="stateToStatus(state)"
@@ -661,7 +661,7 @@ function stateToStatus(state: DownloadTaskState): ProgressProps['status'] {
   margin-top: 9px;
 }
 
-.task-progress :deep(.n-progress-graph-line) {
+.task-progress :deep(.jm-ui-progress__rail) {
   border-radius: var(--jm-r-pill);
 }
 

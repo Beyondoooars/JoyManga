@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import JmIcon from './JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import { copyPathWithToast } from '../utils/clipboard.ts'
 
 const props = defineProps<{

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import JmIcon from '../../components/JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { JmAlert, JmButton, JmInput, JmInputNumber, JmSelect, JmSwitch, useMessage } from '../../ui/index.ts'
 import {
   commands,
   type ApiDomainMode,
@@ -578,7 +578,7 @@ async function checkNetwork() {
       <div class="field">
         <div class="field-top">
           <label class="field-label">接口线路</label>
-          <n-button
+          <JmButton
             size="tiny"
             quaternary
             class="inline-action-btn"
@@ -586,13 +586,15 @@ async function checkNetwork() {
             @click="forceRefreshApiDomains">
             <template #icon><JmIcon name="refresh" :size="14" aria-hidden="true" /></template>
             刷新线路池
-          </n-button>
+          </JmButton>
         </div>
-        <n-select v-model:value="apiDomainMode" :options="apiOptions" />
+        <JmSelect v-model:value="apiDomainMode" :options="apiOptions" title="接口线路" />
         <template v-if="store.config.apiDomainMode === 'Custom'">
-          <n-input
+          <JmInput
             v-model:value="draftCustomApiDomain"
             placeholder="域名（支持直接粘贴网址自动提取）"
+            clearable
+            aria-label="自定义接口域名"
             @blur="commitCustomApiDomain"
             @keyup.enter="commitCustomApiDomain" />
           <span v-if="customApiDomainError" class="draft-error">{{ customApiDomainError }}</span>
@@ -602,21 +604,23 @@ async function checkNetwork() {
       <div class="field">
         <div class="field-top">
           <label class="field-label">图片线路</label>
-          <n-button size="tiny" secondary class="inline-action-btn" :loading="speedTesting" @click="testImageSpeed">
+          <JmButton size="tiny" secondary class="inline-action-btn" :loading="speedTesting" @click="testImageSpeed">
             测速全部图片线路
-          </n-button>
+          </JmButton>
         </div>
-        <n-select v-model:value="store.config.imageDomainMode" :options="imageOptions" />
+        <JmSelect v-model:value="store.config.imageDomainMode" :options="imageOptions" title="图片线路" />
         <template v-if="store.config.imageDomainMode === 'Custom'">
-          <n-input
+          <JmInput
             v-model:value="draftCustomImageDomain"
             placeholder="域名（支持直接粘贴网址自动提取）"
+            clearable
+            aria-label="自定义图片域名"
             @blur="commitCustomImageDomain"
             @keyup.enter="commitCustomImageDomain" />
           <span v-if="customImageDomainError" class="draft-error">{{ customImageDomainError }}</span>
         </template>
 
-        <n-alert v-if="speedError" type="error" :show-icon="false">{{ speedError }}</n-alert>
+        <JmAlert v-if="speedError" type="error" :show-icon="false">{{ speedError }}</JmAlert>
         <div v-if="speedReport" class="speed-results">
           <p class="speed-head">{{ speedReport.vpnActive ? 'VPN 已开启' : '当前网络' }} · 本次实际结果</p>
           <div v-for="result in speedReport.results" :key="result.mode" class="speed-result">
@@ -630,14 +634,14 @@ async function checkNetwork() {
             </strong>
             <span v-else class="speed-error">{{ result.error }}</span>
           </div>
-          <n-button
+          <JmButton
             v-if="speedReport.best"
             type="primary"
             block
             :loading="applyingFastest"
             @click="applyFastestImageDomain">
             使用最快线路
-          </n-button>
+          </JmButton>
         </div>
       </div>
 
@@ -645,7 +649,7 @@ async function checkNetwork() {
         <div class="row-copy">
           <strong>图片失败自动换线</strong>
         </div>
-        <n-switch v-model:value="imageAutoFailover" aria-label="图片下载失败自动换线" />
+        <JmSwitch v-model:value="imageAutoFailover" aria-label="图片下载失败自动换线" />
       </div>
     </section>
 
@@ -653,28 +657,31 @@ async function checkNetwork() {
     <section class="group">
       <div class="field">
         <label class="field-label">代理方式</label>
-        <n-select v-model:value="proxyMode" :options="proxyOptions" />
+        <JmSelect v-model:value="proxyMode" :options="proxyOptions" title="代理方式" />
       </div>
 
       <template v-if="isManualProxy">
         <div class="proxy-grid">
           <div class="field">
             <label class="field-label">主机</label>
-            <n-input
+            <JmInput
               v-model:value="draftProxyHost"
               placeholder="127.0.0.1（支持粘贴 IP:端口）"
+              clearable
+              aria-label="代理主机"
               @blur="commitProxyHost"
               @keyup.enter="commitProxyHost" />
           </div>
           <div class="field">
             <label class="field-label">端口</label>
-            <n-input-number
+            <JmInputNumber
               :value="draftProxyPort"
               placeholder="7890"
               :min="1"
               :max="65535"
               :precision="0"
               :show-button="false"
+              aria-label="代理端口"
               @update:value="onProxyPortUpdate"
               @blur="commitProxyPort" />
           </div>
@@ -685,13 +692,13 @@ async function checkNetwork() {
           <div class="row-copy">
             <strong>VPN 开启时跳过此代理</strong>
           </div>
-          <n-switch v-model:value="bypassProxyWhenVpn" aria-label="VPN 开启时跳过此代理" />
+          <JmSwitch v-model:value="bypassProxyWhenVpn" aria-label="VPN 开启时跳过此代理" />
         </div>
       </template>
 
       <div class="field">
         <label class="field-label">请求超时</label>
-        <n-select v-model:value="networkTimeoutSecs" :options="timeoutOptions" />
+        <JmSelect v-model:value="networkTimeoutSecs" :options="timeoutOptions" title="请求超时" />
       </div>
     </section>
 
@@ -701,13 +708,13 @@ async function checkNetwork() {
         <span>{{ domainStatus.message }}</span>
       </div>
       <div class="check-action">
-        <n-button secondary block :loading="checking" @click="checkNetwork">
+        <JmButton secondary block :loading="checking" @click="checkNetwork">
           <template #icon><JmIcon name="refresh" :size="16" aria-hidden="true" /></template>
           检查连接
-        </n-button>
+        </JmButton>
       </div>
       <div v-if="networkError" class="check-alert">
-        <n-alert type="error" :show-icon="false">{{ networkError }}</n-alert>
+        <JmAlert type="error" :show-icon="false">{{ networkError }}</JmAlert>
       </div>
       <div v-if="checkResult" class="probe-list" aria-live="polite">
         <div

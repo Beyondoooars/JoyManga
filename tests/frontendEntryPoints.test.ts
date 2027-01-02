@@ -2,27 +2,66 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
+import { clearImmediate as clearImm, setImmediate as setImm } from 'node:timers'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import 'naive-ui'
 import { createPinia } from 'pinia'
 import ts from 'typescript'
 import { createRenderer, defineComponent, h, KeepAlive, markRaw, nextTick, ref } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
-import { dialogApiInjectionKey } from 'naive-ui/lib/dialog/src/context.js'
-import { messageApiInjectionKey } from 'naive-ui/lib/message/src/context.js'
 
-const windowEvents = new EventTarget()
-const documentEvents = Object.assign(new EventTarget(), { visibilityState: 'visible', body: node('body') })
+class MockNode extends EventTarget {}
+class MockElement extends MockNode {}
+class MockHTMLElement extends MockElement {}
+class MockHTMLInputElement extends MockHTMLElement {}
+class MockHTMLTextAreaElement extends MockHTMLElement {}
+
+const zeroComputedStyle = () => ({
+  transitionDelay: '0s',
+  transitionDuration: '0s',
+  animationDelay: '0s',
+  animationDuration: '0s',
+  transform: 'none',
+})
+const asyncRaf = (cb) => setImm(() => cb(0))
+const cancelAsyncRaf = (id) => clearImm(id)
+
+const windowEvents = Object.assign(new EventTarget(), {
+  innerWidth: 390,
+  innerHeight: 844,
+  getComputedStyle: zeroComputedStyle,
+  requestAnimationFrame: asyncRaf,
+  cancelAnimationFrame: cancelAsyncRaf,
+})
+const documentEvents = Object.assign(new EventTarget(), {
+  visibilityState: 'visible',
+  body: null,
+  activeElement: null,
+  contains(other) {
+    return Boolean(other?.isConnected || this.body?.contains(other))
+  },
+  getElementById(id) {
+    return findInTree(this.body, (el) => el.props?.id === id) ?? null
+  },
+})
+documentEvents.body = node('body')
 documentEvents.activeElement = documentEvents.body
 Object.defineProperties(globalThis, {
   window: { value: windowEvents, configurable: true },
   document: { value: documentEvents, configurable: true },
   navigator: { value: { userAgent: 'Mozilla/5.0 (Linux; Android 7.0)' }, configurable: true },
+  Node: { value: MockNode, configurable: true },
+  Element: { value: MockElement, configurable: true },
+  HTMLElement: { value: MockHTMLElement, configurable: true },
+  HTMLInputElement: { value: MockHTMLInputElement, configurable: true },
+  HTMLTextAreaElement: { value: MockHTMLTextAreaElement, configurable: true },
   Document: { value: class {}, configurable: true },
   ShadowRoot: { value: class {}, configurable: true },
   Image: { value: class {}, configurable: true },
-  localStorage: { value: { getItem: () => null, setItem: () => {} }, configurable: true },
+  getComputedStyle: { value: zeroComputedStyle, configurable: true },
+  requestAnimationFrame: { value: asyncRaf, configurable: true },
+  cancelAnimationFrame: { value: cancelAsyncRaf, configurable: true },
+  localStorage: { value: { getItem: () => null, setItem: () => {}, removeItem: () => {} }, configurable: true },
 })
 
 // Load the production Vue setup and template without a dev server or browser dependency.
@@ -45,31 +84,14 @@ const vueLoader = registerHooks({
       inlineTemplate: true,
       templateOptions: { compilerOptions: { hoistStatic: false } },
     })
-    let content = script.content
-    if (filename.endsWith('DownloadedComicCard.vue')) {
-      content = content.replace('import { NDropdown, useMessage }', 'import { useMessage }')
-      content =
-        `
-        import { h as menuNode } from 'vue'
-        const NDropdown = (_, { attrs }) => attrs.show && menuNode('div', attrs.options.map((option) =>
-          menuNode('button', { disabled: option.disabled, onClick: () => attrs.onSelect(option.key) }, option.label)))
-      ` + content
-    }
-    if (filename.endsWith('UpdateDialog.vue')) {
-      content = content.replace("import { NModal, NButton } from 'naive-ui'", '')
-      content =
-        `
-        import { h as updateModalNode } from 'vue'
-        const NModal = (_, { attrs, slots }) => attrs.show ? updateModalNode('div', attrs, slots.default?.()) : null
-        const NButton = (_, { attrs, slots }) => updateModalNode('button', attrs, slots.default?.())
-      ` + content
-    }
-    const source = ts.transpileModule(content, {
+    const source = ts.transpileModule(script.content, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
     }).outputText
     return { format: 'module', source, shortCircuit: true }
   },
 })
+const { installJmUi } = await import('../src/ui/index.ts')
+const { JM_DIALOG_KEY, JM_MESSAGE_KEY } = await import('../src/ui/types.ts')
 const { commands, events } = await import('../src/bindings.ts')
 const { useStore } = await import('../src/store.ts')
 const { useAppBootstrap } = await import('../src/composables/useAppBootstrap.ts')
@@ -92,41 +114,113 @@ const { useAppUpdate } = await import('../src/composables/useAppUpdate.ts')
 vueLoader.deregister()
 
 function node(type, text = '') {
-  const events = new EventTarget()
-  return markRaw({
+  const instance =
+    type === 'textarea'
+      ? new MockHTMLTextAreaElement()
+      : type === 'input'
+        ? new MockHTMLInputElement()
+        : new MockHTMLElement()
+  Object.assign(instance, {
     type,
+    nodeType: type === '#text' ? 3 : type === '#comment' ? 8 : 1,
     text,
+    value: '',
+    checked: false,
+    scrollTop: 0,
+    clientHeight: 640,
+    scrollHeight: 42,
+    offsetHeight: 0,
+    offsetParent: null,
+    ownerDocument: documentEvents,
     children: [],
     props: {},
     style: {},
-    parent: null,
-    addEventListener: events.addEventListener.bind(events),
-    removeEventListener: events.removeEventListener.bind(events),
-    dispatchEvent: events.dispatchEvent.bind(events),
-    get isConnected() {
-      return this.type === 'body' || this.type === 'root' || !!this.parent?.isConnected
+    classList: {
+      add() {},
+      remove() {},
+      contains() {
+        return false
+      },
     },
+    parent: null,
     contains(other) {
-      return this === other || this.children.some((child) => child.contains(other))
+      return Boolean(other) && (this === other || this.children.some((child) => child.contains(other)))
     },
     closest(selectors) {
+      const classList = String(this.props.class ?? '')
+        .split(/\s+/)
+        .filter(Boolean)
       const matches = selectors
-        .split(', ')
+        .split(',')
+        .map((s) => s.trim())
         .some(
           (selector) =>
             selector === this.type ||
             selector === `[role="${this.props.role}"]` ||
-            (selector === '.n-slider' && (this.props.class ?? '').includes('n-slider')),
+            (selector.startsWith('.') && classList.includes(selector.slice(1))),
         )
       return matches ? this : (this.parent?.closest(selectors) ?? null)
     },
     focus() {
       documentEvents.activeElement = this
     },
+    blur() {
+      if (documentEvents.activeElement === this) {
+        documentEvents.activeElement = documentEvents.body
+      }
+    },
+    select() {},
+    cloneNode() {
+      return node(this.type, this.text)
+    },
+    appendChild(child) {
+      remove(child)
+      this.children.push(child)
+      child.parent = this
+      return child
+    },
+    removeChild(child) {
+      remove(child)
+      return child
+    },
+    getBoundingClientRect() {
+      return { top: 0, left: 0, right: 100, bottom: 38, width: 100, height: 38 }
+    },
+    querySelector(selector) {
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1).split('.')[0]
+        return (
+          findInTree(this, (el) =>
+            String(el.props.class ?? '')
+              .split(/\s+/)
+              .includes(cls),
+          ) ?? null
+        )
+      }
+      return null
+    },
+    querySelectorAll() {
+      return []
+    },
     getRootNode() {
       return documentEvents
     },
   })
+  Object.defineProperties(instance, {
+    isConnected: {
+      get() {
+        return this.type === 'body' || this.type === 'root' || Boolean(this.parent?.isConnected)
+      },
+      configurable: true,
+    },
+    parentNode: {
+      get() {
+        return this.parent
+      },
+      configurable: true,
+    },
+  })
+  return markRaw(instance)
 }
 
 function remove(child) {
@@ -149,9 +243,15 @@ const renderer = createRenderer({
   },
   patchProp: (el, key, _prev, value) => {
     el.props[key] = value
+    if (key === 'value' && (el.type === 'input' || el.type === 'textarea')) {
+      el.value = value == null ? '' : String(value)
+    }
+    if (key === 'checked' && el.type === 'input') {
+      el.checked = Boolean(value)
+    }
   },
-  parentNode: (el) => el.parent,
-  nextSibling: (el) => el.parent?.children[el.parent.children.indexOf(el) + 1] ?? null,
+  parentNode: (el) => el?.parent ?? null,
+  nextSibling: (el) => el?.parent?.children[el.parent.children.indexOf(el) + 1] ?? null,
   querySelector: (selector) => (selector === 'body' ? documentEvents.body : null),
   insert(child, parent, anchor = null) {
     remove(child)
@@ -162,72 +262,35 @@ const renderer = createRenderer({
   remove,
 })
 
-// The widget emits the same v-model event as Naive UI when an option is chosen.
-const Popselect = defineComponent({
-  props: ['options', 'value'],
-  emits: ['update:value'],
-  setup(props, { emit, slots }) {
-    const open = ref(false)
-    return () =>
-      h('div', [
-        h(
-          'div',
-          {
-            onClick: () => {
-              open.value = !open.value
-            },
-          },
-          slots.default?.(),
-        ),
-        ...(open.value
-          ? props.options.map(({ label, value }) =>
-              h(
-                'button',
-                {
-                  onClick: () => {
-                    emit('update:value', value)
-                    open.value = false
-                  },
-                },
-                label,
-              ),
-            )
-          : []),
-      ])
-  },
-})
-
 function mount(t, component, { prepare, props } = {}) {
   const root = node('root')
   const pinia = createPinia()
   const store = useStore(pinia)
-  const message = { success: t.mock.fn(), warning: t.mock.fn(), error: t.mock.fn() }
-  const dialog = { warning: t.mock.fn(() => ({ destroy() {} })) }
+  const message = {
+    create: t.mock.fn(() => ({ content: '', type: 'info', destroy() {} })),
+    info: t.mock.fn(() => ({ content: '', type: 'info', destroy() {} })),
+    success: t.mock.fn(() => ({ content: '', type: 'success', destroy() {} })),
+    warning: t.mock.fn(() => ({ content: '', type: 'warning', destroy() {} })),
+    error: t.mock.fn(() => ({ content: '', type: 'error', destroy() {} })),
+    loading: t.mock.fn(() => ({ content: '', type: 'loading', destroy() {} })),
+    destroyAll() {},
+  }
+  const dialog = {
+    warning: t.mock.fn(() => ({ loading: false, destroy() {} })),
+  }
   const app = renderer.createApp(component, props)
   app.use(pinia)
-  app.provide(messageApiInjectionKey, message)
-  app.provide(dialogApiInjectionKey, dialog)
-  app.component('n-popselect', Popselect)
-  app.component('n-modal', (_props, { attrs, slots }) => (attrs.show ? h('div', attrs, slots.default?.()) : null))
-  for (const [name, tag] of Object.entries({
-    button: 'button',
-    el: 'div',
-    alert: 'aside',
-    checkbox: 'input',
-    input: 'input',
-    'input-number': 'input',
-    select: 'select',
-    slider: 'input',
-    switch: 'button',
-    spin: 'span',
-    progress: 'div',
-  })) {
-    app.component('n-' + name, (_props, { attrs, slots }) => h(tag, attrs, slots.default?.()))
-  }
+  installJmUi(app)
+  app.provide(JM_MESSAGE_KEY, message)
+  app.provide(JM_DIALOG_KEY, dialog)
   prepare?.(store)
   app.mount(root)
+  let mounted = true
   t.after(() => {
-    if (root.children.length) app.unmount()
+    if (mounted) {
+      mounted = false
+      app.unmount()
+    }
   })
   return { app, root, store, message, dialog }
 }
@@ -236,11 +299,24 @@ function textOf(el) {
   return (typeof el.text === 'string' ? el.text : '') + el.children.map(textOf).join('')
 }
 
-function find(el, matches) {
+function findInTree(el, matches) {
+  if (!el) return undefined
   if (matches(el)) return el
   for (const child of el.children) {
-    const match = find(child, matches)
+    const match = findInTree(child, matches)
     if (match) return match
+  }
+}
+
+function find(el, matches) {
+  const direct = findInTree(el, matches)
+  if (direct) return direct
+  if (el?.type === 'root') {
+    for (const child of documentEvents.body.children) {
+      if (child.type === 'root') continue
+      const teleported = findInTree(child, matches)
+      if (teleported) return teleported
+    }
   }
 }
 
@@ -250,6 +326,17 @@ function click(el) {
   el.props.onClick(event)
 }
 
+function setInputValue(el, value) {
+  assert.ok(el)
+  if (typeof el.props['onUpdate:value'] === 'function') {
+    el.props['onUpdate:value'](value)
+    return
+  }
+  el.value = value == null ? '' : String(value)
+  assert.equal(typeof el.props.onInput, 'function')
+  el.props.onInput({ target: el, currentTarget: el })
+}
+
 function clickButton(root, label) {
   click(find(root, (el) => el.type === 'button' && textOf(el).trim().startsWith(label)))
 }
@@ -257,14 +344,24 @@ function clickButton(root, label) {
 async function choose(root, name, label) {
   const trigger = find(root, (el) => el.props['aria-label'] === name)
   assert.ok(trigger)
-  // The stub's trigger wrapper represents the real Popselect's slot listener.
-  click(trigger.parent)
+  const popTrigger = trigger.closest('.jm-ui-popselect-trigger') ?? trigger.parent
+  click(popTrigger)
   await nextTick()
-  clickButton(trigger.parent.parent, label)
-  await nextTick()
+  const optionBtn =
+    findInTree(
+      documentEvents.body,
+      (el) => el.type === 'button' && el.props.role === 'option' && textOf(el).trim().startsWith(label),
+    ) ?? find(root, (el) => el.type === 'button' && textOf(el).trim().startsWith(label))
+  click(optionBtn)
+  await settleTransition()
 }
 
 const settle = () => setImmediate()
+const settleTransition = async () => {
+  await settle()
+  await new Promise((resolve) => setTimeout(resolve, 12))
+  await settle()
+}
 const ok = (data) => ({ status: 'ok', data })
 const failed = (err_message) => ({ status: 'error', error: { err_title: '失败', err_message } })
 const config = { revision: 1, downloadDir: 'library', readingDirection: 'LeftToRight', readingMode: 'Paginated' }
@@ -542,15 +639,15 @@ test('manual directory selection after skipping setup releases pending external 
   const choose = async () => {
     clickButton(root, '更改位置')
     await settle()
-    const path = find(root, (el) => el.props['aria-label'] === '手动输入目录路径')
-    path.props['onUpdate:value'](selected)
+    const path = find(root, (el) => el.type === 'input' && el.props['aria-label'] === '手动输入目录路径')
+    setInputValue(path, selected)
     await nextTick()
     clickButton(root, '跳转')
     await settle()
     clickButton(root, '选择此目录')
-    await settle()
+    await settleTransition()
     await dialog.warning.mock.calls.at(-1).arguments[0].onPositiveClick({})
-    await settle()
+    await settleTransition()
   }
   await choose()
   assert.match(message.error.mock.calls.at(-1).arguments[0], /目录不可写/)
@@ -1279,7 +1376,7 @@ test('cold reader assigns focus before the first Space and recovers focus after 
   await nextTick()
   assert.match(page(), /^2\s*\/\s*4$/)
 
-  const slider = find(root, (el) => el.type === 'input' && el.props.class === 'page-slider')
+  const slider = find(root, (el) => el.props.role === 'slider')
   slider.focus()
   documentEvents.dispatchEvent(new Event('visibilitychange'))
   assert.equal(documentEvents.activeElement, slider)
@@ -1484,17 +1581,18 @@ test('SettingsNetworkPanel clamps proxyPort to integer u16 and detects VPN/path 
   await settle()
 
   // Verify proxyPort precision=0 and clamping (flattened panel renders directly without nested accordions)
-  const portInput = find(root, (el) => el.type === 'input' && el.props.min === 1 && el.props.max === 65535)
-  assert.equal(portInput.props.precision, 0)
-  const updatePort = portInput.props['onUpdate:value'] ?? portInput.props.onUpdateValue
-  updatePort(8080.6)
+  const portInput = find(root, (el) => el.type === 'input' && el.props.role === 'spinbutton')
+  assert.equal(portInput.props.inputmode, 'numeric')
+  assert.equal(portInput.props['aria-valuemin'], 1)
+  assert.equal(portInput.props['aria-valuemax'], 65535)
+  setInputValue(portInput, '8080.6')
   assert.equal(store.config.proxyPort, 8081)
-  updatePort(70000)
+  setInputValue(portInput, '70000')
   assert.equal(store.config.proxyPort, 65535)
-  updatePort(0)
+  setInputValue(portInput, '0')
   assert.equal(store.config.proxyPort, 1)
   // Clearing number box temporarily keeps draft null without clobbering store.config.proxyPort mid-typing
-  updatePort(null)
+  setInputValue(portInput, '')
   assert.equal(store.config.proxyPort, 1)
 
   // Run speed test then deactivate and reactivate with unchanged vs changed network path
@@ -1610,7 +1708,7 @@ test('DownloadedComicCard menu back priority 30 closes before DownloadedPane fil
 
   // First back closes card menu, keeping filter sheet open
   windowEvents.dispatchEvent(new Event('jm-android-back'))
-  await nextTick()
+  await settleTransition()
   assert.equal(
     find(root, (el) => el.type === 'button' && textOf(el).trim() === '复制下载目录'),
     undefined,
@@ -1699,7 +1797,7 @@ test('StorageLocationDialog blocks invalid folder names and ignores stale choose
   await nextTick()
   const folderInput = find(root, (el) => el.type === 'input' && el.props['aria-label'] === '新文件夹名称')
   for (const invalidName of ['.', '..', 'a/b', 'a\\b']) {
-    folderInput.props['onUpdate:value'](invalidName)
+    setInputValue(folderInput, invalidName)
     await nextTick()
     clickButton(root, '创建')
     await nextTick()
@@ -1708,24 +1806,24 @@ test('StorageLocationDialog blocks invalid folder names and ignores stale choose
   assert.equal(message.error.mock.callCount(), 4)
 
   // Start createFolder then close dialog before resolution -> stale reply ignored
-  folderInput.props['onUpdate:value']('valid-dir')
+  setInputValue(folderInput, 'valid-dir')
   await nextTick()
   clickButton(root, '创建')
   await nextTick()
   assert.equal(validateDir.mock.callCount(), 1)
   show.value = false
-  await nextTick()
+  await settleTransition()
   createDeferred.resolve(ok({ canonicalPath: '/storage/emulated/0/valid-dir' }))
   await settle()
   assert.equal(message.success.mock.callCount(), 0)
 
   // Reopen, start chooseCurrent then close dialog -> stale chooseCurrent never emits select
   show.value = true
-  await settle()
+  await settleTransition()
   clickButton(root, '选择此目录')
   await nextTick()
   show.value = false
-  await nextTick()
+  await settleTransition()
   chooseDeferred.resolve(ok({ canonicalPath: '/storage/emulated/0' }))
   await settle()
   assert.deepEqual(selected, [])
@@ -1843,7 +1941,7 @@ test('SettingsNetworkPanel draft inputs prevent 400ms auto-save rollback and san
 
   const domainInput = find(root, (el) => el.type === 'input' && String(el.props.placeholder ?? '').includes('域名'))
   // User clears input and pauses >400ms: must NOT trigger backend save or roll back draft to old-api.example.com
-  domainInput.props['onUpdate:value']('')
+  setInputValue(domainInput, '')
   await nextTick()
   t.mock.timers.tick(600)
   await settle()
@@ -1852,8 +1950,8 @@ test('SettingsNetworkPanel draft inputs prevent 400ms auto-save rollback and san
   assert.equal(store.config.customApiDomain, 'old-api.example.com')
 
   // User pastes full URL and blurs: strips https:// and path, then persists cleanly
-  domainInput.props['onUpdate:value']('  https://new-api.example.net/v1/week?x=1  ')
-  domainInput.props.onBlur()
+  setInputValue(domainInput, '  https://new-api.example.net/v1/week?x=1  ')
+  domainInput.props.onBlur({})
   await nextTick()
   assert.equal(store.config.customApiDomain, 'new-api.example.net')
   t.mock.timers.tick(450)
@@ -1862,8 +1960,8 @@ test('SettingsNetworkPanel draft inputs prevent 400ms auto-save rollback and san
 
   // Pasting socks5://host:port into proxy host splits host and port together
   const hostInput = find(root, (el) => el.type === 'input' && String(el.props.placeholder ?? '').includes('127.0.0.1'))
-  hostInput.props['onUpdate:value']('socks5://192.168.1.88:10808')
-  hostInput.props.onBlur()
+  setInputValue(hostInput, 'socks5://192.168.1.88:10808')
+  hostInput.props.onBlur({})
   await nextTick()
   assert.equal(store.config.proxyHost, '192.168.1.88')
   assert.equal(store.config.proxyPort, 10808)
@@ -2167,13 +2265,13 @@ test('AccountPane supports simple login, remember password, and clearing saved c
   // 重新输入并登录
   const inputs = []
   const collectInputs = (el) => {
-    if (el.type === 'input') inputs.push(el)
+    if (el.type === 'input' && el.props.type !== 'checkbox') inputs.push(el)
     for (const child of el.children) collectInputs(child)
   }
   collectInputs(root)
   const [userInput, passInput] = inputs
-  userInput.props['onUpdate:value']?.('alice')
-  passInput.props['onUpdate:value']?.('pass123')
+  setInputValue(userInput, 'alice')
+  setInputValue(passInput, 'pass123')
   await nextTick()
   clickButton(root, '登录')
   await settle()

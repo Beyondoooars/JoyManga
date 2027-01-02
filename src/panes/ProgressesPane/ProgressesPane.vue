@@ -3,7 +3,7 @@ import { computed, onMounted } from 'vue'
 import { useStore } from '../../store.ts'
 import UncompletedProgresses from './components/UncompletedProgresses.vue'
 import CompletedProgresses from './components/CompletedProgresses.vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../../ui/index.ts'
 import JmIcon from '../../components/JmIcon.vue'
 
 const store = useStore()

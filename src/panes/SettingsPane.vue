@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { getVersion } from '@tauri-apps/api/app'
-import { useDialog, useMessage } from 'naive-ui'
+import { JmButton, JmSegmented, JmSelect, JmSlider, JmSwitch, useDialog, useMessage } from '../ui/index.ts'
 import { commands, type ReaderFitMode, type ReadingDirection, type ReadingMode, type SearchSort } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
@@ -445,37 +445,41 @@ const generalSummary = computed(() => {
           <section class="group">
             <div class="field">
               <label class="field-label">默认阅读方式</label>
-              <n-select v-model:value="readingMode" :options="readingModeOptions" />
+              <JmSegmented v-model:value="readingMode" :options="readingModeOptions" block aria-label="默认阅读方式" />
             </div>
             <div v-if="readingMode === 'Paginated'" class="field">
               <label class="field-label">翻页方向</label>
-              <n-select v-model:value="readingDirection" :options="readingDirectionOptions" />
+              <JmSegmented
+                v-model:value="readingDirection"
+                :options="readingDirectionOptions"
+                block
+                aria-label="翻页方向" />
             </div>
             <div class="field">
               <label class="field-label">默认图片适配</label>
-              <n-select v-model:value="defaultFitMode" :options="fitModeOptions" />
+              <JmSelect v-model:value="defaultFitMode" :options="fitModeOptions" title="图片适配模式" />
             </div>
           </section>
 
           <section class="group">
             <div class="row">
               <div class="row-copy"><strong>默认沉浸全屏</strong></div>
-              <n-switch v-model:value="readerFullscreen" aria-label="默认沉浸全屏" />
+              <JmSwitch v-model:value="readerFullscreen" aria-label="默认沉浸全屏" />
             </div>
             <div class="row">
               <div class="row-copy"><strong>屏幕常亮</strong></div>
-              <n-switch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
+              <JmSwitch v-model:value="keepScreenOn" aria-label="阅读时屏幕常亮" />
             </div>
             <div v-if="isAndroid" class="row">
               <div class="row-copy"><strong>音量键翻页</strong></div>
-              <n-switch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
+              <JmSwitch v-model:value="volumeKeyPaging" aria-label="音量键翻页" />
             </div>
             <div v-if="isAndroid && volumeKeyPaging" class="row">
               <div class="row-copy">
                 <strong>反转音量键方向</strong>
                 <span>音量加翻下一页，音量减翻上一页</span>
               </div>
-              <n-switch v-model:value="invertVolumePaging" aria-label="反转音量键方向" />
+              <JmSwitch v-model:value="invertVolumePaging" aria-label="反转音量键方向" />
             </div>
           </section>
         </template>
@@ -485,27 +489,27 @@ const generalSummary = computed(() => {
           <section class="group">
             <div class="field">
               <PathField v-model:value="store.config.downloadDir" label="漫画书库" />
-              <n-button secondary size="small" block @click="showStoragePicker = true">更改位置</n-button>
+              <JmButton secondary size="small" block @click="showStoragePicker = true">更改位置</JmButton>
             </div>
             <div v-if="isAndroid" class="row">
               <div class="row-copy">
                 <strong>仅 Wi-Fi 下载</strong>
               </div>
-              <n-switch v-model:value="downloadOnlyWifi" aria-label="仅 Wi-Fi 下载" />
+              <JmSwitch v-model:value="downloadOnlyWifi" aria-label="仅 Wi-Fi 下载" />
             </div>
             <div class="field">
               <div class="field-head">
                 <label class="field-label">同时下载章节</label>
                 <span class="field-val">{{ chapterConcurrency }}</span>
               </div>
-              <n-slider v-model:value="chapterConcurrency" :min="1" :max="10" :step="1" />
+              <JmSlider v-model:value="chapterConcurrency" :min="1" :max="10" :step="1" aria-label="同时下载章节" />
             </div>
             <div class="field">
               <div class="field-head">
                 <label class="field-label">单话并发图片</label>
                 <span class="field-val">{{ imgConcurrency }}</span>
               </div>
-              <n-slider v-model:value="imgConcurrency" :min="1" :max="50" :step="1" />
+              <JmSlider v-model:value="imgConcurrency" :min="1" :max="50" :step="1" aria-label="单话并发图片" />
             </div>
             <StorageLocationDialog v-model:show="showStoragePicker" @select="chooseDownloadDir" />
           </section>
@@ -543,15 +547,15 @@ const generalSummary = computed(() => {
           <section class="group">
             <div class="field">
               <label class="field-label">默认搜索排序</label>
-              <n-select v-model:value="defaultSearchSort" :options="searchSortOptions" />
+              <JmSelect v-model:value="defaultSearchSort" :options="searchSortOptions" title="默认搜索排序" />
             </div>
             <div class="field">
               <label class="field-label">默认搜索语言</label>
-              <n-select v-model:value="defaultSearchLanguage" :options="searchLanguageOptions" />
+              <JmSelect v-model:value="defaultSearchLanguage" :options="searchLanguageOptions" title="默认搜索语言" />
             </div>
             <div class="row">
               <div class="row-copy"><strong>启动时自动检查更新</strong></div>
-              <n-switch v-model:value="autoCheckUpdate" aria-label="启动时自动检查更新" />
+              <JmSwitch v-model:value="autoCheckUpdate" aria-label="启动时自动检查更新" />
             </div>
           </section>
         </template>
@@ -753,13 +757,14 @@ const generalSummary = computed(() => {
 }
 
 /* 自适应控件尺寸：手机 38px 轻巧紧凑，平板 44px 舒适易点 */
-.settings-page :deep(.n-base-selection),
-.settings-page :deep(.n-input) {
-  --n-height: var(--jm-btn-h) !important;
+.settings-page :deep(.jm-ui-select),
+.settings-page :deep(.jm-ui-input),
+.settings-page :deep(.jm-ui-segmented) {
   min-height: var(--jm-btn-h);
 }
 
-.settings-page :deep(.n-button:not(.inline-action-btn)) {
+.settings-page :deep(.jm-ui-btn--block),
+.settings-page :deep(.jm-ui-btn--medium:not(.inline-action-btn)) {
   min-height: var(--jm-btn-h);
 }
 </style>

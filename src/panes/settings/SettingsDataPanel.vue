@@ -2,7 +2,7 @@
 import { computed, onActivated, onMounted, ref, toRaw, watch } from 'vue'
 import JmIcon from '../../components/JmIcon.vue'
 import JmBrandLogo from '../../components/JmBrandLogo.vue'
-import { useDialog, useMessage } from 'naive-ui'
+import { JmAlert, JmButton, JmSelect, JmSpin, useDialog, useMessage } from '../../ui/index.ts'
 import { commands, type LogLevel, type Value } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
 import { useDialogBack } from '../../composables/useDialogBack.ts'
@@ -300,14 +300,14 @@ async function clearLogsAction() {
           <strong>导出备份</strong>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'backup'" :size="16" aria-hidden="true" />
-        <n-spin v-else :size="16" />
+        <JmSpin v-else :size="16" />
       </button>
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="restore">
         <div class="nav-copy">
           <strong>恢复备份</strong>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'restore'" :size="16" aria-hidden="true" />
-        <n-spin v-else :size="16" />
+        <JmSpin v-else :size="16" />
       </button>
     </section>
 
@@ -319,39 +319,39 @@ async function clearLogsAction() {
         </div>
         <span v-if="cacheSizeText" class="row-metric">{{ cacheSizeText }}</span>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'cache'" :size="16" aria-hidden="true" />
-        <n-spin v-else :size="16" />
+        <JmSpin v-else :size="16" />
       </button>
       <button type="button" class="nav-row" :disabled="!!dataBusy" @click="exportLogs">
         <div class="nav-copy">
           <strong>导出诊断包</strong>
         </div>
         <JmIcon name="chevron-right" v-if="dataBusy !== 'logs'" :size="16" aria-hidden="true" />
-        <n-spin v-else :size="16" />
+        <JmSpin v-else :size="16" />
       </button>
       <div class="field">
         <label class="field-label">日志等级</label>
-        <n-select v-model:value="logLevel" :disabled="!!dataBusy" :options="logLevelOptions" />
+        <JmSelect v-model:value="logLevel" :disabled="!!dataBusy" :options="logLevelOptions" title="日志等级" />
       </div>
       <div class="row">
         <div class="row-copy">
           <strong>运行日志</strong>
           <span v-if="logsSizeText" class="jm-tabular">{{ logsSizeText }}</span>
         </div>
-        <n-button
+        <JmButton
           size="small"
           secondary
           :disabled="!!dataBusy"
           :loading="dataBusy === 'logs-clear'"
           @click="clearLogsAction">
           清理日志
-        </n-button>
+        </JmButton>
       </div>
       <div class="reset-wrap">
-        <n-button type="error" secondary block :disabled="!!dataBusy" @click="resetSettings">重置设置</n-button>
+        <JmButton type="error" secondary block :disabled="!!dataBusy" @click="resetSettings">重置设置</JmButton>
       </div>
     </section>
 
-    <n-alert v-if="dataError" type="error" :show-icon="false" class="data-alert">{{ dataError }}</n-alert>
+    <JmAlert v-if="dataError" type="error" :show-icon="false" class="data-alert">{{ dataError }}</JmAlert>
 
     <!-- 3. 版本与关于 -->
     <section class="group">
@@ -370,8 +370,8 @@ async function clearLogsAction() {
           <span v-if="updateHasUpdate" class="update-new">v{{ updateLatestVersion }}</span>
           <span v-else-if="updateError" class="update-error">{{ updateError }}</span>
           <span v-else-if="!updateChecking && updateLatestVersion" class="update-ok">已是最新</span>
-          <n-button v-if="updateHasUpdate" type="primary" size="small" @click="showUpdateDialog = true">查看</n-button>
-          <n-button size="small" secondary :loading="updateChecking" @click="checkForUpdates(false)">检查更新</n-button>
+          <JmButton v-if="updateHasUpdate" type="primary" size="small" @click="showUpdateDialog = true">查看</JmButton>
+          <JmButton size="small" secondary :loading="updateChecking" @click="checkForUpdates(false)">检查更新</JmButton>
         </div>
       </div>
       <button type="button" class="nav-row inner" @click="showThirdPartyNotices = true">

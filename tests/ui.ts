@@ -3,7 +3,9 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { version as appVersion } from '../package.json'
 import { useStore } from '../src/store.ts'
+import { installJmUi } from '../src/ui/index.ts'
 import '../src/styles.css'
+import '../src/ui/ui.css'
 
 const versionTag = `v${appVersion}`
 const releaseUrl = `https://github.com/Beyondoooars/JoyManga/releases/tag/${versionTag}`
@@ -1067,4 +1069,4 @@ if (Number.isSafeInteger(initialComicId) && initialComicId > 0) {
   store.showComic(comic, false)
 }
 // 测试 WebView 冷启动时，先准备 UA 与原生桥，再加载 App 及环境检测模块。
-void import('../src/App.vue').then(({ default: App }) => createApp(App).use(pinia).mount('#app'))
+void import('../src/App.vue').then(({ default: App }) => createApp(App).use(pinia).use(installJmUi).mount('#app'))

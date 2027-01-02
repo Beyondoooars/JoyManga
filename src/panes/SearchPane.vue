@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { commands, type ComicInSearch, type SearchResultVariant, type SearchSort } from '../bindings.ts'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import ComicCard from '../components/ComicCard.vue'
 import WeeklyPane from './WeeklyPane.vue'
 import JmIcon from '../components/JmIcon.vue'
@@ -613,13 +613,14 @@ function retryFailedStream() {
                 @click="changeFilters(option.value, contentTag)">
                 {{ option.label }}
               </button>
-              <n-popselect
+              <JmPopselect
                 v-if="contentTagOptions.length > 0"
                 :value="contentTag?.id ?? ''"
                 :options="contentTagSelectOptions"
                 trigger="click"
                 size="small"
                 scrollable
+                title="选择内容标签"
                 @update:value="selectContentTag">
                 <button
                   type="button"
@@ -629,7 +630,7 @@ function retryFailedStream() {
                   <span class="jm-truncate">{{ contentTag ? contentTag.label : '标签' }}</span>
                   <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
                 </button>
-              </n-popselect>
+              </JmPopselect>
               <button v-if="isFiltering" type="button" class="jm-link" @click="clearFilter">重置</button>
             </div>
             <div v-if="resultWarnings.length > 0" class="result-warnings-wrap">

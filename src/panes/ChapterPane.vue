@@ -4,7 +4,7 @@ import { computed, nextTick, ref, useTemplateRef, watch, watchEffect } from 'vue
 import { ChapterInfo, commands, DownloadTaskState } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import JmIcon from '../components/JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { type JmVirtualListInst, useMessage } from '../ui/index.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { useOnlineComicCover } from '../composables/useOnlineImage.ts'
 import { copyPathWithToast } from '../utils/clipboard.ts'
@@ -34,7 +34,7 @@ const CHAPTER_ROW_HEIGHT = 50
 
 const chapterColumns = computed(() => (isTabletLandscape.value ? 4 : isTablet.value ? 3 : 2))
 
-const chapterListRef = useTemplateRef<{ scrollTo: (options: { top: number }) => void }>('chapterList')
+const chapterListRef = useTemplateRef<JmVirtualListInst>('chapterList')
 const checkedIds = ref<number[]>([])
 const downloadingSelected = ref(false)
 const refreshing = ref(false)
@@ -373,15 +373,15 @@ function isDownloading(state: State) {
                 <strong>{{ chapterInfos.length }}</strong>
                 话
               </span>
-              <n-tag
+              <JmTag
                 v-if="store.isArchiving(store.pickedComic.id)"
                 type="info"
                 size="small"
                 round
                 class="archiving-tag">
                 整理中…
-              </n-tag>
-              <n-tag
+              </JmTag>
+              <JmTag
                 v-else-if="archiveFailure"
                 type="error"
                 size="small"
@@ -389,7 +389,7 @@ function isDownloading(state: State) {
                 class="archiving-tag"
                 :title="archiveFailure.message">
                 整理失败 · {{ failureKindLabels[archiveFailure.kind] }}
-              </n-tag>
+              </JmTag>
             </div>
 
             <!-- 平板端并排主操作按钮（48px 高度） -->
@@ -439,8 +439,8 @@ function isDownloading(state: State) {
         </header>
 
         <div class="selection-container">
-          <n-checkbox-group v-model:value="checkedIds" class="chapter-checkbox-group">
-            <n-virtual-list
+          <JmCheckboxGroup v-model:value="checkedIds" class="chapter-checkbox-group">
+            <JmVirtualList
               ref="chapterList"
               class="chapter-list"
               :items="chapterRows"
@@ -460,7 +460,7 @@ function isDownloading(state: State) {
                         <JmIcon name="check" :size="13" />
                       </span>
                     </button>
-                    <n-checkbox
+                    <JmCheckbox
                       v-else
                       class="chapter-item"
                       :value="item.chapterId"
@@ -474,12 +474,12 @@ function isDownloading(state: State) {
                         {{ item.state === 'Downloading' ? '下载中' : item.state === 'Paused' ? '暂停' : '排队' }}
                       </span>
                       <span v-else-if="item.state === 'Failed'" class="chapter-state is-failed">失败</span>
-                    </n-checkbox>
+                    </JmCheckbox>
                   </template>
                 </div>
               </template>
-            </n-virtual-list>
-          </n-checkbox-group>
+            </JmVirtualList>
+          </JmCheckboxGroup>
         </div>
       </section>
 
@@ -900,13 +900,13 @@ function isDownloading(state: State) {
 .selection-container {
   min-height: 0;
   flex: 1;
-  overflow-y: auto;
-  padding-bottom: var(--safe-bottom);
+  overflow: hidden;
   user-select: none;
 }
 
 .chapter-list {
   height: 100%;
+  padding-bottom: var(--safe-bottom);
 }
 
 .chapter-checkbox-group {
@@ -926,6 +926,7 @@ function isDownloading(state: State) {
 /* 章节卡片：42px 高 + 8px 底部间距 = 50px 行高，与 CHAPTER_ROW_HEIGHT 对齐 */
 .chapter-item {
   display: flex;
+  width: 100%;
   min-width: 0;
   height: 42px;
   align-items: center;
@@ -978,6 +979,10 @@ function isDownloading(state: State) {
   background-color: var(--jm-accent-soft) !important;
 }
 
+.selection-container .downloading.is-disabled {
+  opacity: 0.86;
+}
+
 .chapter-name {
   min-width: 0;
   flex: 1;
@@ -1017,21 +1022,19 @@ function isDownloading(state: State) {
   background: var(--jm-danger-soft);
 }
 
-:deep(.n-checkbox) {
-  width: 100%;
+:deep(.jm-ui-checkbox__box) {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  border-radius: 5px;
 }
 
-:deep(.n-checkbox__label) {
+:deep(.jm-ui-checkbox__label) {
   display: flex;
   min-width: 0;
   flex: 1;
   align-items: center;
   gap: 8px;
-  padding: 0 !important;
-}
-
-:deep(.n-checkbox-box-wrapper) {
-  flex: 0 0 auto;
 }
 
 @media (max-width: 640px) {

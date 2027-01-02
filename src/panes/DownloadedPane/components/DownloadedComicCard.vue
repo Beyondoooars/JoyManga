@@ -2,8 +2,8 @@
 import { type ArchiveStage, type Comic, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
 import JmIcon from '../../../components/JmIcon.vue'
-import { computed, h, onDeactivated, onUnmounted, ref, watch } from 'vue'
-import { NDropdown, useMessage } from 'naive-ui'
+import { computed, onDeactivated, onUnmounted, ref, watch } from 'vue'
+import { type ActionSheetOption, useMessage } from '../../../ui/index.ts'
 import { isMergeableComic, localChapters } from '../../../utils/mergeableComics.ts'
 import { formatCommandError, getErrorMessage } from '../../../utils/errors.ts'
 import { useOnlineComicCover } from '../../../composables/useOnlineImage.ts'
@@ -120,7 +120,15 @@ let mergeMenuTarget: { comicId: number; root: string; epoch: number } | undefine
 let unregisterMenuBack: (() => void) | undefined
 let detachMenuViewportListeners: (() => void) | undefined
 
-function closeMenuOnViewportChange() {
+function closeMenuOnViewportChange(event?: Event) {
+  if (
+    event?.target instanceof Node &&
+    typeof Element !== 'undefined' &&
+    event.target instanceof Element &&
+    event.target.closest('.jm-ui-sheet, .jm-ui-popover')
+  ) {
+    return
+  }
   if (menuOpen.value) menuOpen.value = false
 }
 
@@ -163,25 +171,25 @@ onDeactivated(() => {
 })
 onUnmounted(detachMenuListeners)
 
-const menuOptions = computed(() => [
-  { label: '编辑标签', key: 'tags', icon: () => h(JmIcon, { name: 'tag', size: 16 }) },
-  { label: '复制下载目录', key: 'dir', icon: () => h(JmIcon, { name: 'folder-open', size: 16 }) },
+const menuOptions = computed<ActionSheetOption[]>(() => [
+  { label: '编辑标签', key: 'tags', icon: 'tag' },
+  { label: '复制下载目录', key: 'dir', icon: 'folder-open' },
   ...(isMergeableComic(props.comic)
     ? [
         {
           label: archiving.value ? '正在整理…' : '整理为整本 CBZ',
           key: 'merge',
           disabled: archiving.value || merging.value,
-          icon: () => h(JmIcon, { name: 'archive', size: 16 }),
+          icon: 'archive' as const,
         },
       ]
     : []),
-  { label: '选择', key: 'select', icon: () => h(JmIcon, { name: 'check', size: 16 }) },
+  { label: '选择', key: 'select', icon: 'check' },
   {
     label: '删除',
     key: 'delete',
-    icon: () => h(JmIcon, { name: 'trash', size: 16 }),
-    props: { style: 'color: var(--jm-danger)' },
+    icon: 'trash',
+    danger: true,
   },
 ])
 
@@ -333,9 +341,9 @@ async function handleMergeCbz(target: typeof mergeMenuTarget) {
       </button>
     </div>
 
-    <n-dropdown
-      v-if="menuOpen"
-      :show="menuOpen"
+    <JmActionSheet
+      v-model:show="menuOpen"
+      :title="comic.name"
       :options="menuOptions"
       placement="bottom-end"
       :x="menuX"

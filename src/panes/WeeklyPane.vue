@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { commands, type GetWeeklyInfoRespData } from '../bindings.ts'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import JmIcon from '../components/JmIcon.vue'
@@ -204,18 +204,30 @@ async function getWeekly() {
     <div v-else-if="weeklyInfo !== undefined" class="weekly-shell">
       <header class="weekly-head">
         <div class="weekly-filters">
-          <n-popselect v-model:value="selectedIssueId" :options="issueOptions" trigger="click" size="small" scrollable>
+          <JmPopselect
+            v-model:value="selectedIssueId"
+            :options="issueOptions"
+            trigger="click"
+            size="small"
+            scrollable
+            title="选择榜单期数">
             <button type="button" class="issue-select" aria-label="选择榜单期数">
               <span>{{ activeIssueLabel || '期数' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
-          </n-popselect>
-          <n-popselect v-model:value="selectedTypeId" :options="typeOptions" trigger="click" size="small" scrollable>
+          </JmPopselect>
+          <JmPopselect
+            v-model:value="selectedTypeId"
+            :options="typeOptions"
+            trigger="click"
+            size="small"
+            scrollable
+            title="选择榜单分类">
             <button type="button" class="issue-select" aria-label="选择榜单分类">
               <span>{{ activeTypeLabel || '分类' }}</span>
               <JmIcon name="chevron-down" :size="13" aria-hidden="true" />
             </button>
-          </n-popselect>
+          </JmPopselect>
         </div>
         <button
           type="button"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import JmIcon from '../components/JmIcon.vue'
+import { JmModal } from '../ui/index.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
 // 许可全文随应用打包，保证离线也能查看；仓库内同一份文件见 third_party/
 import converterLicense from '../../third_party/opencc-fmmseg-LICENSE.txt?raw'
@@ -71,7 +72,7 @@ useBackHandler(() => {
 </script>
 
 <template>
-  <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
+  <JmModal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <div class="notices-shell" role="dialog" aria-modal="true" aria-labelledby="notices-title">
       <header class="notices-header">
         <h2 id="notices-title">开源许可</h2>
@@ -81,7 +82,7 @@ useBackHandler(() => {
       </header>
       <pre class="notices-body" tabindex="0">{{ attribution }}</pre>
     </div>
-  </n-modal>
+  </JmModal>
 </template>
 
 <style scoped>

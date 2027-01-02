@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, watch } from 'vue'
 import type { Component } from 'vue'
-import { useMessage } from 'naive-ui'
+import { JmAlert, JmButton, useMessage } from './ui/index.ts'
 import JmIcon from './components/JmIcon.vue'
 import JmBrandLogo from './components/JmBrandLogo.vue'
 import { useStore } from './store.ts'
@@ -106,18 +106,18 @@ const activeTransferBadge = computed(() =>
 
 <template>
   <div v-if="appReady && store.config !== undefined" class="app-shell" :class="{ 'is-tablet': isTablet }">
-    <n-alert
+    <JmAlert
       v-if="store.config?.apiDomainMigrationPending"
       class="shell-alert"
       type="warning"
       closable
       @close="store.config.apiDomainMigrationPending = false">
       已保留原线路设置
-    </n-alert>
+    </JmAlert>
 
     <div v-if="storageChoicePending && !storageOnboardingShowing" class="storage-prompt" role="status">
       <span>选好书库位置后才能打开外部漫画</span>
-      <n-button size="small" type="primary" secondary @click="storageOnboardingShowing = true">选择位置</n-button>
+      <JmButton size="small" type="primary" secondary @click="storageOnboardingShowing = true">选择位置</JmButton>
     </div>
     <div class="shell-frame">
       <!-- 平板端常驻左侧导航：竖屏 76px 窄轨 / 横屏 220px 可折叠侧栏，底部固定一键深浅切换与设置 -->
@@ -332,7 +332,7 @@ const activeTransferBadge = computed(() =>
       <strong>初始化失败</strong>
       <span>{{ initializationError }}</span>
     </div>
-    <n-button type="primary" :loading="initializing" @click="initializeApp">重试</n-button>
+    <JmButton type="primary" :loading="initializing" @click="initializeApp">重试</JmButton>
   </div>
 
   <div v-else class="app-loading" aria-live="polite">

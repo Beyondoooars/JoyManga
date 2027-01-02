@@ -4,7 +4,7 @@ import { computed, h, onActivated, onDeactivated, onMounted, onScopeDispose, ref
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import LibraryTagsDialog from '../../dialogs/LibraryTagsDialog.vue'
 import { useStore } from '../../store.ts'
-import { NCheckbox, useDialog, useMessage } from 'naive-ui'
+import { JmCheckbox, useDialog, useMessage } from '../../ui/index.ts'
 import JmIcon from '../../components/JmIcon.vue'
 import ThemeToggleButton from '../../components/ThemeToggleButton.vue'
 import ProgressesPane from '../ProgressesPane/ProgressesPane.vue'
@@ -382,7 +382,7 @@ function confirmDeleteComics(selected: Comic[]) {
       h('div', [
         h('p', '移除书库记录、阅读进度与书签'),
         h(
-          NCheckbox,
+          JmCheckbox,
           {
             checked: deleteFiles.value,
             'onUpdate:checked': (value: boolean) => {

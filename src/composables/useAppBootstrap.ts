@@ -1,5 +1,5 @@
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import { commands, type LoginRespData } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import type { CurrentTabName } from '../types.ts'

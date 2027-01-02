@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { commands, type DownloadAllFavoritesEvent, events } from '../bindings.ts'
-import { type MessageReactive, useMessage } from 'naive-ui'
+import { type MessageReactive, useMessage } from '../ui/index.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import JmIcon from './JmIcon.vue'
 import { useStore } from '../store.ts'

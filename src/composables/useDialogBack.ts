@@ -1,5 +1,5 @@
 import { getCurrentInstance, getCurrentScope, onActivated, onDeactivated, onScopeDispose, onUnmounted } from 'vue'
-import type { DialogApi, DialogOptions, DialogReactive } from 'naive-ui'
+import type { DialogApi, DialogOptions, DialogReactive } from '../ui/index.ts'
 import { registerBackHandler } from './useAndroidBack.ts'
 
 type DialogCallback = (event: MouseEvent, dialog: DialogReactive) => boolean | void | Promise<boolean | void>
@@ -93,7 +93,7 @@ function openManagedDialog(
   const instance = opener({
     ...restOptions,
     positiveButtonProps,
-    // Naive UI 会忽略 onMaskClick 的返回值；关闭统一交给 settle。
+    // 遮罩关闭统一交给 settle 协调，不在组件内部直接销毁。
     maskClosable: false,
     onPositiveClick: async (event: MouseEvent) => {
       if (settled || confirming) return false
@@ -126,7 +126,7 @@ function openManagedDialog(
 
 /**
  * 让命令式弹窗的每条关闭路径都恰好结算一次。
- * 异步确认中返回只消费事件；返回 false 仍沿用 Naive UI 的保留弹窗语义。
+ * 异步确认中返回只消费事件；返回 false 保留弹窗不关闭。
  */
 export function openDialogWithBack(api: ManagedDialogApi, options: BackHandledDialogOptions): Promise<boolean> {
   return openManagedDialog(api, options, (detach) => {

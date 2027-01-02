@@ -1,7 +1,5 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import Components from 'unplugin-vue-components/vite'
-import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
 // @ts-expect-error process is a nodejs global
@@ -9,14 +7,7 @@ const host = process.env.TAURI_DEV_HOST
 
 // https://vitejs.dev/config/
 export default defineConfig(async ({ command }) => ({
-  plugins: [
-    vue(),
-    ...(command === 'serve' ? [vueDevTools()] : []),
-    Components({
-      resolvers: [NaiveUiResolver()],
-      dts: command === 'serve' ? 'src/components.d.ts' : false,
-    }),
-  ],
+  plugins: [vue(), ...(command === 'serve' ? [vueDevTools()] : [])],
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

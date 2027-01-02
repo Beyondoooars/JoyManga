@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { commands, type CommandErrorKind, type FavoriteSort } from '../bindings.ts'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'

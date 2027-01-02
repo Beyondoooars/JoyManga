@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import JmIcon from '../components/JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { JmButton, JmInput, JmModal, useMessage } from '../ui/index.ts'
 import { commands, type DirectoryEntry } from '../bindings.ts'
 import { formatCommandError, getErrorMessage } from '../utils/errors.ts'
 import { useBackHandler } from '../composables/useAndroidBack.ts'
@@ -146,7 +146,7 @@ async function createFolder() {
 </script>
 
 <template>
-  <n-modal v-model:show="show" :auto-focus="true" :trap-focus="true">
+  <JmModal v-model:show="show" :auto-focus="true" :trap-focus="true">
     <div class="storage-shell" role="dialog" aria-modal="true" aria-labelledby="storage-title">
       <header class="storage-header">
         <h2 id="storage-title">选择保存目录</h2>
@@ -168,18 +168,18 @@ async function createFolder() {
           <p class="storage-path" aria-label="当前所在目录">{{ currentPath }}</p>
         </div>
         <div class="storage-jump">
-          <n-input
+          <JmInput
             v-model:value="manualPath"
             aria-label="手动输入目录路径"
             placeholder="输入或粘贴路径"
             :disabled="loading || selecting || folderCreating"
             @keyup.enter="navigate(manualPath)" />
-          <n-button
+          <JmButton
             secondary
             :disabled="loading || selecting || folderCreating || !manualPath.trim()"
             @click="navigate(manualPath)">
             跳转
-          </n-button>
+          </JmButton>
         </div>
         <ul v-if="entries.length" class="storage-list" aria-label="子目录列表">
           <li v-for="entry in entries" :key="entry.path">
@@ -198,35 +198,35 @@ async function createFolder() {
       </div>
       <footer class="storage-footer">
         <div v-if="folderInputShowing" class="storage-create">
-          <n-input
+          <JmInput
             v-model:value="folderName"
             aria-label="新文件夹名称"
             placeholder="输入文件夹名称"
             :disabled="loading || selecting || folderCreating"
             @keyup.enter="createFolder" />
-          <n-button
+          <JmButton
             secondary
             :loading="folderCreating"
             :disabled="loading || selecting || !folderName.trim()"
             @click="createFolder">
             创建
-          </n-button>
-          <n-button quaternary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
+          </JmButton>
+          <JmButton quaternary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
             取消
-          </n-button>
+          </JmButton>
         </div>
         <div class="storage-actions">
-          <n-button secondary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
+          <JmButton secondary :disabled="loading || selecting || folderCreating" @click="toggleFolderInput">
             <template #icon><JmIcon name="folder-plus" :size="16" aria-hidden="true" /></template>
             新建文件夹
-          </n-button>
-          <n-button type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">
+          </JmButton>
+          <JmButton type="primary" :loading="selecting" :disabled="loading || folderCreating" @click="chooseCurrent">
             选择此目录
-          </n-button>
+          </JmButton>
         </div>
       </footer>
     </div>
-  </n-modal>
+  </JmModal>
 </template>
 
 <style scoped>
@@ -349,7 +349,7 @@ async function createFolder() {
   gap: 8px;
   margin-bottom: 16px;
 }
-.storage-jump :deep(.n-input) {
+.storage-jump :deep(.jm-ui-input) {
   min-height: 42px;
 }
 .storage-list {
@@ -419,7 +419,7 @@ async function createFolder() {
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
 }
-.storage-create :deep(.n-input) {
+.storage-create :deep(.jm-ui-input) {
   min-height: 42px;
 }
 .storage-actions {
@@ -428,7 +428,7 @@ async function createFolder() {
   justify-content: space-between;
   gap: 12px;
 }
-.storage-actions :deep(.n-button) {
+.storage-actions :deep(.jm-ui-btn) {
   min-height: 42px;
 }
 @media (pointer: coarse) {
@@ -456,12 +456,12 @@ async function createFolder() {
     display: grid;
     grid-template-columns: 1fr 1fr;
   }
-  .storage-actions :deep(.n-button),
+  .storage-actions :deep(.jm-ui-btn),
   .storage-back {
     min-height: 44px;
   }
-  .storage-create :deep(.n-input),
-  .storage-jump :deep(.n-input) {
+  .storage-create :deep(.jm-ui-input),
+  .storage-jump :deep(.jm-ui-input) {
     min-height: 44px;
   }
 }

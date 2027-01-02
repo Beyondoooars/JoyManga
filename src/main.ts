@@ -3,6 +3,8 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import './styles.css'
+import './ui/ui.css'
+import { installJmUi } from './ui/index.ts'
 import { recordFrontendError } from './utils/frontendErrors.ts'
 
 const pinia = createPinia()
@@ -21,4 +23,4 @@ window.addEventListener('unhandledrejection', (event) => {
   recordFrontendError('window:unhandledrejection', event.reason)
 })
 
-app.use(pinia).mount('#app')
+app.use(pinia).use(installJmUi).mount('#app')

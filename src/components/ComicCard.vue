@@ -4,7 +4,7 @@ import { CategoryRespData, CategorySubRespData, commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import FavoriteButton from './FavoriteButton.vue'
 import JmIcon from './JmIcon.vue'
-import { useMessage } from 'naive-ui'
+import { useMessage } from '../ui/index.ts'
 import { getErrorMessage, formatCommandError } from '../utils/errors.ts'
 import { useOnlineComicCover } from '../composables/useOnlineImage.ts'
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { InputInst, InputProps } from 'naive-ui'
+import { JmInput, type InputInst, type InputProps } from '../ui/index.ts'
 
 withDefaults(
   defineProps<{
@@ -42,8 +42,10 @@ defineExpose({ NInputRef })
 </script>
 
 <template>
-  <n-input
+  <JmInput
     ref="NInputRef"
+    class="float-input-host"
+    :class="[size ? `is-${size}` : 'is-medium', { 'has-float': floating }]"
     :size="size"
     :type="type"
     :clearable="clearable"
@@ -54,18 +56,32 @@ defineExpose({ NInputRef })
     @focus="onFocus"
     @blur="onBlur">
     <template #prefix>
-      <n-el tag="span" :class="['float-label', size ? `size-${size}` : '', { 'is-floating': floating }]">
+      <span :class="['float-label', size ? `size-${size}` : '', { 'is-floating': floating }]">
         {{ label }}
-      </n-el>
+      </span>
     </template>
-  </n-input>
+  </JmInput>
 </template>
 
 <style scoped>
+.float-input-host.jm-ui-input {
+  min-height: 48px;
+}
+
+.float-input-host.is-small.jm-ui-input {
+  min-height: 42px;
+}
+
+.float-input-host.is-large.jm-ui-input {
+  min-height: 52px;
+}
+
 .float-label {
-  padding: 0 4px;
+  padding: 0 2px;
   background: transparent;
   color: var(--jm-text-3);
+  font-size: var(--jm-fs-body);
+  line-height: 1;
   transform-origin: left center;
   pointer-events: none;
   transition:
@@ -80,19 +96,19 @@ defineExpose({ NInputRef })
 }
 
 .float-label.is-floating.size-tiny {
-  transform: translateY(-80%);
+  transform: translateY(-85%);
 }
 
 .float-label.is-floating.size-small {
-  transform: translateY(-95%);
+  transform: translateY(-98%);
 }
 
 .float-label.is-floating.size-medium {
-  transform: translateY(-108%);
+  transform: translateY(-110%);
 }
 
 .float-label.is-floating.size-large {
-  transform: translateY(-120%);
+  transform: translateY(-122%);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -101,26 +117,34 @@ defineExpose({ NInputRef })
   }
 }
 
-:deep(.n-input-wrapper) {
+:deep(.jm-ui-input__wrapper) {
+  position: relative;
   display: flex;
+  min-height: 36px;
   align-items: center;
   overflow: visible;
 }
 
-:deep(.n-input__prefix) {
+:deep(.jm-ui-input__prefix) {
   position: absolute;
+  top: 50%;
+  left: 0;
   z-index: 2;
+  margin-right: 0;
   line-height: 1;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
-:deep(.n-input__input-el) {
+:deep(.jm-ui-input__el) {
   position: relative;
   z-index: 3;
-  padding-top: 8px;
+  padding-top: 13px;
+  padding-bottom: 1px;
 }
 
-:deep(.n-input--focus) .float-label,
-:deep(.n-input:hover) .float-label {
+.float-input-host.is-focused .float-label,
+.float-input-host:hover:not(.is-disabled) .float-label {
   color: var(--jm-brand);
 }
 </style>
