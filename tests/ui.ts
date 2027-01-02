@@ -455,6 +455,55 @@ function createSearchFilterFixture() {
 }
 const searchFixture = searchFilterMock ? createSearchFilterFixture() : null
 
+type FixtureReadingScope = {
+  progress: Record<string, Record<string, unknown>>
+  bookmarks: Array<{ id: string; comicId?: number; [key: string]: unknown }>
+  bookViewers: Record<string, string>
+  forgotten: Set<string>
+}
+
+const fixtureReadingStore = {
+  localStorageMigrated: false,
+  legacy: {
+    progress: {} as Record<string, Record<string, unknown>>,
+    bookmarks: [] as Array<{ id: string; comicId?: number; [key: string]: unknown }>,
+    bookViewers: {} as Record<string, string>,
+  },
+  libraries: new Map<string, FixtureReadingScope>(),
+}
+
+function mergeFixtureReadingState(rootKey: string) {
+  const scope = fixtureReadingStore.libraries.get(rootKey)
+  const isForgotten = (cid: string) => scope?.forgotten.has(cid) ?? false
+  const progress: Record<string, Record<string, unknown>> = {}
+  for (const [cid, item] of Object.entries(fixtureReadingStore.legacy.progress)) {
+    if (!isForgotten(cid)) progress[cid] = structuredClone(item)
+  }
+  for (const [cid, item] of Object.entries(scope?.progress ?? {})) {
+    if (!isForgotten(cid)) progress[cid] = structuredClone(item)
+  }
+  const seenBookmarks = new Set<string>()
+  const bookmarks: Array<{ id: string; comicId?: number; [key: string]: unknown }> = []
+  for (const bm of [...(scope?.bookmarks ?? []), ...fixtureReadingStore.legacy.bookmarks]) {
+    if (isForgotten(String(bm.comicId)) || seenBookmarks.has(bm.id)) continue
+    seenBookmarks.add(bm.id)
+    bookmarks.push(structuredClone(bm))
+  }
+  const bookViewers: Record<string, string> = {}
+  for (const [cid, viewer] of Object.entries(fixtureReadingStore.legacy.bookViewers)) {
+    if (!isForgotten(cid)) bookViewers[cid] = viewer
+  }
+  for (const [cid, viewer] of Object.entries(scope?.bookViewers ?? {})) {
+    if (!isForgotten(cid)) bookViewers[cid] = viewer
+  }
+  return {
+    version: 1,
+    progress,
+    bookmarks,
+    ...(Object.keys(bookViewers).length > 0 ? { bookViewers } : {}),
+  }
+}
+
 window.__uiFixtureInvoke = async (command, args) => {
   if (searchFixture && (command === 'search_dual' || command === 'get_comic')) {
     window.__uiFixtureSearchTrace.push({ command, ...args })
@@ -509,6 +558,60 @@ window.__uiFixtureInvoke = async (command, args) => {
       else delete libraryTagsState.comicTags[comicId]
     }
     return structuredClone(libraryTagsState)
+  }
+  if (command === 'get_reading_state') {
+    const rootKey = String(args.libraryRoot ?? config.downloadDir).trim()
+    return {
+      state: mergeFixtureReadingState(rootKey),
+      localStorageMigrated: fixtureReadingStore.localStorageMigrated,
+    }
+  }
+  if (command === 'save_reading_state') {
+    const rootKey = String(args.libraryRoot ?? config.downloadDir).trim()
+    const incoming = structuredClone(args.state ?? { version: 1, progress: {}, bookmarks: [] })
+    const scope = fixtureReadingStore.libraries.get(rootKey) ?? {
+      progress: {},
+      bookmarks: [],
+      bookViewers: {},
+      forgotten: new Set<string>(),
+    }
+    for (const cid of Object.keys(incoming.progress ?? {})) scope.forgotten.delete(cid)
+    for (const bm of incoming.bookmarks ?? []) scope.forgotten.delete(String(bm.comicId))
+    for (const cid of Object.keys(incoming.bookViewers ?? {})) scope.forgotten.delete(cid)
+    for (const forgottenId of args.forgottenComicIds ?? []) {
+      const key = String(forgottenId)
+      delete incoming.progress?.[key]
+      if (Array.isArray(incoming.bookmarks)) {
+        incoming.bookmarks = incoming.bookmarks.filter((bm: { comicId?: number }) => String(bm.comicId) !== key)
+      }
+      if (incoming.bookViewers) delete incoming.bookViewers[key]
+      scope.forgotten.add(key)
+    }
+    scope.progress = incoming.progress ?? {}
+    scope.bookmarks = incoming.bookmarks ?? []
+    scope.bookViewers = incoming.bookViewers ?? {}
+    fixtureReadingStore.libraries.set(rootKey, scope)
+    return {
+      state: mergeFixtureReadingState(rootKey),
+      localStorageMigrated: fixtureReadingStore.localStorageMigrated,
+    }
+  }
+  if (command === 'import_legacy_reading_state') {
+    const incoming = structuredClone(args.state ?? { version: 1, progress: {}, bookmarks: [] })
+    Object.assign(fixtureReadingStore.legacy.progress, incoming.progress ?? {})
+    const seen = new Set(fixtureReadingStore.legacy.bookmarks.map((b: { id: string }) => b.id))
+    for (const bm of incoming.bookmarks ?? []) {
+      if (!seen.has(bm.id)) {
+        seen.add(bm.id)
+        fixtureReadingStore.legacy.bookmarks.push(bm)
+      }
+    }
+    Object.assign(fixtureReadingStore.legacy.bookViewers, incoming.bookViewers ?? {})
+    fixtureReadingStore.localStorageMigrated = true
+    return {
+      state: mergeFixtureReadingState(config.downloadDir),
+      localStorageMigrated: true,
+    }
   }
   if (command === 'set_comic_tags') {
     const removeSet = new Set(args.removeTagIds ?? [])
@@ -590,7 +693,7 @@ window.__uiFixtureInvoke = async (command, args) => {
   if (command === 'export_logs')
     return {
       success: true,
-      filePath: `${config.downloadDir}/logs/joymanga-diag-mock.zip`,
+      filePath: `${config.downloadDir}/logs/joymanga-diag-mock.json`,
       message: '诊断包已导出（模拟）',
     }
   if (command === 'test_image_download_speed')

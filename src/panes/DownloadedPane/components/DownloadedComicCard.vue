@@ -61,6 +61,7 @@ const props = defineProps<{
   libraryRoot: string | undefined
   checked: boolean
   selectionMode: boolean
+  menuCloseNonce?: number
 }>()
 
 const {
@@ -117,28 +118,50 @@ const menuY = ref(0)
 const merging = ref(false)
 let mergeMenuTarget: { comicId: number; root: string; epoch: number } | undefined
 let unregisterMenuBack: (() => void) | undefined
+let detachMenuViewportListeners: (() => void) | undefined
 
-function detachMenuBack() {
-  unregisterMenuBack?.()
-  unregisterMenuBack = undefined
+function closeMenuOnViewportChange() {
+  if (menuOpen.value) menuOpen.value = false
 }
 
+function detachMenuListeners() {
+  unregisterMenuBack?.()
+  unregisterMenuBack = undefined
+  detachMenuViewportListeners?.()
+  detachMenuViewportListeners = undefined
+}
+
+watch(
+  () => props.menuCloseNonce,
+  () => {
+    if (menuOpen.value) menuOpen.value = false
+  },
+)
+
 watch(menuOpen, (open) => {
-  detachMenuBack()
+  detachMenuListeners()
   if (open) {
     unregisterMenuBack = registerBackHandler(() => {
       if (!menuOpen.value) return false
       menuOpen.value = false
       return true
     }, 30)
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('scroll', closeMenuOnViewportChange, { capture: true, passive: true })
+      window.addEventListener('resize', closeMenuOnViewportChange, { passive: true })
+      detachMenuViewportListeners = () => {
+        window.removeEventListener('scroll', closeMenuOnViewportChange, { capture: true })
+        window.removeEventListener('resize', closeMenuOnViewportChange)
+      }
+    }
   }
 })
 
 onDeactivated(() => {
   menuOpen.value = false
-  detachMenuBack()
+  detachMenuListeners()
 })
-onUnmounted(detachMenuBack)
+onUnmounted(detachMenuListeners)
 
 const menuOptions = computed(() => [
   { label: '编辑标签', key: 'tags', icon: () => h(JmIcon, { name: 'tag', size: 16 }) },

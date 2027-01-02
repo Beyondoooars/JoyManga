@@ -611,4 +611,144 @@ class AndroidStateTest {
         val formatted = java.lang.String.format(java.util.Locale.ROOT, "nk:%016x", hash)
         assertEquals("nk:5fa5362be7a8b70a", formatted)
     }
+
+    @Test
+    fun syncBackgroundActiveCountRefreshesChangedChapterCountAndClearsStalePageMetrics() {
+        val state = DownloadStatusState()
+        assertFalse(state.syncBackgroundActiveCount(3))
+
+        assertEquals(Change.STARTED, state.update(5, "4.20MB/s", 12, 30, notifyCompleted = false))
+        // Unchanged active count keeps existing progress snapshot untouched
+        assertFalse(state.syncBackgroundActiveCount(5))
+        assertEquals(DownloadProgress(5, "4.20MB/s", 12, 30), state.progress)
+
+        // Non-positive counts are handled by finishFromBackground, not syncBackgroundActiveCount
+        assertFalse(state.syncBackgroundActiveCount(0))
+        assertFalse(state.syncBackgroundActiveCount(-1))
+
+        // Background chapter completion or native cancel updates active count and clears stale foreground metrics
+        assertTrue(state.syncBackgroundActiveCount(3))
+        assertEquals(DownloadProgress(3, "", 0, 0), state.progress)
+    }
+
+    @Test
+    fun monotonicSeqGateSerializesConcurrentAllocationSoOlderThreadNeverOverwritesNewerTicket() {
+        val gate = MonotonicSeqGate()
+        gate.activate()
+
+        val firstAllocated = java.util.concurrent.CountDownLatch(1)
+        val secondFinished = java.util.concurrent.CountDownLatch(1)
+        val secondTicketRef = java.util.concurrent.atomic.AtomicReference<MonotonicSeqGate.Ticket?>()
+
+        val secondThread = Thread {
+            assertTrue(firstAllocated.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            secondTicketRef.set(gate.nextTicket())
+            secondFinished.countDown()
+        }
+        secondThread.start()
+
+        val firstTicket = checkNotNull(
+            gate.nextTicket {
+                firstAllocated.countDown()
+                // Hold inside critical section briefly to verify secondThread blocks until lastLocalSeq is written
+                Thread.sleep(25)
+            },
+        )
+        assertTrue(secondFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        secondThread.join(5_000)
+
+        val secondTicket = checkNotNull(secondTicketRef.get())
+        assertTrue(secondTicket.seq > firstTicket.seq)
+        assertFalse(gate.isCurrent(firstTicket))
+        assertTrue(gate.isCurrent(secondTicket))
+
+        gate.deactivate()
+        assertFalse(gate.isCurrent(secondTicket))
+        assertNull(gate.nextTicket())
+    }
+
+    @Test
+    fun externalProviderCheckAllowsCrossProfileGrantedUrisWhileBlockingSelfConfusedDeputy() {
+        val ownPkg = "com.joymanga.app"
+        val ownUid = 10234
+
+        // Normal external file manager in same profile with granted read permission -> allowed
+        assertTrue(
+            isExternalProviderAllowed(
+                authority = "com.android.externalstorage.documents",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = "com.android.externalstorage",
+                resolvedProviderUid = 10055,
+                uriReadPermissionGranted = true,
+            ),
+        )
+
+        // Cross-profile (Work Profile / Android 15 Private Space / Dual-App) where provider resolves to null
+        // in current profile, but kernel URI grant is valid -> allowed
+        assertTrue(
+            isExternalProviderAllowed(
+                authority = "0@ru.zdevs.zarchiver.provider",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = null,
+                resolvedProviderUid = null,
+                uriReadPermissionGranted = true,
+            ),
+        )
+
+        // Cross-profile without URI grant -> rejected
+        assertFalse(
+            isExternalProviderAllowed(
+                authority = "0@ru.zdevs.zarchiver.provider",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = null,
+                resolvedProviderUid = null,
+                uriReadPermissionGranted = false,
+            ),
+        )
+
+        // Confused-deputy attacks targeting own package, own UID, or cross-user own authority prefix -> rejected
+        assertFalse(
+            isExternalProviderAllowed(
+                authority = "com.joymanga.app.provider",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = ownPkg,
+                resolvedProviderUid = ownUid,
+                uriReadPermissionGranted = true,
+            ),
+        )
+        assertFalse(
+            isExternalProviderAllowed(
+                authority = "0@com.joymanga.app.androidx-startup",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = null,
+                resolvedProviderUid = null,
+                uriReadPermissionGranted = true,
+            ),
+        )
+        assertFalse(
+            isExternalProviderAllowed(
+                authority = "shared.uid.authority",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = "other.pkg.same.uid",
+                resolvedProviderUid = ownUid,
+                uriReadPermissionGranted = true,
+            ),
+        )
+        assertFalse(
+            isExternalProviderAllowed(
+                authority = "0@   ",
+                ownPackageName = ownPkg,
+                ownUid = ownUid,
+                resolvedProviderPackageName = null,
+                resolvedProviderUid = null,
+                uriReadPermissionGranted = true,
+            ),
+        )
+    }
 }

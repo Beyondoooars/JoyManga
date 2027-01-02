@@ -1,14 +1,33 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import process, { type ProcessEnv } from 'node:process'
 import { parseEnv } from 'node:util'
 
-const { NDK_VERSION, BUILD_TOOLS_VERSION, MIN_SDK } = parseEnv(
-  readFileSync(new URL('./android-toolchain.properties', import.meta.url), 'utf8'),
-)
+const parsedToolchain = parseEnv(readFileSync(new URL('./android-toolchain.properties', import.meta.url), 'utf8'))
+const NDK_VERSION = parsedToolchain.NDK_VERSION ?? ''
+const BUILD_TOOLS_VERSION = parsedToolchain.BUILD_TOOLS_VERSION ?? ''
+const MIN_SDK = parsedToolchain.MIN_SDK ?? '24'
 
-export function resolveAndroidToolchain(env = process.env) {
+export interface ResolvedAndroidToolchain {
+  sdk: string
+  ndk: string
+  buildToolsDir: string
+  env: ProcessEnv
+  llvmStrip: string
+}
+
+function isErrnoWithCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code
+}
+
+export function resolveAndroidToolchain(env: ProcessEnv = process.env): ResolvedAndroidToolchain {
   const { platform } = process
-  const host = { win32: 'windows-x86_64', linux: 'linux-x86_64', darwin: 'darwin-x86_64' }[platform]
+  const hostMap: Record<string, string | undefined> = {
+    win32: 'windows-x86_64',
+    linux: 'linux-x86_64',
+    darwin: 'darwin-x86_64',
+  }
+  const host = hostMap[platform]
   if (!host) throw new Error(`不支持的 Android 构建平台 ${platform}`)
 
   const windowsSdk =
@@ -17,11 +36,11 @@ export function resolveAndroidToolchain(env = process.env) {
   if (!sdk) throw new Error('请将 ANDROID_HOME 指向 Android SDK')
 
   const ndk = path.join(sdk, 'ndk', NDK_VERSION)
-  let properties
+  let properties: string
   try {
     properties = readFileSync(path.join(ndk, 'source.properties'), 'utf8')
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error
+    if (!isErrnoWithCode(error, 'ENOENT')) throw error
     throw new Error(`缺少 Android NDK ${NDK_VERSION}，请在 ${sdk} 安装 sdkmanager "ndk;${NDK_VERSION}"`, {
       cause: error,
     })

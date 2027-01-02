@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import process, { type ProcessEnv } from 'node:process'
 import { parseEnv } from 'node:util'
 
 const RELEASE_ENV_FILE = '.env.release.local'
-const SIGNING_KEYS = ['KEYSTORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD', 'ANDROID_CERT_SHA256']
+const SIGNING_KEYS = ['KEYSTORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD', 'ANDROID_CERT_SHA256'] as const
 
-export function assertSecretsUntracked(rootDir, gitEnv = process.env) {
+export function assertSecretsUntracked(rootDir: string, gitEnv: ProcessEnv = process.env): void {
   const check = spawnSync(
     'git',
     [
@@ -30,24 +31,27 @@ export function assertSecretsUntracked(rootDir, gitEnv = process.env) {
   }
 }
 
-export function loadReleaseEnv(rootDir, targetEnv = process.env) {
+export function loadReleaseEnv(
+  rootDir: string,
+  targetEnv: ProcessEnv = process.env,
+): { loaded: boolean; filePath: string } {
   assertSecretsUntracked(rootDir, targetEnv)
   const filePath = path.join(rootDir, RELEASE_ENV_FILE)
   if (!existsSync(filePath)) return { loaded: false, filePath }
   const parsed = parseEnv(readFileSync(filePath, 'utf8'))
   for (const [key, value] of Object.entries(parsed)) {
-    if ((targetEnv[key] === undefined || targetEnv[key] === '') && value !== '') {
+    if ((targetEnv[key] === undefined || targetEnv[key] === '') && value !== undefined && value !== '') {
       targetEnv[key] = value
     }
   }
   return { loaded: true, filePath }
 }
 
-export function keystorePath(rootDir) {
+export function keystorePath(rootDir: string): string {
   return path.join(rootDir, 'src-tauri', 'gen', 'android', 'app', 'release.keystore')
 }
 
-export function normalizeCertSha256(raw) {
+export function normalizeCertSha256(raw: string | undefined | null): string {
   const cleaned = String(raw ?? '')
     .replace(/[:\s]/g, '')
     .toLowerCase()
@@ -57,12 +61,15 @@ export function normalizeCertSha256(raw) {
   return cleaned
 }
 
-export function hasReleaseSigningCredentials(rootDir, env = process.env) {
+export function hasReleaseSigningCredentials(rootDir: string, env: ProcessEnv = process.env): boolean {
   if (!existsSync(keystorePath(rootDir))) return false
   return SIGNING_KEYS.every((key) => Boolean(env[key]?.trim()))
 }
 
-export function requireReleaseSigningCredentials(rootDir, env = process.env) {
+export function requireReleaseSigningCredentials(
+  rootDir: string,
+  env: ProcessEnv = process.env,
+): { keystore: string; certSha256: string } {
   const ks = keystorePath(rootDir)
   if (!existsSync(ks)) {
     throw new Error(`缺少正式签名证书文件：${ks}`)

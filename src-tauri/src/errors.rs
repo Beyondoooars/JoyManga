@@ -154,13 +154,6 @@ pub fn classify(error: &anyhow::Error) -> CommandErrorKind {
                 return kind;
             }
         }
-        if let Some(err) = cause.downcast_ref::<reqwest_middleware::Error>() {
-            if let Some(err) = reqwest_error_in_middleware(err) {
-                if let Some(kind) = kind_for_reqwest_error(err) {
-                    return kind;
-                }
-            }
-        }
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             return kind_for_io(io.kind());
         }
@@ -257,26 +250,6 @@ pub fn is_retryable(kind: FailureKind, stage: TaskStage) -> bool {
     }
 }
 
-/// 从 reqwest-middleware 的错误里取出底层的 reqwest 错误。
-///
-/// reqwest-retry 0.9 会把最终失败包成 `RetryError::WithRetries { err }` / `RetryError::Error(err)`，
-/// 外层 `Error::Middleware(_)` 的 `is_timeout()` / `status()` 恒为 false / None；
-/// 若不沿包装链解包，超时、连接失败和 429 都会被误归为 Unknown。
-pub(crate) fn reqwest_error_in_middleware(
-    error: &reqwest_middleware::Error,
-) -> Option<&reqwest::Error> {
-    match error {
-        reqwest_middleware::Error::Reqwest(error) => Some(error),
-        reqwest_middleware::Error::Middleware(error) => {
-            let retry = error.downcast_ref::<reqwest_retry::RetryError>()?;
-            match retry {
-                reqwest_retry::RetryError::WithRetries { err, .. }
-                | reqwest_retry::RetryError::Error(err) => reqwest_error_in_middleware(err),
-            }
-        }
-    }
-}
-
 fn failure_kind(error: &anyhow::Error) -> FailureKind {
     for cause in error.chain() {
         if let Some(failure) = cause.downcast_ref::<crate::jm_client::ApiFailure>() {
@@ -292,10 +265,6 @@ fn failure_kind(error: &anyhow::Error) -> FailureKind {
         }
         if let Some(err) = cause.downcast_ref::<reqwest::Error>() {
             return failure_kind_for_reqwest(err);
-        }
-        if let Some(err) = cause.downcast_ref::<reqwest_middleware::Error>() {
-            return reqwest_error_in_middleware(err)
-                .map_or(FailureKind::Unknown, failure_kind_for_reqwest);
         }
         if let Some(err) = cause.downcast_ref::<std::io::Error>() {
             return failure_kind_for_io(err.kind());
@@ -546,22 +515,13 @@ mod tests {
         assert_eq!(failure.attempts, 1);
     }
 
-    fn wrap_with_retries(error: reqwest_middleware::Error) -> reqwest_middleware::Error {
-        reqwest_middleware::Error::Middleware(
-            reqwest_retry::RetryError::WithRetries {
-                retries: 2,
-                err: error,
-            }
-            .into(),
-        )
-    }
-
     #[tokio::test]
-    async fn retry_middleware_errors_keep_transport_classification() {
+    async fn reqwest_transport_errors_keep_classification() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // 连接失败：指向本机未监听的端口，确保是 is_connect。
         let connect = crate::tls::client_builder()
+            .no_proxy()
             .build()
             .unwrap()
             .get("http://127.0.0.1:1/")
@@ -569,9 +529,7 @@ mod tests {
             .await
             .expect_err("本机 1 端口不应有服务");
         assert!(connect.is_connect());
-        let wrapped = anyhow::Error::from(wrap_with_retries(reqwest_middleware::Error::Reqwest(
-            connect,
-        )));
+        let wrapped = anyhow::Error::from(connect).context("请求失败");
         assert_eq!(classify(&wrapped), CommandErrorKind::Network);
         assert_eq!(
             classify_failure(&wrapped, TaskStage::Downloading).kind,
@@ -588,6 +546,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
         let timeout = crate::tls::client_builder()
+            .no_proxy()
             .timeout(Duration::from_millis(100))
             .build()
             .unwrap()
@@ -597,9 +556,7 @@ mod tests {
             .expect_err("服务端不响应时应超时");
         server.abort();
         assert!(timeout.is_timeout());
-        let wrapped = anyhow::Error::from(wrap_with_retries(reqwest_middleware::Error::Reqwest(
-            timeout,
-        )));
+        let wrapped = anyhow::Error::from(timeout).context("请求超时");
         assert_eq!(classify(&wrapped), CommandErrorKind::Timeout);
         assert_eq!(
             classify_failure(&wrapped, TaskStage::Downloading).kind,
@@ -621,6 +578,7 @@ mod tests {
                 .unwrap();
         });
         let error = crate::tls::client_builder()
+            .no_proxy()
             .build()
             .unwrap()
             .get(format!("http://{addr}/"))
@@ -631,8 +589,7 @@ mod tests {
             .expect_err("429 应被 error_for_status 视为错误");
         server.await.unwrap();
         assert_eq!(error.status(), Some(reqwest::StatusCode::TOO_MANY_REQUESTS));
-        let wrapped =
-            anyhow::Error::from(wrap_with_retries(reqwest_middleware::Error::Reqwest(error)));
+        let wrapped = anyhow::Error::from(error).context("限流");
         assert_eq!(classify(&wrapped), CommandErrorKind::Network);
         assert_eq!(
             classify_failure(&wrapped, TaskStage::Downloading).kind,

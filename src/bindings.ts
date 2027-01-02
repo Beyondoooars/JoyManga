@@ -143,6 +143,14 @@ export const commands = {
     typedError<LibraryTagsSnapshot, CommandError>(
       __TAURI_INVOKE('set_comic_tags', { comicIds, addTagIds, removeTagIds, expectedRoot }),
     ),
+  getReadingState: (libraryRoot: string | null) =>
+    typedError<ReadingStateSnapshot, CommandError>(__TAURI_INVOKE('get_reading_state', { libraryRoot })),
+  saveReadingState: (libraryRoot: string | null, state: ReadingStatePayload, forgottenComicIds: string[] | null) =>
+    typedError<ReadingStateSnapshot, CommandError>(
+      __TAURI_INVOKE('save_reading_state', { libraryRoot, state, forgottenComicIds }),
+    ),
+  importLegacyReadingState: (state: ReadingStatePayload) =>
+    typedError<ReadingStateSnapshot, CommandError>(__TAURI_INVOKE('import_legacy_reading_state', { state })),
 }
 
 /** Events */
@@ -223,6 +231,8 @@ export type BackgroundFailureEvent = {
   message: string
   dedupeKey: string
 }
+
+export type BookViewer = 'RightToLeft' | 'LeftToRight' | 'Scroll'
 
 export type Category = {
   id: string | null
@@ -848,6 +858,17 @@ export type ProxyMode = 'System' | 'NoProxy' | 'Custom' | 'Socks5'
 
 export type ReaderFitMode = 'width' | 'height' | 'screen' | 'original'
 
+export type ReadingBookmark = {
+  id: string
+  comicId: number
+  chapterId: number
+  comicTitle: string
+  chapterTitle: string
+  page: number
+  totalPages: number
+  updatedAt: number | null
+}
+
 /**
  *  阅读方向：决定点击区域、键盘、滑动与"上一页/下一页"按钮的语义。
  *
@@ -865,6 +886,28 @@ export type ReadingMode =
   | 'Paginated'
   /**  上下滚动：整章纵向排列，一屏可看多页，适合条漫和快速浏览。 */
   | 'Scroll'
+
+export type ReadingProgress = {
+  comicId: number
+  chapterId: number
+  comicTitle: string
+  chapterTitle: string
+  page: number
+  totalPages: number
+  updatedAt: number | null
+}
+
+export type ReadingStatePayload = {
+  version: number
+  progress: { [key in string]: ReadingProgress }
+  bookmarks: ReadingBookmark[]
+  bookViewers?: { [key in string]: BookViewer }
+}
+
+export type ReadingStateSnapshot = {
+  state: ReadingStatePayload
+  localStorageMigrated: boolean
+}
 
 export type RelatedListRespData = {
   id?: string

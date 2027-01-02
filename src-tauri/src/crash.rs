@@ -61,9 +61,12 @@ fn write_report(info: &std::panic::PanicHookInfo<'_>) {
     let thread = std::thread::current();
     let thread_name = thread.name().unwrap_or("unnamed");
 
-    let report = format!(
-        "time_unix={timestamp}\nthread={thread_name}\nlocation={location}\nmessage={payload}\n\nbacktrace:\n{}\n",
-        std::backtrace::Backtrace::force_capture()
+    let report = format_crash_report(
+        timestamp,
+        thread_name,
+        &location,
+        &payload,
+        &std::backtrace::Backtrace::force_capture().to_string(),
     );
 
     // 用 create_new 避免同一秒内多次崩溃互相覆盖；失败再退化为普通追加。
@@ -79,6 +82,23 @@ fn write_report(info: &std::panic::PanicHookInfo<'_>) {
             .open(&path)
             .and_then(|mut file| file.write_all(report.as_bytes()));
     }
+}
+
+fn format_crash_report(
+    timestamp: u64,
+    thread_name: &str,
+    location: &str,
+    payload: &str,
+    backtrace: &str,
+) -> String {
+    let raw = format!(
+        "time_unix={timestamp}\nthread={thread_name}\nlocation={location}\nmessage={payload}\n\nbacktrace:\n{backtrace}\n"
+    );
+    let mut redacted = crate::diagnostics::redact_text(&raw);
+    if !redacted.ends_with('\n') {
+        redacted.push('\n');
+    }
+    redacted
 }
 
 fn panic_payload(info: &std::panic::PanicHookInfo<'_>) -> String {
@@ -109,5 +129,21 @@ mod tests {
         assert_eq!(dir_slot().read().as_deref(), Some(dir.as_path()));
         assert!(dir.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_report_redacts_credentials_cookies_and_signed_urls() {
+        let report = format_crash_report(
+            1_727_610_000,
+            "worker-1",
+            "src/jm_client/mod.rs:10:5",
+            "request https://cdn.example/media/photos/1/0001.webp?sig=secret123 failed with cookie=AVS=tok999 password=my_pw",
+            "0: joymanga::run",
+        );
+        assert!(!report.contains("secret123"), "{report}");
+        assert!(!report.contains("tok999"), "{report}");
+        assert!(!report.contains("my_pw"), "{report}");
+        assert!(report.contains("?<redacted>"), "{report}");
+        assert!(report.ends_with('\n'));
     }
 }

@@ -269,22 +269,10 @@ pub(crate) fn from_cbz_with_cover(cbz_path: &Path, load_cover: bool) -> anyhow::
             crate::image_data::MAX_METADATA_BYTES,
         )
         .context("读取CBZ包内`ComicInfo.xml`失败")?;
-        let info: ComicInfo = yaserde::de::from_reader(content.as_slice())
-            .map_err(|e| anyhow!("反序列化`ComicInfo.xml`失败: {e}"))?;
+        let info = ComicInfo::from_xml_bytes(&content).context("反序列化`ComicInfo.xml`失败")?;
 
-        let authors = if info.writer.is_empty() {
-            vec![]
-        } else {
-            info.writer
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .collect()
-        };
-        let tags = if info.tags.is_empty() {
-            vec![]
-        } else {
-            info.tags.split(',').map(|s| s.trim().to_string()).collect()
-        };
+        let authors = ComicInfo::split_csv_list(&info.writer);
+        let tags = ComicInfo::split_csv_list(&info.tags);
         let order = info
             .number
             .as_deref()
@@ -1313,11 +1301,7 @@ pub(crate) fn read_embedded_comic_id_from_cbz(path: &Path) -> anyhow::Result<Opt
 /// - 同一文件名重复扫描得到相同 ID，书库记录可复用。
 pub(crate) fn external_cbz_id(path: &Path) -> i64 {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in stem.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
-    }
+    let hash = crate::utils::fnv1a_64(stem.as_bytes());
     let hash = (hash & 0x7FFF_FFFF_FFFF_FFFF) % 1_000_000_000_000;
     -(hash as i64).max(1)
 }

@@ -503,10 +503,15 @@ impl Config {
         let base_dir = storage.base_dir();
         let config_path = storage.config_path();
 
-        atomic_fs::recover_file_backup(config_path)?;
+        let active_config_path =
+            crate::state_recovery::active_path_with(config_path, "config", |bytes| {
+                serde_json::from_slice::<serde_json::Value>(bytes)
+                    .is_ok_and(|value| value.is_object())
+            });
+        atomic_fs::recover_file_backup(&active_config_path)?;
 
-        let (mut config, repaired_config, needs_initial_save) = if config_path.exists() {
-            let config_string = std::fs::read_to_string(config_path)?;
+        let (mut config, repaired_config, needs_initial_save) = if active_config_path.exists() {
+            let config_string = std::fs::read_to_string(&active_config_path)?;
             let (cfg, repaired) = match deserialize_config_from_storage(&config_string) {
                 Ok(config) if Config::validate(&config).is_ok() => (config, false),
                 // 缺字段、字段类型错误或值越界时逐字段恢复，保留其余有效配置。
@@ -519,11 +524,11 @@ impl Config {
         };
 
         if repaired_config {
-            let backup_path = config_path
+            let backup_path = active_config_path
                 .parent()
-                .context(format!("配置`{}`没有父目录", config_path.display()))?
+                .context(format!("配置`{}`没有父目录", active_config_path.display()))?
                 .join(format!("config.invalid-{}.json", uuid::Uuid::new_v4()));
-            let config_string = std::fs::read_to_string(config_path)?;
+            let config_string = std::fs::read_to_string(&active_config_path)?;
             let sanitized_backup = sanitize_invalid_config_backup(&config_string);
             atomic_fs::write(&backup_path, sanitized_backup).context(format!(
                 "备份需要修复的配置到`{}`失败",
@@ -539,7 +544,7 @@ impl Config {
         if needs_initial_save {
             // 启动期仅在首次创建、发生字段修复/版本迁移或存在未加密历史明文凭据时落盘，
             // 避免每次正常冷启动都重加密凭据并在主窗口创建前同步 fsync 写盘。
-            if let Err(error) = config.save_to(config_path) {
+            if let Err(error) = config.save_to(&active_config_path) {
                 tracing::warn!(error = %error, "启动时保存配置失败，本次使用内存中的配置");
             }
         }
@@ -1450,5 +1455,51 @@ mod route_migration_tests {
         cfg.custom_image_domain = "my-img-mirror.example.com".to_string();
         assert!(cfg.validate().is_ok());
         assert!(cfg.fallback_image_domains().is_empty());
+    }
+
+    #[test]
+    fn config_new_restores_truncated_config_from_overwrite_recover_backup() {
+        let dir = std::env::temp_dir().join(format!("jm-cfg-recover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(CONFIG_FILE_NAME);
+        let storage = ConfigStorage {
+            config_path: config_path.clone(),
+            logs_dir: dir.join(LOGS_DIR_NAME),
+            webview_data_dir: dir.join("webview"),
+            app_data_dir: dir.clone(),
+        };
+
+        let mut expected = Config::default(&dir);
+        expected.chapter_concurrency = 4;
+        expected.img_concurrency = 12;
+        expected.network_timeout_secs = 28;
+        expected.save_to_path(&config_path).unwrap();
+        let valid_bytes = std::fs::read(&config_path).unwrap();
+
+        // 模拟 copy_over 截断正式文件并留下完好的 .recover-<uuid> 副本
+        let recover_path = dir.join(format!(
+            ".{CONFIG_FILE_NAME}.recover-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&recover_path, &valid_bytes).unwrap();
+        std::fs::write(&config_path, b"{\"revision\":1,\"trunc").unwrap();
+
+        let loaded = Config::new(&storage).unwrap();
+        assert_eq!(loaded.chapter_concurrency, 4);
+        assert_eq!(loaded.img_concurrency, 12);
+        assert_eq!(loaded.network_timeout_secs, 28);
+        assert!(!recover_path.exists());
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|e| e
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("config.invalid-")),
+            "恢复成功时不应生成 config.invalid-* 备份"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

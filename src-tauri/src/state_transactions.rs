@@ -19,6 +19,11 @@ pub(crate) struct StateJournal {
     /// 仅管理本次恢复所写的书库。旧事务或未提供标签的备份不触碰目录记录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_tags: Option<(PathBuf, crate::library_catalog::LibraryTagsSnapshot)>,
+    /// 恢复包含阅读记录的备份时的旧阅读状态文件快照；`reading_state_managed == false` 时不触碰阅读记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_reading_state: Option<serde_json::Value>,
+    #[serde(default)]
+    pub reading_state_managed: bool,
     pub committed: bool,
 }
 
@@ -43,6 +48,8 @@ impl StateJournal {
             previous_intents: self.previous_intents.clone(),
             intents_managed: self.intents_managed,
             previous_tags: self.previous_tags.clone(),
+            previous_reading_state: self.previous_reading_state.clone(),
+            reading_state_managed: self.reading_state_managed,
             committed: self.committed,
         };
         if !sanitized.previous_config.username.is_empty()
@@ -429,6 +436,19 @@ fn recover_state_replace(config_path: &Path, state_path: &Path) -> anyhow::Resul
             )
             .context("恢复归档意图失败，事务日志已保留")?;
         }
+        if journal.reading_state_managed {
+            if let Some(previous_rs) = journal.previous_reading_state.as_ref() {
+                if let Err(error) = crate::reading_state::validate_store_snapshot(previous_rs) {
+                    quarantine(state_path);
+                    return Err(error).context("阅读记录事务快照无效，事务日志已隔离保留");
+                }
+            }
+            crate::reading_state::restore_raw_file_snapshot(
+                config_path,
+                journal.previous_reading_state.as_ref(),
+            )
+            .context("恢复阅读记录失败，事务日志已保留")?;
+        }
     }
     std::fs::remove_file(state_path)?;
     Ok(())
@@ -518,6 +538,8 @@ mod tests {
                 previous_intents: None,
                 intents_managed: false,
                 previous_tags: Some((root.clone(), before.clone())),
+                previous_reading_state: None,
+                reading_state_managed: false,
                 committed,
             };
             journal.save(&dir.join(".state-replace.json"))?;
@@ -569,6 +591,8 @@ mod tests {
                 "manual": manual,
             })),
             intents_managed: true,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&root.join(".state-replace.json")).unwrap();
@@ -605,6 +629,8 @@ mod tests {
             previous_queue: None,
             previous_intents: None,
             intents_managed: false,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&root.join(".state-replace.json")).unwrap();
@@ -632,6 +658,8 @@ mod tests {
             previous_queue: None,
             previous_intents: None,
             intents_managed: false,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&root.join(".state-replace.json")).unwrap();
@@ -668,6 +696,8 @@ mod tests {
             // 不受支持的旧备份不能再写回；保留隔离日志，而不是每次启动重做配置回滚。
             previous_intents: Some(serde_json::json!({ "version": 99, "entries": {} })),
             intents_managed: true,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&state_path).unwrap();
@@ -897,6 +927,8 @@ mod tests {
             previous_queue: None,
             previous_intents: None,
             intents_managed: false,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&state_path).unwrap();
@@ -992,6 +1024,8 @@ mod tests {
                 "scoped": [{ "comic_id": 7, "root": "relative/path", "manual": true }]
             })),
             intents_managed: true,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&state_path).unwrap();
@@ -1038,6 +1072,8 @@ mod tests {
                 "entries": { "1": "merge" },
             })),
             intents_managed: true,
+            previous_reading_state: None,
+            reading_state_managed: false,
             committed: false,
         };
         journal.save(&state_path).unwrap();
@@ -1057,6 +1093,69 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&intents_path).unwrap()).unwrap();
         assert_eq!(restored["entries"]["1"], "merge");
         assert!(restored["entries"].get("9").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_state_replace_rolls_back_managed_reading_state() {
+        let root = std::env::temp_dir().join(format!("jm-state-rs-{}", uuid::Uuid::new_v4()));
+        let lib = root.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let config_path = root.join("config.json");
+        let state_path = root.join(".state-replace.json");
+        let rs_path = crate::reading_state::reading_state_path(&config_path);
+
+        let mut before = crate::reading_state::ReadingStatePayload::default();
+        before.progress.insert(
+            "11".into(),
+            crate::reading_state::ReadingProgress {
+                comic_id: 11,
+                chapter_id: 110,
+                comic_title: "回滚前".into(),
+                chapter_title: "第1话".into(),
+                page: 3,
+                total_pages: 10,
+                updated_at: 100.0,
+            },
+        );
+        crate::reading_state::save_reading_state_at(&config_path, &lib, before.clone(), None)
+            .unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rs_path).unwrap()).unwrap();
+
+        // 覆盖写入新阅读状态，模拟事务提交前中断
+        let mut partial = crate::reading_state::ReadingStatePayload::default();
+        partial.progress.insert(
+            "22".into(),
+            crate::reading_state::ReadingProgress {
+                comic_id: 22,
+                chapter_id: 220,
+                comic_title: "半途状态".into(),
+                chapter_title: "第2话".into(),
+                page: 5,
+                total_pages: 10,
+                updated_at: 200.0,
+            },
+        );
+        crate::reading_state::save_reading_state_at(&config_path, &lib, partial, None).unwrap();
+
+        let journal = StateJournal {
+            previous_tags: None,
+            previous_config: crate::config::Config::default(&root),
+            previous_queue: None,
+            previous_intents: None,
+            intents_managed: false,
+            previous_reading_state: Some(snapshot),
+            reading_state_managed: true,
+            committed: false,
+        };
+        journal.save(&state_path).unwrap();
+
+        recover(&config_path);
+
+        assert!(!state_path.exists());
+        let restored = crate::reading_state::get_reading_state_at(&config_path, &lib).unwrap();
+        assert_eq!(restored.state, before);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

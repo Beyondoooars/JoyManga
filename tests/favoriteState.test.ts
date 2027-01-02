@@ -1,7 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia } from 'pinia'
-import { useStore } from '../src/store.ts'
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  configurable: true,
+  writable: true,
+})
+
+const { useStore } = await import('../src/store.ts')
 
 test('local archive metadata cannot overwrite the current account favorite state', () => {
   const store = useStore(createPinia())

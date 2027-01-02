@@ -2,9 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   emptyReadingState,
+  MAX_BOOK_VIEWERS,
   MAX_TITLE_LENGTH,
   parseReadingState,
   parseReadingStateBackup,
+  recordBookViewer,
   recordProgress,
   sanitizeReadingStateValue,
   toggleBookmark,
@@ -86,4 +88,30 @@ test('per-book viewers round trip with imported books and old backups keep globa
   assert.deepEqual(parseReadingStateBackup(JSON.parse(JSON.stringify(state))), state)
   assert.equal(parseReadingStateBackup({ ...state, bookViewers: { 12: 'unknown' } }), null)
   assert.equal(parseReadingStateBackup({ ...state, bookViewers: { '01': 'Scroll' } }), null)
+})
+
+test('bookViewers are capped at MAX_BOOK_VIEWERS and clearing removes empty bookViewers object', () => {
+  let state = emptyReadingState()
+  for (let id = 1; id <= MAX_BOOK_VIEWERS + 5; id++) {
+    state = recordBookViewer(state, id, 'Scroll')
+  }
+  assert.equal(Object.keys(state.bookViewers ?? {}).length, MAX_BOOK_VIEWERS)
+  assert.equal(state.bookViewers?.['1'], undefined)
+  assert.equal(state.bookViewers?.[String(MAX_BOOK_VIEWERS + 5)], 'Scroll')
+
+  // Backup parser rejects overflowed bookViewers rather than silently dropping entries
+  const overflowViewers: Record<string, string> = {}
+  for (let id = 1; id <= MAX_BOOK_VIEWERS + 1; id++) overflowViewers[String(id)] = 'RightToLeft'
+  assert.equal(parseReadingStateBackup({ version: 1, progress: {}, bookmarks: [], bookViewers: overflowViewers }), null)
+  assert.equal(
+    Object.keys(
+      sanitizeReadingStateValue({ version: 1, progress: {}, bookmarks: [], bookViewers: overflowViewers })
+        ?.bookViewers ?? {},
+    ).length,
+    MAX_BOOK_VIEWERS,
+  )
+
+  const single = recordBookViewer(emptyReadingState(), 42, 'LeftToRight')
+  assert.deepEqual(single.bookViewers, { 42: 'LeftToRight' })
+  assert.equal(recordBookViewer(single, 42, null).bookViewers, undefined)
 })

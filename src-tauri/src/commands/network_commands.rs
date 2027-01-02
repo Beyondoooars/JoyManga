@@ -13,11 +13,7 @@ pub(crate) fn hash_network_key(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in trimmed.as_bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    let hash = crate::utils::fnv1a_64(trimmed.as_bytes());
     Some(format!("nk:{hash:016x}"))
 }
 

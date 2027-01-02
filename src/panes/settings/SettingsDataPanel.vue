@@ -146,7 +146,10 @@ async function dataAction(name: string, action: () => Promise<void>) {
 
 async function backup() {
   await dataAction('backup', async () => {
-    await store.saveConfigNow()
+    if (store.configIsDirty()) {
+      await store.saveConfigNow()
+    }
+    await store.flushReadingStateSave()
     const readingState: Value = JSON.parse(JSON.stringify(toRaw(store.readingState)))
     const result = await commands.backupAppData(readingState)
     if (result.status === 'error') throw new Error(result.error.err_message)
@@ -169,6 +172,7 @@ function restore() {
     onPositiveClick: () => {
       void dataAction('restore', async () => {
         await withAndroidSelection('backup', async (paths) => {
+          store.cancelPendingReadingStateSave()
           const result = await store.runConfigMaintenance(() => commands.restoreAppData(paths[0]))
           if (result.status === 'error') throw new Error(result.error.err_message)
           const outcome = result.data
@@ -180,6 +184,7 @@ function restore() {
           const retained: string[] = []
           const failures: string[] = []
           if (outcome.archiveIntentsRestored === null) retained.push('已保留现有归档设置')
+          let readingStateAppliedInline = false
           if (outcome.readingState === null) {
             retained.push('备份未包含阅读记录，已保留现有进度和书签')
           } else {
@@ -187,7 +192,10 @@ function restore() {
               const imported = store.importReadingStateSnapshot(outcome.readingState)
               if (imported === 'invalid') failures.push('阅读记录格式无效，已保留现有进度和书签')
               else if (imported === 'write-failed') failures.push('阅读记录未能写入，已保留现有进度和书签')
-              else completed.push('阅读进度和书签已恢复')
+              else {
+                completed.push('阅读进度和书签已恢复')
+                readingStateAppliedInline = true
+              }
             } catch (error) {
               failures.push(`阅读记录导入失败（${getErrorMessage(error)}）`)
             }
@@ -196,6 +204,7 @@ function restore() {
           const [session, tasks] = await Promise.allSettled([
             (async () => store.applySession(await commands.getSession()))(),
             store.reloadTasks(),
+            ...(readingStateAppliedInline ? [] : [store.hydrateReadingState(outcome.config.downloadDir)]),
           ])
           if (session.status === 'rejected') failures.push(`会话刷新失败（${getErrorMessage(session.reason)}）`)
           if (tasks.status === 'rejected') failures.push(`任务列表刷新失败（${getErrorMessage(tasks.reason)}）`)
@@ -271,7 +280,9 @@ async function exportLogs() {
 
 async function clearLogsAction() {
   await dataAction('logs-clear', async () => {
-    await store.saveConfigNow()
+    if (store.configIsDirty()) {
+      await store.saveConfigNow()
+    }
     const result = await store.runConfigMaintenance(() => commands.clearLogs())
     if (result.status === 'error') throw new Error(result.error.err_message)
     message.success('日志已清理')

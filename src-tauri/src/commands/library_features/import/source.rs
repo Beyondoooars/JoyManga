@@ -460,20 +460,9 @@ fn extract_comic_summary_from_zip<R: Read + Seek>(
             declared_size,
             crate::image_data::MAX_METADATA_BYTES,
         ) {
-            if let Ok(info) = yaserde::de::from_reader::<_, ComicInfo>(content.as_slice()) {
-                let authors = if info.writer.is_empty() {
-                    Vec::new()
-                } else {
-                    info.writer
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect()
-                };
-                let tags = if info.tags.is_empty() {
-                    Vec::new()
-                } else {
-                    info.tags.split(',').map(|s| s.trim().to_string()).collect()
-                };
+            if let Ok(info) = ComicInfo::from_xml_bytes(&content) {
+                let authors = ComicInfo::split_csv_list(&info.writer);
+                let tags = ComicInfo::split_csv_list(&info.tags);
                 let name = (!info.series.is_empty()).then_some(info.series);
                 return Some((name, authors, tags));
             }

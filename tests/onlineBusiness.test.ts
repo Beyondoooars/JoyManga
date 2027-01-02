@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia } from 'pinia'
-import { events } from '../src/bindings.ts'
-import { useStore } from '../src/store.ts'
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  configurable: true,
+  writable: true,
+})
+
+const { events } = await import('../src/bindings.ts')
+const { useStore } = await import('../src/store.ts')
 
 test('online local-state warning is deduplicated by key across unrelated notices', async (context) => {
   const store = useStore(createPinia())

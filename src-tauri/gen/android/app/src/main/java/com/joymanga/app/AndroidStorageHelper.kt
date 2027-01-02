@@ -624,7 +624,7 @@ internal class AndroidStorageHelper(
                     "发布公共文件失败"
                 }
             } catch (error: Exception) {
-                activity.contentResolver.delete(uri, null, null)
+                runCatching { activity.contentResolver.delete(uri, null, null) }
                 throw error
             }
         }
@@ -653,7 +653,7 @@ internal class AndroidStorageHelper(
                     "此位置不支持完整文件提交，请换一个系统文件夹"
                 }
             } catch (error: Exception) {
-                DocumentsContract.deleteDocument(activity.contentResolver, staged)
+                runCatching { DocumentsContract.deleteDocument(activity.contentResolver, staged) }
                 throw error
             }
         }

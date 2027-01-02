@@ -89,7 +89,7 @@ test('onScrollPageImageError waits for nextTick so .image-error height settles b
   })
 
   let page1ErrorRendered = false
-  let page1Top = 0
+  const page1Top = 0
   let page1Height = 100
   const scrollCalls = []
   const page1El = {

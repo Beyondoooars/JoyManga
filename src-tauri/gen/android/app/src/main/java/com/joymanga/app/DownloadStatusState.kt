@@ -52,6 +52,17 @@ internal class DownloadStatusState {
         return change
     }
 
+    /**
+     * 后台 WebView 冻结或 Activity 被回收期间，按 Rust 真实在途章节数刷新通知，
+     * 并清空切入后台前残留的旧速率与单章页码，避免通知栏长期卡在锁屏前的旧计数。
+     */
+    fun syncBackgroundActiveCount(active: Int): Boolean {
+        val current = progress ?: return false
+        if (active <= 0 || current.active == active) return false
+        progress = DownloadProgress(active = active, speed = "", current = 0, total = 0)
+        return true
+    }
+
     fun reset() {
         progress = null
         reported = false

@@ -24,7 +24,6 @@ tauri-plugin-opener = { version = "2" }
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1" }
-yaserde = { version = "0.13.2", features = ["yaserde_derive"] }
 
 specta = { version = "=2.0.0-rc.26", features = ["serde_json"] }
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
@@ -32,8 +31,6 @@ specta-typescript = { version = "0.0.13" }
 
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "form", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-reqwest-retry = { version = "0.9.1" }
-reqwest-middleware = { version = "0.5.2", features = ["query", "form"] }
 
 base64 = { version = "0.23.1" }
 percent-encoding = { version = "2.3.1" }

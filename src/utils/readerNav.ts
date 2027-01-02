@@ -15,7 +15,7 @@ export function isRtl(direction: ReadingDirection): boolean {
   return direction === 'RightToLeft'
 }
 
-/** 页面内容随手指移动时，RTL 下"看下一页"对应向左滑 */
+/** 页面内容随手指移动时，RTL 下"看下一页"对应向右滑（LTR 下对应向左滑） */
 export function pageActionForHorizontalGesture(direction: ReadingDirection, gesture: 'left' | 'right'): PageAction {
   const forward = gesture === 'left'
   return forward === !isRtl(direction) ? 'next' : 'prev'

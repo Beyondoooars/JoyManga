@@ -25,6 +25,7 @@ pub(crate) struct DiskCache {
     dir: RwLock<Option<PathBuf>>,
     write_count: AtomicU32,
     max_entries: usize,
+    max_total_bytes: Option<u64>,
     prune_every: u32,
     extension: &'static str,
     atomic_write: bool,
@@ -41,10 +42,16 @@ impl DiskCache {
             dir: RwLock::new(None),
             write_count: AtomicU32::new(0),
             max_entries,
+            max_total_bytes: None,
             prune_every,
             extension,
             atomic_write,
         }
+    }
+
+    pub(crate) const fn with_max_bytes(mut self, max_total_bytes: u64) -> Self {
+        self.max_total_bytes = Some(max_total_bytes);
+        self
     }
 
     /// 设置缓存目录；传 `None` 或空路径可关闭缓存（测试与无配置场景）。
@@ -58,19 +65,12 @@ impl DiskCache {
 
     /// FNV-1a：只用于生成缓存文件名，不承担安全职责。
     pub(crate) fn fingerprint(path: &Path, stamp: (u64, u64), extra_salt: &[u64]) -> u64 {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in path.to_string_lossy().as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        let mut hash = crate::utils::fnv1a_64(path.to_string_lossy().as_bytes());
         for value in [stamp.0, stamp.1]
             .into_iter()
             .chain(extra_salt.iter().copied())
         {
-            for byte in value.to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
+            hash = crate::utils::fnv1a_64_extend(hash, &value.to_le_bytes());
         }
         hash
     }
@@ -132,7 +132,7 @@ impl DiskCache {
                 .fetch_add(1, Ordering::Relaxed)
                 .is_multiple_of(self.prune_every)
             {
-                self.prune_to(&cache_dir, self.max_entries);
+                self.prune_with_byte_limit(&cache_dir, self.max_entries, self.max_total_bytes);
             }
         }
     }
@@ -155,6 +155,7 @@ impl DiskCache {
     }
 
     /// 只保留最近使用的 `keep` 个缓存文件，并顺带清理超过 5 分钟的异常残留临时文件。
+    #[cfg(test)]
     pub(crate) fn prune_to(&self, cache_dir: &Path, keep: usize) {
         self.prune_with_byte_limit(cache_dir, keep, None);
     }
@@ -276,6 +277,32 @@ mod tests {
         assert!(active_tmp.exists());
         assert!(cache.read_raw(Path::new("k1"), (1, 0), &[]).is_none());
         assert!(cache.read_raw(Path::new("k2"), (2, 0), &[]).is_some());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn periodic_prune_enforces_configured_byte_limit_only_on_interval() {
+        let dir = std::env::temp_dir().join(format!("jm-disk-periodic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = DiskCache::new(100, 2, "img", false).with_max_bytes(700);
+        cache.set_dir(Some(dir.clone()));
+
+        // 第 0 次写入触发周期检查（未超 700 B）
+        cache.write_raw(Path::new("k1"), (1, 0), &[], &[1u8; 500]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // 第 1 次写入不触发全目录遍历（1 % 2 != 0），两项暂存均在
+        cache.write_raw(Path::new("k2"), (2, 0), &[], &[2u8; 500]);
+        assert!(cache.read_raw(Path::new("k1"), (1, 0), &[]).is_some());
+        assert!(cache.read_raw(Path::new("k2"), (2, 0), &[]).is_some());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // 第 2 次写入到达周期（2 % 2 == 0），按字节上限淘汰最旧的 k1/k2，仅留最新 k3
+        cache.write_raw(Path::new("k3"), (3, 0), &[], &[3u8; 500]);
+        assert!(cache.read_raw(Path::new("k1"), (1, 0), &[]).is_none());
+        assert!(cache.read_raw(Path::new("k2"), (2, 0), &[]).is_none());
+        assert!(cache.read_raw(Path::new("k3"), (3, 0), &[]).is_some());
+        cache.prune_to(&dir, 100);
 
         std::fs::remove_dir_all(dir).unwrap();
     }

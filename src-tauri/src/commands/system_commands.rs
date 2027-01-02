@@ -101,7 +101,10 @@ fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
         if sys_cache_dir != cache_dir {
             let _ = clear_webview_caches(&sys_cache_dir);
         }
-        let _ = std::fs::remove_dir_all(sys_cache_dir.join("android-imports"));
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = std::fs::remove_dir_all(sys_cache_dir.join("android-imports"));
+        }
     }
     for dir in [
         crate::commands::reader_commands::thumb_cache::dir(),
@@ -112,7 +115,13 @@ fn clear_cache_blocking(app: &AppHandle) -> CommandResult<()> {
     {
         let _ = std::fs::remove_dir_all(dir);
     }
+    // Android 侧 `android-imports` / `android-opens` 的活跃状态唯一归口 Kotlin `StagingDirectories` 管理，
+    // 并已由前端通过 `clearAndroidNativeCache` 清理；Rust 侧在 Android 上不再做 10 分钟 mtime 盲删，避免误删长耗时导入源文件。
+    #[cfg(not(target_os = "android"))]
     clear_stale_android_staging(storage.base_dir());
+    let download_dir = app.get_config().read().download_dir.clone();
+    app.get_download_manager()
+        .cleanup_orphan_temp_downloads(&download_dir);
     result.map_err(|err| CommandError::from("清理缓存失败", err))?;
     tracing::info!("已清空应用缓存");
     Ok(())
@@ -129,7 +138,10 @@ pub async fn get_cache_size(app: AppHandle) -> CommandResult<u64> {
             if sys_cache_dir != webview_dir {
                 total = total.saturating_add(sum_webview_cache_bytes(&sys_cache_dir));
             }
-            total = total.saturating_add(sum_dir_bytes(&sys_cache_dir.join("android-imports")));
+            #[cfg(not(target_os = "android"))]
+            {
+                total = total.saturating_add(sum_dir_bytes(&sys_cache_dir.join("android-imports")));
+            }
         }
         for dir in [
             crate::cover_cache::dir(),
@@ -142,15 +154,25 @@ pub async fn get_cache_size(app: AppHandle) -> CommandResult<u64> {
         {
             total = total.saturating_add(sum_dir_bytes(&dir));
         }
-        total = total.saturating_add(sum_stale_android_staging_bytes(storage.base_dir()));
+        #[cfg(not(target_os = "android"))]
+        {
+            total = total.saturating_add(sum_stale_android_staging_bytes(storage.base_dir()));
+        }
+        let download_dir = app.get_config().read().download_dir.clone();
+        total = total.saturating_add(
+            app.get_download_manager()
+                .orphan_temp_download_bytes(&download_dir),
+        );
         Ok(total)
     })
     .await
     .map_err(|err| CommandError::from("获取缓存大小任务失败", err))?
 }
 
+#[cfg(not(target_os = "android"))]
 const STALE_STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+#[cfg(not(target_os = "android"))]
 fn stale_staging_subdirs(base_dir: &Path) -> Vec<PathBuf> {
     let now = std::time::SystemTime::now();
     let mut stale = Vec::new();
@@ -179,6 +201,7 @@ fn stale_staging_subdirs(base_dir: &Path) -> Vec<PathBuf> {
     stale
 }
 
+#[cfg(not(target_os = "android"))]
 fn sum_stale_android_staging_bytes(base_dir: &Path) -> u64 {
     stale_staging_subdirs(base_dir)
         .into_iter()
@@ -192,6 +215,7 @@ fn sum_stale_android_staging_bytes(base_dir: &Path) -> u64 {
         .sum()
 }
 
+#[cfg(not(target_os = "android"))]
 fn clear_stale_android_staging(base_dir: &Path) {
     for path in stale_staging_subdirs(base_dir) {
         if path.is_dir() {

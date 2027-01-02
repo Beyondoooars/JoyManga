@@ -83,14 +83,12 @@ const { default: DownloadedComicCard } = await import('../src/panes/DownloadedPa
 const { default: DownloadedPane } = await import('../src/panes/DownloadedPane/DownloadedPane.vue')
 const { default: UpdateDialog } = await import('../src/dialogs/UpdateDialog.vue')
 const { default: StorageLocationDialog } = await import('../src/dialogs/StorageLocationDialog.vue')
-const { default: FavoriteUpdates } = await import('../src/components/FavoriteUpdates.vue')
 const { default: UncompletedProgresses } =
   await import('../src/panes/ProgressesPane/components/UncompletedProgresses.vue')
 const { default: SearchPane } = await import('../src/panes/SearchPane.vue')
 const { default: AccountPane } = await import('../src/panes/AccountPane.vue')
 const { default: ComicCard } = await import('../src/components/ComicCard.vue')
 const { useAppUpdate } = await import('../src/composables/useAppUpdate.ts')
-const { favoriteUpdateKey } = await import('../src/utils/favoriteUpdates.ts')
 vueLoader.deregister()
 
 function node(type, text = '') {
@@ -1626,80 +1624,6 @@ test('DownloadedComicCard menu back priority 30 closes before DownloadedPane fil
     find(root, (el) => el.props.class === 'filter-sheet'),
     undefined,
   )
-})
-
-test('FavoriteUpdates isolates per-book loadBook failures, ignores alien-library paused tasks, and survives localStorage failure', async (t) => {
-  t.mock.method(console, 'error', () => {})
-  t.after(() => {
-    documentEvents.body.children = []
-  })
-  const key = favoriteUpdateKey('u1', 0)
-  const storedSnapshot = {
-    version: 1,
-    checkedAt: 1,
-    books: {
-      10: { title: '失败作品', chapters: [101], pending: [{ id: 101, title: '第101话' }] },
-      20: { title: '异库暂停', chapters: [201], pending: [{ id: 201, title: '第201话' }] },
-    },
-  }
-  t.mock.method(localStorage, 'getItem', (k) => (k === key ? JSON.stringify(storedSnapshot) : null))
-  t.mock.method(localStorage, 'setItem', () => {
-    throw new Error('quota exceeded')
-  })
-  t.mock.method(commands, 'getFavoriteFolder', async () => failed('skip initial check'))
-  t.mock.method(commands, 'getComic', async (id) => {
-    if (id === 10) return failed('作品详情请求失败')
-    return ok({
-      id: 20,
-      name: '异库暂停',
-      isDownloaded: false,
-      chapterInfos: [
-        { chapterId: 201, chapterTitle: '第201话', order: 1, isDownloaded: false, chapterDownloadDir: null },
-      ],
-    })
-  })
-  const createTask = t.mock.method(commands, 'createDownloadTask', async () => ok(undefined))
-
-  const { root } = mount(t, FavoriteUpdates, {
-    props: { uid: 'u1', folderId: 0, label: '默认收藏', epoch: 1, disabled: false },
-    prepare(state) {
-      state.applyConfig({ ...config, downloadDir: '/lib-current' }, true)
-      state.sessionEpoch = 1
-      state.userProfile = { uid: 'u1' }
-      state.progresses.set(201, {
-        ...makeSnapshotForTest(20, 201, 'Paused', '/lib-other'),
-      })
-    },
-  })
-
-  // Open updates sheet (initial check() fails silently into failure, snapshot still populated from localStorage)
-  clickButton(root, '查看新话')
-  await settle()
-
-  const checkboxes = []
-  const collectCheckboxes = (el) => {
-    if (el.type === 'input' && el.props.type === 'checkbox') checkboxes.push(el)
-    el.children.forEach(collectCheckboxes)
-  }
-  collectCheckboxes(documentEvents.body)
-  assert.equal(checkboxes.length, 2)
-  for (const box of checkboxes) {
-    box.value = box.props.value
-    box.checked = true
-    box.dispatchEvent(new Event('change'))
-    await nextTick()
-  }
-  await nextTick()
-
-  clickButton(documentEvents.body, '下载所选')
-  await settle()
-
-  // Book 10 failed, but book 20 still proceeded; paused task in /lib-other was NOT counted as queued
-  assert.equal(createTask.mock.callCount(), 1)
-  assert.equal(createTask.mock.calls[0].arguments[1], 201)
-  const bodyText = textOf(documentEvents.body)
-  assert.match(bodyText, /已加入 1 话/)
-  assert.match(bodyText, /失败作品：.*作品详情请求失败/)
 })
 
 function makeSnapshotForTest(comicId, chapterId, state, comicDownloadDir) {

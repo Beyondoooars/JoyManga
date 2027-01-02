@@ -20,12 +20,20 @@ export const useStore = defineStore('store', () => {
     (): string | undefined => configuration.authoritativeConfig.value?.downloadDir,
   )
   const configuration = createConfiguration({
-    onDownloadDirectoryChanged: () => library.invalidateDownloadedLibrary({ clear: true }),
+    onDownloadDirectoryChanged: () => {
+      library.invalidateDownloadedLibrary({ clear: true })
+      void reading.switchReadingLibraryRoot(
+        configuration.authoritativeConfig.value?.downloadDir ?? configuration.config.value?.downloadDir,
+      )
+    },
     onCredentialsChanged: () => {
       session.accountFormRevision.value++
     },
   })
-  const reading = createReading()
+  const reading = createReading(
+    (): string | undefined =>
+      configuration.authoritativeConfig.value?.downloadDir ?? configuration.config.value?.downloadDir,
+  )
 
   function markComicRemoved(comicId: number, options?: { deletedFiles?: boolean }) {
     library.markComicRemoved(comicId)
@@ -34,35 +42,88 @@ export const useStore = defineStore('store', () => {
 
   const stateUnlisteners: Array<() => void> = []
   let stateReady: Promise<void> | undefined
+  let stateListenerGeneration = 0
 
   function initStateListeners(): Promise<void> {
     if (stateReady) return stateReady
-    stateReady = (async () => {
-      stateUnlisteners.push(
-        await events.configChangedEvent.listen(({ payload }) => configuration.applyConfig(payload.config)),
+    const generation = ++stateListenerGeneration
+    const localUnlisteners: Array<() => void> = []
+    const register = async (listenPromise: Promise<() => void>): Promise<boolean> => {
+      const unlisten = await listenPromise
+      if (generation !== stateListenerGeneration) {
+        unlisten()
+        return false
+      }
+      localUnlisteners.push(unlisten)
+      stateUnlisteners.push(unlisten)
+      return true
+    }
+    const promise = (async () => {
+      if (
+        !(await register(
+          events.configChangedEvent.listen(({ payload }) => {
+            if (generation === stateListenerGeneration) configuration.applyConfig(payload.config)
+          }),
+        ))
       )
+        return
       // 先订阅再启动页面。启动前提交的作品由首次扫描读入。
-      stateUnlisteners.push(
-        await events.libraryImportsCommittedEvent.listen(({ payload }) => {
-          if (payload.root === configuration.authoritativeConfig.value?.downloadDir) {
-            handleImportsCommitted(payload.revision)
-          }
-        }),
+      if (
+        !(await register(
+          events.libraryImportsCommittedEvent.listen(({ payload }) => {
+            if (
+              generation === stateListenerGeneration &&
+              payload.root === configuration.authoritativeConfig.value?.downloadDir
+            ) {
+              handleImportsCommitted(payload.revision)
+            }
+          }),
+        ))
       )
-      stateUnlisteners.push(await events.sessionChangedEvent.listen(({ payload }) => session.applySession(payload)))
-      stateUnlisteners.push(await events.comicArchiveEvent.listen(({ payload }) => handleArchiveEvent(payload)))
-      stateUnlisteners.push(
-        await events.favoriteChangedEvent.listen(({ payload }) => session.handleFavoriteChangedEvent(payload)),
+        return
+      if (
+        !(await register(
+          events.sessionChangedEvent.listen(({ payload }) => {
+            if (generation === stateListenerGeneration) session.applySession(payload)
+          }),
+        ))
       )
-      handleArchiveSnapshot(await commands.getArchiveSnapshot())
-      session.applySession(await commands.getSession())
-      configuration.apiDomainPresets.value = await commands.getApiDomainPresets()
+        return
+      if (
+        !(await register(
+          events.comicArchiveEvent.listen(({ payload }) => {
+            if (generation === stateListenerGeneration) handleArchiveEvent(payload)
+          }),
+        ))
+      )
+        return
+      if (
+        !(await register(
+          events.favoriteChangedEvent.listen(({ payload }) => {
+            if (generation === stateListenerGeneration) session.handleFavoriteChangedEvent(payload)
+          }),
+        ))
+      )
+        return
+      const archiveSnapshot = await commands.getArchiveSnapshot()
+      if (generation !== stateListenerGeneration) return
+      handleArchiveSnapshot(archiveSnapshot)
+      const currentSession = await commands.getSession()
+      if (generation !== stateListenerGeneration) return
+      session.applySession(currentSession)
+      const presets = await commands.getApiDomainPresets()
+      if (generation !== stateListenerGeneration) return
+      configuration.apiDomainPresets.value = presets
     })().catch((error) => {
-      stateUnlisteners.splice(0).forEach((unlisten) => unlisten())
-      stateReady = undefined
+      localUnlisteners.splice(0).forEach((unlisten) => unlisten())
+      if (generation === stateListenerGeneration) {
+        stateUnlisteners.length = 0
+        stateReady = undefined
+      }
       throw error
     })
-    return stateReady
+    stateReady = promise
+    return promise
   }
 
   function initBackgroundFailureListener(showFailure: (title: string, description: string) => void): () => void {
@@ -94,6 +155,7 @@ export const useStore = defineStore('store', () => {
   }
 
   function disposeStateListeners() {
+    stateListenerGeneration++
     stateUnlisteners.splice(0).forEach((unlisten) => unlisten())
     stateReady = undefined
   }

@@ -72,9 +72,7 @@ internal class AndroidNetworkTracker(
     // 只有跟踪这一层才能发现底层换网。
     private val physicalNetworks = ConcurrentHashMap<Network, TrackedPhysicalNetwork>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val registerEpoch = AtomicLong(0)
-    @Volatile private var lastLocalSeq = 0L
-    @Volatile private var registered = false
+    private val seqGate = MonotonicSeqGate(globalSnapshotSeq)
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var lastKnownMetered: Boolean? = null
@@ -89,11 +87,10 @@ internal class AndroidNetworkTracker(
      */
     fun register() {
         unregister()
-        registerEpoch.incrementAndGet()
-        registered = true
+        seqGate.activate()
         try {
             val manager = context.getSystemService(ConnectivityManager::class.java) ?: run {
-                registered = false
+                seqGate.deactivate()
                 return
             }
             seedPhysicalNetworks(manager)
@@ -154,9 +151,7 @@ internal class AndroidNetworkTracker(
     }
 
     fun unregister() {
-        registered = false
-        registerEpoch.incrementAndGet()
-        lastLocalSeq = globalSnapshotSeq.incrementAndGet()
+        seqGate.deactivate()
         val manager = try {
             context.getSystemService(ConnectivityManager::class.java)
         } catch (_: Exception) {
@@ -187,29 +182,23 @@ internal class AndroidNetworkTracker(
 
     /** 启动/换网/物理网络变化时统一采集并推送一份原子快照。 */
     fun pushCurrentNetworkState() {
-        if (!registered) return
-        val epoch = registerEpoch.get()
-        val seq = globalSnapshotSeq.incrementAndGet()
-        lastLocalSeq = seq
+        val ticket = seqGate.nextTicket() ?: return
         mainHandler.post {
-            if (!registered || epoch != registerEpoch.get() || seq != lastLocalSeq) return@post
+            if (!seqGate.isCurrent(ticket)) return@post
             val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@post
             val network = manager.activeNetwork
             val metered = effectiveMetered(manager, network)
             val vpn = isVpnActive(manager, network)
             val key = networkPathKey(network)
-            dispatchSnapshotOnMainThread(epoch, seq, metered, vpn, key)
+            dispatchSnapshotOnMainThread(ticket.epoch, ticket.seq, metered, vpn, key)
         }
     }
 
     private fun pushNetworkSnapshot(metered: Boolean, vpn: Boolean, networkKey: String?) {
-        if (!registered) return
-        val epoch = registerEpoch.get()
-        val seq = globalSnapshotSeq.incrementAndGet()
-        lastLocalSeq = seq
+        val ticket = seqGate.nextTicket() ?: return
         mainHandler.post {
-            if (!registered || epoch != registerEpoch.get() || seq != lastLocalSeq) return@post
-            dispatchSnapshotOnMainThread(epoch, seq, metered, vpn, networkKey)
+            if (!seqGate.isCurrent(ticket)) return@post
+            dispatchSnapshotOnMainThread(ticket.epoch, ticket.seq, metered, vpn, networkKey)
         }
     }
 
@@ -410,5 +399,42 @@ internal class AndroidNetworkTracker(
         } catch (error: Exception) {
             Log.w("JoyManga", "推送 VPN 状态失败", error)
         }
+    }
+}
+
+/**
+ * 将全局单调序号递增与本实例最新序号记录合并为同一临界区，
+ * 杜绝后台 ConnectivityThread 与主线程并发分配序号时发生旧序号倒退覆写。
+ */
+internal class MonotonicSeqGate(private val globalSeq: AtomicLong = AtomicLong(0)) {
+    data class Ticket(val epoch: Long, val seq: Long)
+
+    private val lock = Any()
+    private var active = false
+    private var epoch = 0L
+    private var lastLocalSeq = 0L
+
+    fun activate(): Long = synchronized(lock) {
+        epoch += 1
+        active = true
+        epoch
+    }
+
+    fun deactivate() = synchronized(lock) {
+        active = false
+        epoch += 1
+        lastLocalSeq = globalSeq.incrementAndGet()
+    }
+
+    fun nextTicket(onAllocated: (() -> Unit)? = null): Ticket? = synchronized(lock) {
+        if (!active) return null
+        val seq = globalSeq.incrementAndGet()
+        onAllocated?.invoke()
+        lastLocalSeq = seq
+        Ticket(epoch, seq)
+    }
+
+    fun isCurrent(ticket: Ticket): Boolean = synchronized(lock) {
+        active && ticket.epoch == epoch && ticket.seq == lastLocalSeq
     }
 }

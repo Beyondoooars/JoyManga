@@ -5,8 +5,10 @@
  * 3. 每个 PT_LOAD 段的 p_align 必须是 >= 16 KiB 的 2 的幂，且 (p_vaddr - p_offset) % p_align === 0。
  */
 
+import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
@@ -23,7 +25,25 @@ const ZIP64_EOCD_SIG = 0x06064b50
 const CEN_SIG = 0x02014b50
 const LOC_SIG = 0x04034b50
 
-function findEocd(buf) {
+export interface ZipEntry {
+  filename: string
+  compressionMethod: number
+  compressedSize: number
+  uncompressedSize: number
+  localHeaderOffset: number
+  readData(): Buffer
+}
+
+export interface VerifiedLibraryResult {
+  filename: string
+  loadSegments: number
+}
+
+export interface CheckApkOptions {
+  log?: ((message: string) => void) | null
+}
+
+function findEocd(buf: Buffer): number {
   const minOffset = Math.max(0, buf.length - 65557)
   for (let offset = buf.length - 22; offset >= minOffset; offset--) {
     if (buf.readUInt32LE(offset) !== EOCD_SIG) continue
@@ -33,7 +53,12 @@ function findEocd(buf) {
   throw new Error('invalid ZIP archive: End of Central Directory not found')
 }
 
-function readZip64Extra(extra, needUncompressed, needCompressed, needOffset) {
+function readZip64Extra(
+  extra: Buffer,
+  needUncompressed: boolean,
+  needCompressed: boolean,
+  needOffset: boolean,
+): { uncompressedSize?: number; compressedSize?: number; localHeaderOffset?: number } {
   let cursor = 0
   while (cursor + 4 <= extra.length) {
     const headerId = extra.readUInt16LE(cursor)
@@ -42,7 +67,7 @@ function readZip64Extra(extra, needUncompressed, needCompressed, needOffset) {
     if (cursor + dataSize > extra.length) break
     if (headerId === 0x0001) {
       let pos = cursor
-      const result = {}
+      const result: { uncompressedSize?: number; compressedSize?: number; localHeaderOffset?: number } = {}
       if (needUncompressed && pos + 8 <= cursor + dataSize) {
         result.uncompressedSize = Number(extra.readBigUInt64LE(pos))
         pos += 8
@@ -64,7 +89,7 @@ function readZip64Extra(extra, needUncompressed, needCompressed, needOffset) {
 /**
  * 解析 ZIP Buffer，返回条目列表（懒解压内容，仅按需提取 .so）。
  */
-export function readZipEntries(buf) {
+export function readZipEntries(buf: Buffer): ZipEntry[] {
   if (!Buffer.isBuffer(buf) || buf.length < 22) {
     throw new Error('invalid ZIP archive: file too small')
   }
@@ -95,7 +120,7 @@ export function readZipEntries(buf) {
     throw new Error('invalid ZIP archive: central directory out of bounds')
   }
 
-  const entries = []
+  const entries: ZipEntry[] = []
   let cursor = cdOffset
   for (let i = 0; i < totalEntries; i++) {
     if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== CEN_SIG) {
@@ -156,7 +181,7 @@ export function readZipEntries(buf) {
   return entries
 }
 
-export function checkLoadSegments(library) {
+export function checkLoadSegments(library: Buffer): number {
   const size = BigInt(library.length)
   if (library.length < ELF64_HEADER_SIZE) {
     throw new Error('truncated ELF header')
@@ -216,7 +241,7 @@ export function checkLoadSegments(library) {
   return count
 }
 
-export function checkApkBuffer(buffer, { log = console.log } = {}) {
+export function checkApkBuffer(buffer: Buffer, { log = console.log }: CheckApkOptions = {}): VerifiedLibraryResult[] {
   const entries = readZipEntries(buffer)
   const libraries = entries.filter(
     (entry) => entry.filename.startsWith('lib/arm64-v8a/') && entry.filename.endsWith('.so'),
@@ -241,14 +266,15 @@ export function checkApkBuffer(buffer, { log = console.log } = {}) {
     throw new Error(`unexpected non-arm64 ABI directories in APK: ${unexpectedAbis.join(', ')}`)
   }
 
-  const results = []
+  const results: VerifiedLibraryResult[] = []
   for (const entry of libraries) {
     const data = entry.readData()
-    let count
+    let count: number
     try {
       count = checkLoadSegments(data)
     } catch (error) {
-      throw new Error(`${entry.filename}: ${error.message}`, { cause: error })
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`${entry.filename}: ${detail}`, { cause: error })
     }
     results.push({ filename: entry.filename, loadSegments: count })
     log?.(`${entry.filename}: ${count} PT_LOAD segments, aligned for 16 KiB`)
@@ -256,21 +282,22 @@ export function checkApkBuffer(buffer, { log = console.log } = {}) {
   return results
 }
 
-export function checkApkFile(apkPath, options) {
+export function checkApkFile(apkPath: string, options?: CheckApkOptions): VerifiedLibraryResult[] {
   return checkApkBuffer(readFileSync(apkPath), options)
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
   const apkArg = process.argv[2]
   if (!apkArg) {
-    console.error('usage: node scripts/verify-android-apk.mjs <apk-path>')
+    console.error('usage: node scripts/verify-android-apk.ts <apk-path>')
     process.exit(1)
   }
   try {
     checkApkFile(apkArg)
   } catch (error) {
-    console.error(`${apkArg}: ${error.message}`)
+    const detail = error instanceof Error ? error.message : String(error)
+    console.error(`${apkArg}: ${detail}`)
     process.exit(1)
   }
 }

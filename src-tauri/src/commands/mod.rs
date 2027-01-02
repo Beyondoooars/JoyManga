@@ -8,6 +8,9 @@ pub mod reader_commands;
 pub mod storage_commands;
 pub mod system_commands;
 
+pub use crate::reading_state::{
+    get_reading_state, import_legacy_reading_state, save_reading_state,
+};
 pub use config_commands::*;
 pub use download_commands::*;
 pub use jm_commands::*;

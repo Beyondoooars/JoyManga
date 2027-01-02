@@ -411,9 +411,8 @@ impl DownloadQueue {
 
     #[cfg(any(test, target_os = "android"))]
     pub(crate) fn batch_completed(&self) -> bool {
-        self.state
-            .try_lock()
-            .is_some_and(|state| state.batch.active.is_empty() && state.batch.all_succeeded)
+        let state = self.state.lock();
+        state.batch.active.is_empty() && state.batch.all_succeeded
     }
 
     pub fn entries(&self) -> Vec<StoredDownload> {

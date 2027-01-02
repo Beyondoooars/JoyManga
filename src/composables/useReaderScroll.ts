@@ -132,6 +132,9 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
   function scrollToPage(page: number) {
     const container = scrollViewer.value
     if (!container) return
+    if (!supportsCssAspectRatio && containerWidth.value <= 0 && container.clientWidth > 0) {
+      containerWidth.value = container.clientWidth
+    }
     const target = container.querySelector<HTMLElement>(`[data-page="${page}"]`)
     if (!target) return
     stopScrollSettle(false)
@@ -145,6 +148,9 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     settleDeadline = Date.now() + SCROLL_SETTLE_TIMEOUT_MS
     if (settleTimer !== undefined) clearTimeout(settleTimer)
     settleTimer = setTimeout(() => stopScrollSettle(true), SCROLL_SETTLE_TIMEOUT_MS)
+    if (!supportsCssAspectRatio) {
+      void nextTick(pinScrollTarget)
+    }
     requestAnimationFrame(pinScrollTarget)
   }
 
@@ -160,10 +166,13 @@ export function useReaderScroll(options: UseReaderScrollOptions) {
     if (container) syncCurrentPageFromLayout(container)
   }
 
-  /** 目标页之上是否每页都有确定高度：只有未预留高度且已挂载图片的页才需要等图片解码 */
+  /** 目标页之上是否每页都有确定高度：只有未预留高度且已挂载图片的页才需要等图片解码；旧版无 aspect-ratio 时还须确认尺寸样式已刷入 DOM */
   function pagesAboveHaveHeight(container: HTMLElement, page: number): boolean {
+    const styles = !supportsCssAspectRatio ? scrollPageStyles.value : null
     for (const el of container.querySelectorAll<HTMLElement>('[data-page]:not(.page-sized)')) {
-      if (Number(el.dataset.page) >= page) continue
+      const elPage = Number(el.dataset.page)
+      if (elPage >= page) continue
+      if (styles && styles[elPage - 1] !== undefined) return false
       if (el.querySelector('.image-error')) continue
       const img = el.querySelector('img')
       if (!img) continue

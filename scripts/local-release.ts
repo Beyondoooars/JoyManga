@@ -1,17 +1,20 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { Buffer } from 'node:buffer'
+import { execFileSync, spawnSync, type CommonSpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { resolveAndroidToolchain } from './android-toolchain.mjs'
-import { androidVersionCode, compareSemver, nextVersion, updateVersion } from './bump-version.mjs'
+import process from 'node:process'
+import { resolveAndroidToolchain } from './android-toolchain.ts'
+import { androidVersionCode, compareSemver, nextVersion, updateVersion } from './bump-version.ts'
 import {
   hasReleaseSigningCredentials,
   keystorePath,
   loadReleaseEnv,
   requireReleaseSigningCredentials,
-} from './release-env.mjs'
-import { generateReleaseNotes } from './release-notes.mjs'
-import { checkApkFile } from './verify-android-apk.mjs'
+} from './release-env.ts'
+import { generateReleaseNotes } from './release-notes.ts'
+import { resolveWindowsSpawn } from './run-command.ts'
+import { checkApkFile } from './verify-android-apk.ts'
 
 const root = process.cwd()
 const publisher = { login: 'Beyondoooars', id: 101119019 }
@@ -48,38 +51,64 @@ if (
   (command !== 'release' && isDryRun)
 ) {
   throw new Error(
-    '命令行参数组合无效。用法：node scripts/local-release.mjs <pack [--test] | push | release [patch|minor|major|X.Y.Z|retry] [--dry-run] | check-publisher | refresh-contributors>',
+    '命令行参数组合无效。用法：node scripts/local-release.ts <pack [--test] | push | release [patch|minor|major|X.Y.Z|retry] [--dry-run] | check-publisher | refresh-contributors>',
   )
 }
 
-function needsWindowsShell(program) {
-  return process.platform === 'win32' && !/\.(exe|com)$/i.test(program)
+interface HttpStatusError extends Error {
+  status?: number
 }
 
-function quoteForCmd(program) {
-  return needsWindowsShell(program) && /\s/.test(program) && !program.startsWith('"') ? `"${program}"` : program
+interface GithubUser {
+  login?: string
+  id?: number
 }
 
-function runOutput(program, args, options = {}) {
-  return execFileSync(quoteForCmd(program), args, {
+interface GithubReleaseAsset {
+  name: string
+  state?: string
+  digest?: string
+  label?: string | null
+  uploader?: GithubUser
+}
+
+interface GithubRelease {
+  id: number
+  tag_name: string
+  target_commitish: string
+  name?: string
+  body?: string
+  draft: boolean
+  prerelease: boolean
+  html_url: string
+  upload_url: string
+  author?: GithubUser
+}
+
+type GithubApiCaller = (endpoint: string, method?: string, data?: unknown) => Promise<unknown>
+
+function runOutput(program: string, args: readonly string[], options: CommonSpawnOptions = {}): string {
+  const spec = resolveWindowsSpawn(program, args)
+  return execFileSync(spec.file, spec.args, {
     cwd: root,
     encoding: 'utf8',
-    shell: needsWindowsShell(program),
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
     stdio: ['ignore', 'pipe', 'pipe'],
     ...options,
   }).trim()
 }
 
-function runInherit(program, args, options = {}) {
-  execFileSync(quoteForCmd(program), args, {
+function runInherit(program: string, args: readonly string[], options: CommonSpawnOptions = {}): void {
+  const spec = resolveWindowsSpawn(program, args)
+  execFileSync(spec.file, spec.args, {
     cwd: root,
-    shell: needsWindowsShell(program),
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
     stdio: 'inherit',
     ...options,
   })
 }
 
-function git(args, options = {}) {
+function git(args: readonly string[], options: CommonSpawnOptions = {}): string {
   const out = execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
@@ -89,21 +118,21 @@ function git(args, options = {}) {
   return (out ?? '').trim()
 }
 
-function isAncestor(older, newer) {
+function isAncestor(older: string, newer: string): boolean {
   const result = spawnSync('git', ['merge-base', '--is-ancestor', older, newer], { cwd: root })
   if (result.status === 0) return true
   if (result.status === 1) return false
   throw new Error('无法校验 Git 提交祖先关系', { cause: result.error })
 }
 
-function remoteRepository() {
+function remoteRepository(): string {
   const url = git(['config', '--get', 'remote.origin.url']).replace(/\.git$/, '')
   const match = url.match(/github\.com[:/]([^/]+\/[^/]+)$/i)
   if (!match) throw new Error('origin 必须指向 GitHub 仓库')
   return match[1]
 }
 
-function ensureExpectedRepo() {
+function ensureExpectedRepo(): string {
   const repository = remoteRepository()
   if (repository !== expectedRepository) {
     throw new Error(`本地发布只允许 ${expectedRepository}，当前为 ${repository}`)
@@ -111,7 +140,7 @@ function ensureExpectedRepo() {
   return repository
 }
 
-function ensureMainBranchAndCleanTree() {
+function ensureMainBranchAndCleanTree(): void {
   const branch = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: root, encoding: 'utf8' })
   if (branch.status !== 0 || branch.stdout.trim() !== 'refs/heads/main') {
     throw new Error('本地打包推送与发布必须在 main 分支上执行')
@@ -121,13 +150,16 @@ function ensureMainBranchAndCleanTree() {
   }
 }
 
-function checkoutVersion() {
+function checkoutVersion(): { version: string; code: number } {
   const pkgPath = path.join(root, 'package.json')
-  const version = JSON.parse(readFileSync(pkgPath, 'utf8')).version
+  const version = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { version: string }).version
   const code = androidVersionCode(version)
 
   const tauriConfPath = path.join(root, 'src-tauri/tauri.conf.json')
-  if (existsSync(tauriConfPath) && JSON.parse(readFileSync(tauriConfPath, 'utf8')).version !== version) {
+  if (
+    existsSync(tauriConfPath) &&
+    (JSON.parse(readFileSync(tauriConfPath, 'utf8')) as { version?: string }).version !== version
+  ) {
     throw new Error('package.json 与 src-tauri/tauri.conf.json 的版本号不一致')
   }
 
@@ -147,19 +179,26 @@ function checkoutVersion() {
     throw new Error('package.json 与 src-tauri/Cargo.lock 的版本号不一致')
   }
 
+  const readmePath = path.join(root, 'README.md')
+  if (existsSync(readmePath)) {
+    const readme = readFileSync(readmePath, 'utf8')
+    const badgeVersion = readme.match(/Version-v([0-9]+\.[0-9]+\.[0-9]+)-/)?.[1]
+    const altVersion = readme.match(/alt="Version ([0-9]+\.[0-9]+\.[0-9]+)"/)?.[1]
+    if ((badgeVersion && badgeVersion !== version) || (altVersion && altVersion !== version)) {
+      throw new Error('package.json 与 README.md 的版本徽章不一致')
+    }
+  }
+
   return { version, code }
 }
 
-function remoteTagTarget(version) {
-  const tag = `refs/tags/v${version}`
-  const peeled = `${tag}^{}`
-  const raw = git(['ls-remote', 'origin', tag, peeled])
+function parseLsRemoteTagTarget(raw: string, tag: string, peeled: string): string | undefined {
   if (!raw) return undefined
   const refs = new Map(
     raw
       .split('\n')
       .filter(Boolean)
-      .map((line) => {
+      .map((line): [string, string] => {
         const [sha, ref] = line.split('\t')
         return [ref, sha]
       }),
@@ -167,29 +206,59 @@ function remoteTagTarget(version) {
   return refs.get(peeled) ?? refs.get(tag)
 }
 
-function localTagExists(version) {
+function remoteTagTarget(version: string): string | undefined {
+  const tag = `refs/tags/v${version}`
+  const peeled = `${tag}^{}`
+  const raw = git(['ls-remote', 'origin', tag, peeled])
+  return parseLsRemoteTagTarget(raw, tag, peeled)
+}
+
+function remoteTagTargetSafe(version: string): string | undefined {
+  const tag = `refs/tags/v${version}`
+  const peeled = `${tag}^{}`
+  const res = spawnSync('git', ['ls-remote', 'origin', tag, peeled], { cwd: root, encoding: 'utf8' })
+  if (res.status !== 0) return undefined
+  return parseLsRemoteTagTarget((res.stdout ?? '').trim(), tag, peeled)
+}
+
+function localTagExists(version: string): boolean {
   const res = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/v${version}`], { cwd: root })
   return res.status === 0
 }
 
-function jdkTool(name) {
+function jdkTool(name: string): string {
   const exe = process.platform === 'win32' ? `${name}.exe` : name
   return process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', exe) : exe
 }
 
-function verifyKeystoreBeforeBuild() {
+function verifyKeystoreBeforeBuild(): { keystore: string; certSha256: string } {
   const { keystore, certSha256 } = requireReleaseSigningCredentials(root, process.env)
   const keytool = jdkTool('keytool')
 
-  let out
+  let out: string
   try {
     out = execFileSync(
       keytool,
-      ['-list', '-v', '-keystore', keystore, '-alias', process.env.KEY_ALIAS, '-storepass:env', 'KEYSTORE_PASSWORD'],
+      [
+        '-list',
+        '-v',
+        '-keystore',
+        keystore,
+        '-alias',
+        process.env.KEY_ALIAS ?? '',
+        '-storepass:env',
+        'KEYSTORE_PASSWORD',
+      ],
       { cwd: root, env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     )
   } catch (error) {
-    const detail = error.stderr?.toString('utf8')?.trim() || error.message
+    const stderr =
+      typeof error === 'object' && error !== null && 'stderr' in error
+        ? (error as { stderr?: Buffer | string }).stderr
+        : undefined
+    const detail =
+      (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : stderr)?.trim() ||
+      (error instanceof Error ? error.message : String(error))
     throw new Error(
       `签名证书或密码预检失败（请核对 .env.release.local 中的 KEYSTORE_PASSWORD 与 KEY_ALIAS）：${detail}`,
       {
@@ -208,7 +277,7 @@ function verifyKeystoreBeforeBuild() {
   return { keystore, certSha256 }
 }
 
-function runPreflightChecks() {
+function runPreflightChecks(): void {
   console.log('[local-release] 1/2 运行前端、校验脚本与主机 Rust 全量门禁 (pnpm check)...')
   runInherit('pnpm', ['check'])
 
@@ -221,17 +290,17 @@ function runPreflightChecks() {
   )
 }
 
-function runAndroidJvmUnitTests() {
+function runAndroidJvmUnitTests(): void {
   console.log('[local-release] 运行 Android Kotlin JVM 单元测试...')
   const { env } = resolveAndroidToolchain(process.env)
   const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew'
-  runInherit(gradlew, [':app:testArm64DebugUnitTest', '--no-daemon'], {
+  runInherit(gradlew, [':app:testArm64DebugUnitTest', '-Pkotlin.incremental=false', '--no-daemon'], {
     cwd: path.join(root, 'src-tauri', 'gen', 'android'),
     env,
   })
 }
 
-function buildLocalApk(version, { testMode = false } = {}) {
+function buildLocalApk(version: string, { testMode = false }: { testMode?: boolean } = {}): string {
   const buildEnv = {
     ...process.env,
     APP_VERSION_NAME: version,
@@ -247,8 +316,8 @@ function buildLocalApk(version, { testMode = false } = {}) {
   requireReleaseSigningCredentials(root, buildEnv)
   runInherit('pnpm', ['build:android'], { env: buildEnv })
   const directory = path.join(root, 'src-tauri/gen/android/app/build/outputs/apk')
-  const apks = []
-  function visit(current) {
+  const apks: string[] = []
+  function visit(current: string): void {
     if (!existsSync(current)) return
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const candidate = path.join(current, entry.name)
@@ -271,9 +340,13 @@ function buildLocalApk(version, { testMode = false } = {}) {
   return apks[0]
 }
 
-function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
+function verifyAndCollectApk(
+  apkPath: string,
+  version: string,
+  { testMode = false }: { testMode?: boolean } = {},
+): { artifact: string; outName: string; digest: string } {
   const { buildToolsDir } = resolveAndroidToolchain(process.env)
-  const tool = (name) =>
+  const tool = (name: string): string =>
     path.join(buildToolsDir, process.platform === 'win32' ? `${name}${name === 'apksigner' ? '.bat' : '.exe'}` : name)
 
   checkApkFile(apkPath)
@@ -317,12 +390,12 @@ function verifyAndCollectApk(apkPath, version, { testMode = false } = {}) {
   return { artifact, outName, digest }
 }
 
-function receipt(target, buildStamp, digest) {
+function receipt(target: string, buildStamp: string, digest: string): string {
   // 中间字段保持纯十进制数字，100% 向下兼容已安装 v0.3.29 及旧版手机端更新弹窗的正则剥离
   return `<!-- JoyManga Android ${target} ${buildStamp} ${digest} -->`
 }
 
-function readReceipt(body) {
+function readReceipt(body: string | undefined): { target: string; buildStamp: string; digest: string } | null {
   const lines = (body ?? '').split(/\r?\n/).filter((line) => line.startsWith('<!-- JoyManga Android '))
   if (!lines.length) return null
   const match = /^<!-- JoyManga Android ([0-9a-f]{40}) (\d+) (sha256:[0-9a-f]{64}) -->$/.exec(lines[0])
@@ -330,19 +403,24 @@ function readReceipt(body) {
   return { target: match[1], buildStamp: match[2], digest: match[3] }
 }
 
-function githubApi(repository) {
+function githubApi(repository: string): GithubApiCaller {
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN
   if (!token) throw new Error('访问 GitHub API 需要配置 GH_TOKEN（请在 .env.release.local 中填写）')
   const apiRoot = process.env.GITHUB_API_URL || 'https://api.github.com'
   const base = `${apiRoot}/repos/${repository}`
   const expectedOrigin = new URL(apiRoot).origin
 
-  return async (endpoint, method = 'GET', data) => {
+  return async (endpoint: string, method = 'GET', data?: unknown): Promise<unknown> => {
     const upload = Buffer.isBuffer(data)
     const url = endpoint.startsWith('http') ? endpoint : base + endpoint
     if (!upload && new URL(url).origin !== expectedOrigin) {
       throw new Error('拒绝将发布请求发送到非预期主机')
     }
+    const bodyPayload: BodyInit | undefined = upload
+      ? (data as unknown as BodyInit)
+      : data === undefined
+        ? undefined
+        : JSON.stringify(data)
     const response = await fetch(url, {
       method,
       headers: {
@@ -352,7 +430,7 @@ function githubApi(repository) {
           ? { 'Content-Type': upload ? 'application/vnd.android.package-archive' : 'application/json' }
           : {}),
       },
-      body: upload ? data : data === undefined ? undefined : JSON.stringify(data),
+      body: bodyPayload,
       redirect: 'error',
       signal: AbortSignal.timeout(upload ? 300_000 : 30_000),
     })
@@ -360,9 +438,11 @@ function githubApi(repository) {
     if (response.status === 202) return { accepted: true }
     if (!response.ok) {
       const detail = response.headers.get('content-type')?.includes('json')
-        ? (await response.json()).message
+        ? ((await response.json()) as { message?: string }).message
         : response.statusText
-      const err = new Error(`GitHub API ${method} ${endpoint} 失败 (HTTP ${response.status})：${detail}`)
+      const err: HttpStatusError = new Error(
+        `GitHub API ${method} ${endpoint} 失败 (HTTP ${response.status})：${detail}`,
+      )
       err.status = response.status
       throw err
     }
@@ -370,26 +450,26 @@ function githubApi(repository) {
   }
 }
 
-async function* paginate(api, endpoint) {
+async function* paginate<T>(api: GithubApiCaller, endpoint: string): AsyncGenerator<T> {
   for (let page = 1; ; page++) {
     const items = await api(`${endpoint}?per_page=100&page=${page}`)
     if (!Array.isArray(items)) throw new Error('GitHub 分页响应不是数组')
-    yield* items
+    yield* items as T[]
     if (items.length < 100) return
   }
 }
 
-async function publisherApi(repository) {
+async function publisherApi(repository: string): Promise<GithubApiCaller> {
   const api = githubApi(repository)
   const apiRoot = process.env.GITHUB_API_URL || 'https://api.github.com'
-  const user = await api(`${apiRoot}/user`)
+  const user = (await api(`${apiRoot}/user`)) as GithubUser | null
   if (user?.login !== publisher.login || user.id !== publisher.id) {
     throw new Error(`发布令牌必须属于维护者 ${publisher.login} (id=${publisher.id})，当前为 ${user?.login || '未知'}`)
   }
   return api
 }
 
-function createVersionCommit(source, version, buildStamp) {
+function createVersionCommit(source: string, version: string, buildStamp: string): string {
   const existingFiles = versionFiles.filter((file) => existsSync(path.join(root, file)))
   git(['add', '--', ...existingFiles])
   const tree = git(['write-tree'])
@@ -419,11 +499,18 @@ function createVersionCommit(source, version, buildStamp) {
   )
 }
 
-function verifyReleaseAsset(asset, target, buildStamp, digest, release) {
+function verifyReleaseAsset(
+  asset: GithubReleaseAsset | null,
+  target: string,
+  buildStamp: string,
+  digest: string,
+  release: GithubRelease,
+): void {
   if (
     !asset ||
     asset.name !== 'joymanga-arm64-v8a.apk' ||
     asset.state !== 'uploaded' ||
+    !asset.digest ||
     !digestPattern.test(asset.digest)
   ) {
     throw new Error('远端 APK 资产的名称、上传状态或摘要不合法')
@@ -442,33 +529,61 @@ function verifyReleaseAsset(asset, target, buildStamp, digest, release) {
   }
 }
 
-async function publishToGithub({ api, remoteMain, target, version, buildStamp, apkPath, digest, notes, needsGitPush }) {
+async function publishToGithub({
+  api,
+  remoteMain,
+  target,
+  version,
+  buildStamp,
+  apkPath,
+  digest,
+  notes,
+  needsGitPush,
+}: {
+  api: GithubApiCaller
+  remoteMain: string
+  target: string
+  version: string
+  buildStamp: string
+  apkPath: string
+  digest: string
+  notes: string
+  needsGitPush: boolean
+}): Promise<string> {
   const tag = `v${version}`
   if (needsGitPush) {
-    if (!localTagExists(version)) {
+    const createdLocalTag = !localTagExists(version)
+    if (createdLocalTag) {
       git(['tag', tag, target])
     }
-    git(
-      [
-        'push',
-        '--atomic',
-        '--no-follow-tags',
-        `--force-with-lease=refs/heads/main:${remoteMain}`,
-        `--force-with-lease=refs/tags/${tag}:`,
-        'origin',
-        `${target}:refs/heads/main`,
-        `refs/tags/${tag}:refs/tags/${tag}`,
-      ],
-      { env: { ...process.env, SKIP_CHECK: '1' }, stdio: 'inherit' },
-    )
+    try {
+      git(
+        [
+          'push',
+          '--atomic',
+          '--no-follow-tags',
+          `--force-with-lease=refs/heads/main:${remoteMain}`,
+          `--force-with-lease=refs/tags/${tag}:`,
+          'origin',
+          `${target}:refs/heads/main`,
+          `refs/tags/${tag}:refs/tags/${tag}`,
+        ],
+        { env: { ...process.env, SKIP_CHECK: '1' }, stdio: 'inherit' },
+      )
+    } catch (error) {
+      if (createdLocalTag && !remoteTagTargetSafe(version)) {
+        spawnSync('git', ['tag', '-d', tag], { cwd: root })
+      }
+      throw error
+    }
   }
 
   if (remoteTagTarget(version) !== target) {
     throw new Error(`远端标签 ${tag} 未指向预期的版本提交 ${target}`)
   }
 
-  let release = null
-  for await (const existing of paginate(api, '/releases')) {
+  let release: GithubRelease | null = null
+  for await (const existing of paginate<GithubRelease>(api, '/releases')) {
     if (existing.tag_name !== tag) continue
     if (release) throw new Error(`远端存在多条 ${tag} Release 记录`)
     release = existing
@@ -491,20 +606,23 @@ async function publishToGithub({ api, remoteMain, target, version, buildStamp, a
   }
 
   if (!release) {
-    release = await api('/releases', 'POST', {
+    release = (await api('/releases', 'POST', {
       tag_name: tag,
       target_commitish: target,
       name: `JoyManga ${tag}`,
       body: marker,
       draft: true,
       prerelease: false,
-    })
+    })) as GithubRelease
   } else if (release.draft && release.body !== marker) {
-    release = await api(`/releases/${release.id}`, 'PATCH', { target_commitish: target, body: marker })
+    release = (await api(`/releases/${release.id}`, 'PATCH', {
+      target_commitish: target,
+      body: marker,
+    })) as GithubRelease
   }
 
-  let asset = null
-  for await (const existing of paginate(api, `/releases/${release.id}/assets`)) {
+  let asset: GithubReleaseAsset | null = null
+  for await (const existing of paginate<GithubReleaseAsset>(api, `/releases/${release.id}/assets`)) {
     if (!existing.name.toLowerCase().endsWith('.apk')) continue
     if (asset) throw new Error(`Release ${tag} 包含多个 APK 附件`)
     asset = existing
@@ -520,22 +638,22 @@ async function publishToGithub({ api, remoteMain, target, version, buildStamp, a
   if (!asset) {
     console.log(`[local-release] 正在上传 joymanga-arm64-v8a.apk 至 Release ${tag} 草稿...`)
     const uploadUrl = new URL(release.upload_url.split('{')[0])
-    uploadUrl.search = new URLSearchParams({ name: 'joymanga-arm64-v8a.apk' })
-    asset = await api(uploadUrl.href, 'POST', readFileSync(apkPath))
+    uploadUrl.search = new URLSearchParams({ name: 'joymanga-arm64-v8a.apk' }).toString()
+    asset = (await api(uploadUrl.href, 'POST', readFileSync(apkPath))) as GithubReleaseAsset
     verifyReleaseAsset(asset, target, buildStamp, digest, release)
   }
 
-  const latest = await api('/releases/latest')
+  const latest = (await api('/releases/latest')) as GithubRelease | null
   const makeLatest = !latest || compareSemver(version, latest.tag_name.replace(/^v/, '')) > 0
   const fullBody = `${notes.trimEnd()}\n\n${marker}`
-  const published = await api(`/releases/${release.id}`, 'PATCH', {
+  const published = (await api(`/releases/${release.id}`, 'PATCH', {
     target_commitish: target,
     name: `JoyManga ${tag}`,
     body: fullBody,
     draft: false,
     prerelease: false,
     make_latest: String(makeLatest),
-  })
+  })) as GithubRelease
 
   if (
     published.draft ||
@@ -552,7 +670,7 @@ async function publishToGithub({ api, remoteMain, target, version, buildStamp, a
   return published.html_url
 }
 
-async function handleCheckPublisher() {
+async function handleCheckPublisher(): Promise<void> {
   const repository = ensureExpectedRepo()
   loadReleaseEnv(root)
   const ks = keystorePath(root)
@@ -582,7 +700,7 @@ async function handleCheckPublisher() {
   console.log(`[local-release] ✓ 已验证 ${publisher.login} 发布身份与 GitHub 推送权限`)
 }
 
-function handlePack() {
+function handlePack(): void {
   loadReleaseEnv(root)
   const { version } = checkoutVersion()
   if (!isTestBuild) {
@@ -603,7 +721,7 @@ function handlePack() {
   console.log(`[local-release] 🎉 本地打包与校验全部完成：${verified.artifact}`)
 }
 
-function handlePushMain() {
+function handlePushMain(): void {
   ensureExpectedRepo()
   loadReleaseEnv(root)
   ensureMainBranchAndCleanTree()
@@ -632,7 +750,7 @@ function handlePushMain() {
   console.log(`[local-release] ✓ 已将 main (${head.slice(0, 7)}) 推送至 GitHub`)
 }
 
-async function handleRelease() {
+async function handleRelease(): Promise<void> {
   const repository = ensureExpectedRepo()
   loadReleaseEnv(root)
   ensureMainBranchAndCleanTree()
@@ -660,7 +778,7 @@ async function handleRelease() {
 
     verifyKeystoreBeforeBuild()
     const api = await publisherApi(repository)
-    const latest = await api('/releases/latest')
+    const latest = (await api('/releases/latest')) as GithubRelease | null
     if (latest && compareSemver(targetVersion, latest.tag_name.replace(/^v/, '')) <= 0) {
       throw new Error(`目标版本 v${targetVersion} 必须高于线上最新 Release ${latest.tag_name}`)
     }
@@ -677,9 +795,9 @@ async function handleRelease() {
     }
 
     const buildStamp = String(Date.now())
-    let target
-    let verified
-    let notes
+    let target: string
+    let verified: { artifact: string; outName: string; digest: string }
+    let notes: string
 
     try {
       updateVersion(root, targetVersion, { updateReadme: true })
@@ -768,7 +886,7 @@ async function handleRelease() {
   console.log(`[local-release] 🎉 重试发布完成：${url}`)
 }
 
-async function handleRefreshContributors() {
+async function handleRefreshContributors(): Promise<void> {
   const repository = ensureExpectedRepo()
   loadReleaseEnv(root)
   const api = await publisherApi(repository)
@@ -796,7 +914,9 @@ async function handleRefreshContributors() {
       '[local-release] ✓ 已完成默认分支切换刷新并触发 GitHub 后台重算贡献者列表（网页侧边栏通常在几分钟内更新）',
     )
   } catch (error) {
-    if (error.status === 403 || error.status === 404) {
+    const status =
+      typeof error === 'object' && error !== null && 'status' in error ? (error as HttpStatusError).status : undefined
+    if (status === 403 || status === 404) {
       console.warn(
         '[local-release] 当前 GH_TOKEN 未授予 Administration: Read and write 权限，无法通过 API 自动切换默认分支。\n' +
           '请在 GitHub 网页仓库 Settings -> General -> Default branch 中，先将默认分支临时切到其他分支再切回 main，或为令牌补充 Administration 权限后重跑本命令。',
@@ -806,14 +926,14 @@ async function handleRefreshContributors() {
     }
   } finally {
     if (switched) {
-      await api('', 'PATCH', { default_branch: 'main' }).catch((restoreError) => {
+      await api('', 'PATCH', { default_branch: 'main' }).catch((restoreError: unknown) => {
         console.error(
           '[local-release] 警告：自动切回默认分支 main 失败，请立即在 GitHub Settings 中切回 main：',
           restoreError,
         )
       })
     }
-    spawnSync('git', ['push', '--no-verify', 'origin', `--delete`, tempBranch], { cwd: root, stdio: 'inherit' })
+    spawnSync('git', ['push', '--no-verify', 'origin', '--delete', tempBranch], { cwd: root, stdio: 'inherit' })
   }
 }
 
@@ -829,6 +949,6 @@ if (command === 'check-publisher') {
   await handleRefreshContributors()
 } else {
   throw new Error(
-    '用法：node scripts/local-release.mjs <pack [--test] | push | release [patch|minor|major|X.Y.Z|retry] [--dry-run] | check-publisher | refresh-contributors>',
+    '用法：node scripts/local-release.ts <pack [--test] | push | release [patch|minor|major|X.Y.Z|retry] [--dry-run] | check-publisher | refresh-contributors>',
   )
 }

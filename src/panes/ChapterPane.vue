@@ -768,6 +768,10 @@ function isDownloading(state: State) {
   .comic-meta-cover {
     height: 109px;
   }
+
+  .comic-meta-card.is-tablet .comic-meta-cover {
+    height: 157px;
+  }
 }
 
 .comic-meta-info {

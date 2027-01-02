@@ -1,40 +1,62 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { versionParts } from './bump-version.mjs'
+import process, { type ProcessEnv } from 'node:process'
+import { versionParts } from './bump-version.ts'
 
 /**
  * 生成 Release 正文：把上一个版本 tag 到本次发布之间的提交，自动整理为：
  * 1. 面向用户的分类更新简介（「新功能 / 修复 / 优化 / 其他」）
  * 2. 本次包含的 Commit 明细列表（短哈希 + 提交标题）与版本对比链接
  *
- * 用法：node scripts/release-notes.mjs <版本号> [输出文件]
+ * 用法：node scripts/release-notes.ts <版本号> [输出文件]
  */
 
-const SECTIONS = [
+const SECTIONS: ReadonlyArray<{ title: string; types: readonly string[] }> = [
   { title: '新功能', types: ['feat'] },
   { title: '修复', types: ['fix', 'hotfix'] },
   { title: '优化', types: ['perf', 'refactor', 'style', 'build'] },
   { title: '其他', types: ['chore', 'docs', 'ci', 'test', 'revert'] },
 ]
 
-function describe(subject) {
+export interface PreviousRelease {
+  tag: string
+  commit: string
+}
+
+export interface CommitEntry {
+  shortSha: string
+  subject: string
+}
+
+export interface ReleaseNotesResult {
+  markdown: string
+  from: PreviousRelease | null
+  commits: CommitEntry[]
+}
+
+function describe(subject: string): string {
   return subject.replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '').trim()
 }
 
-function typeOf(subject) {
+function typeOf(subject: string): string {
   const match = subject.match(/^([a-z]+)(?:\([^)]*\))?!?:/i)
   return match ? match[1].toLowerCase() : ''
 }
 
-function isReleaseBumpCommit(subject) {
+function isReleaseBumpCommit(subject: string): boolean {
   return /^chore(?:\(release\))?:\s*发布\s*v\d+\.\d+\.\d+/i.test(subject)
 }
 
 /** 旧发布标签保留原提交，改写作者后按相同文件树和提交说明找到主线副本。 */
-export function findPreviousRelease(rootDir, targetVersion, { headRef = 'HEAD', gitEnv = process.env } = {}) {
+export function findPreviousRelease(
+  rootDir: string,
+  targetVersion: string,
+  { headRef = 'HEAD', gitEnv = process.env }: { headRef?: string; gitEnv?: ProcessEnv } = {},
+): PreviousRelease | null {
   const current = versionParts(targetVersion)
-  const git = (args) => execFileSync('git', args, { cwd: rootDir, env: gitEnv, encoding: 'utf8' }).trim()
+  const git = (args: readonly string[]): string =>
+    execFileSync('git', args, { cwd: rootDir, env: gitEnv, encoding: 'utf8' }).trim()
 
   const rawHistory = git(['log', '--first-parent', '--format=%H%x09%T%x09%s', headRef])
   if (!rawHistory) return null
@@ -62,20 +84,25 @@ export function findPreviousRelease(rootDir, targetVersion, { headRef = 'HEAD', 
 }
 
 export function generateReleaseNotes(
-  rootDir,
-  rawVersion,
-  { repository = 'Beyondoooars/JoyManga', headRef = 'HEAD', gitEnv = process.env } = {},
-) {
+  rootDir: string,
+  rawVersion: string,
+  {
+    repository = 'Beyondoooars/JoyManga',
+    headRef = 'HEAD',
+    gitEnv = process.env,
+  }: { repository?: string; headRef?: string; gitEnv?: ProcessEnv } = {},
+): ReleaseNotesResult {
   const version = String(rawVersion || '')
     .trim()
     .replace(/^v/, '')
   versionParts(version)
-  const git = (args) => execFileSync('git', args, { cwd: rootDir, env: gitEnv, encoding: 'utf8' }).trim()
+  const git = (args: readonly string[]): string =>
+    execFileSync('git', args, { cwd: rootDir, env: gitEnv, encoding: 'utf8' }).trim()
 
   const from = findPreviousRelease(rootDir, version, { headRef, gitEnv })
   const range = from ? [`${from.commit}..${headRef}`] : [headRef, '--max-count=20']
   const logOutput = git(['log', ...range, '--no-merges', '--pretty=format:%h%x09%s'])
-  const commits = logOutput
+  const commits: CommitEntry[] = logOutput
     ? logOutput
         .split('\n')
         .map((line) => line.trim())
@@ -84,11 +111,11 @@ export function generateReleaseNotes(
           const [shortSha, ...rest] = line.split('\t')
           return { shortSha, subject: rest.join('\t').trim() }
         })
-        .filter((entry) => entry.subject && !isReleaseBumpCommit(entry.subject))
+        .filter((entry) => Boolean(entry.subject) && !isReleaseBumpCommit(entry.subject))
     : []
 
-  const grouped = new Map(SECTIONS.map((section) => [section.title, []]))
-  const seen = new Set()
+  const grouped = new Map<string, string[]>(SECTIONS.map((section) => [section.title, []]))
+  const seen = new Set<string>()
 
   for (const { subject } of commits) {
     const text = describe(subject)
@@ -96,12 +123,12 @@ export function generateReleaseNotes(
     seen.add(text)
     const type = typeOf(subject)
     const section = SECTIONS.find((item) => item.types.includes(type))
-    grouped.get(section ? section.title : '其他').push(text)
+    grouped.get(section ? section.title : '其他')?.push(text)
   }
 
-  const lines = []
+  const lines: string[] = []
   for (const section of SECTIONS) {
-    const items = grouped.get(section.title)
+    const items = grouped.get(section.title) ?? []
     if (!items.length) continue
     lines.push(`### ${section.title}`, '')
     for (const item of items.slice(0, 30)) lines.push(`* ${item}`)

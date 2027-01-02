@@ -51,6 +51,7 @@ mod logger;
 mod network_check;
 mod network_state;
 mod page_size;
+mod reading_state;
 mod responses;
 mod search_variants;
 mod state_recovery;
@@ -129,6 +130,9 @@ fn ipc_builder() -> tauri_specta::Builder<Wry> {
             update_library_tag,
             delete_library_tag,
             set_comic_tags,
+            get_reading_state,
+            save_reading_state,
+            import_legacy_reading_state,
         ])
         .events(tauri_specta::collect_events![
             DownloadSpeedEvent,
@@ -249,12 +253,22 @@ pub fn run() {
             let intent_store_path =
                 crate::archive_intents::intents_path(config_storage.config_path());
             let mut initial_config = Config::new(&config_storage)?;
-            if credential_cipher::migrate_v040_vault_if_present(
+            if let Some(migrated_vault) = credential_cipher::migrate_v040_vault_if_present(
                 config_storage.base_dir(),
                 &mut initial_config,
             ) {
-                if let Err(error) = initial_config.save_to_path(config_storage.config_path()) {
-                    tracing::warn!(%error, "迁回 v0.4.0 凭据后写入配置失败");
+                if migrated_vault.needs_config_save() {
+                    match initial_config.save_to_path(config_storage.config_path()) {
+                        Ok(()) => migrated_vault.remove_legacy_file(),
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "迁回 v0.4.0 凭据后写入配置失败，已保留旧凭据文件待下次重试"
+                            );
+                        }
+                    }
+                } else {
+                    migrated_vault.remove_legacy_file();
                 }
             }
             let config = RwLock::new(initial_config);
@@ -392,6 +406,7 @@ mod tests {
         types.register_mut::<super::download_queue::DownloadTaskSnapshot>();
         types.register_mut::<super::events::DownloadTaskEvent>();
         types.register_mut::<super::commands::RestoreOutcome>();
+        types.register_mut::<super::reading_state::ReadingStateSnapshot>();
         config.types = types;
 
         let dir = std::env::temp_dir().join(format!("joymanga-bindings-{}", std::process::id()));

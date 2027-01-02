@@ -201,6 +201,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
           }
         }
       }
+      await store.hydrateReadingState(store.authoritativeConfig?.downloadDir ?? store.config?.downloadDir)
       await store.initDownloadListener()
       if (unmounted) return
       downloadSnapshotReady.value = true
@@ -282,7 +283,10 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
         },
       )
     }
-    const flushOnBackground = () => store.flushPendingConfigSave()
+    const flushOnBackground = () => {
+      store.flushPendingConfigSave()
+      void store.flushReadingStateSave()
+    }
     let storagePermissionCheck: ReturnType<typeof setTimeout> | undefined
     const onVisibilityChange = () => {
       clearTimeout(storagePermissionCheck)
@@ -345,6 +349,7 @@ export function useAppBootstrap(options: { onNavigateToTab: (tab: CurrentTabName
   onUnmounted(() => {
     unmounted = true
     store.disableConfigAutoSave({ flush: true })
+    void store.flushReadingStateSave()
     store.disposeStateListeners()
     store.disposeTransferListeners()
     document.removeEventListener('contextmenu', preventContextMenu)

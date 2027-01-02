@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { deflateRawSync } from 'node:zlib'
-import { checkApkBuffer } from '../scripts/verify-android-apk.mjs'
+import { checkApkBuffer } from '../scripts/verify-android-apk.ts'
 
 function elf(segments, { machine = 183 } = {}) {
   const header = Buffer.alloc(64)

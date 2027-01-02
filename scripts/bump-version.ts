@@ -1,26 +1,31 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 
-export function versionParts(version) {
+export type VersionTuple = [number, number, number]
+
+export function versionParts(version: string): VersionTuple {
   if (typeof version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
     throw new Error(`无效的版本号 ${version}，需要 X.Y.Z`)
   }
   const parts = version.split('.').map(Number)
-  if (!parts.every(Number.isSafeInteger)) throw new Error(`版本号超出整数范围 ${version}`)
-  return parts
+  if (parts.length !== 3 || !parts.every(Number.isSafeInteger)) {
+    throw new Error(`版本号超出整数范围 ${version}`)
+  }
+  return [parts[0], parts[1], parts[2]]
 }
 
-export function compareSemver(left, right) {
+export function compareSemver(left: string, right: string): number {
   const [aMaj, aMin, aPat] = versionParts(left)
   const [bMaj, bMin, bPat] = versionParts(right)
   return aMaj - bMaj || aMin - bMin || aPat - bPat
 }
 
-export function androidVersionCode(version) {
+export function androidVersionCode(version: string): number {
   const [major, minor, patch] = versionParts(version)
   if (minor >= 1000 || patch >= 1000) {
     throw new Error(
@@ -32,10 +37,10 @@ export function androidVersionCode(version) {
   return code
 }
 
-export function nextVersion(current, input) {
+export function nextVersion(current: string, input: string): string {
   const [major, minor, patch] = versionParts(current)
   const arg = input.trim().toLowerCase()
-  let candidate
+  let candidate: string
   if (arg === 'patch') candidate = `${major}.${minor}.${patch + 1}`
   else if (arg === 'minor') candidate = `${major}.${minor + 1}.0`
   else if (arg === 'major') candidate = `${major + 1}.0.0`
@@ -44,9 +49,13 @@ export function nextVersion(current, input) {
   return candidate
 }
 
-export function updateVersion(targetRootDir, targetVersion, { updateReadme = false } = {}) {
+export function updateVersion(
+  targetRootDir: string,
+  targetVersion: string,
+  { updateReadme = false }: { updateReadme?: boolean } = {},
+): void {
   const packageJsonPath = path.join(targetRootDir, 'package.json')
-  const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'))
+  const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')) as { version: string }
   const currentVersion = pkg.version
   const targetVersionCode = androidVersionCode(targetVersion)
 
@@ -60,7 +69,7 @@ export function updateVersion(targetRootDir, targetVersion, { updateReadme = fal
 
   const tauriConfPath = path.join(targetRootDir, 'src-tauri', 'tauri.conf.json')
   if (fs.existsSync(tauriConfPath)) {
-    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf-8'))
+    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf-8')) as { version: string }
     tauriConf.version = targetVersion
     fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + '\n', 'utf-8')
     console.log(`  ✓ 更新 src-tauri/tauri.conf.json: ${targetVersion}`)
@@ -117,6 +126,7 @@ export function updateVersion(targetRootDir, targetVersion, { updateReadme = fal
 }
 
 if (import.meta.main) {
-  const current = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version
+  const current = (JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as { version: string })
+    .version
   updateVersion(rootDir, nextVersion(current, process.argv[2] || 'patch'), { updateReadme: true })
 }

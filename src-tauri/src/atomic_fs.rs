@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
@@ -12,32 +12,16 @@ fn lock_shards() -> &'static [Mutex<()>; LOCK_SHARDS] {
     REPLACE_LOCKS.get_or_init(|| std::array::from_fn(|_| Mutex::new(())))
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component);
-                }
-            }
-            Component::CurDir => {}
-            other => normalized.push(other),
-        }
-    }
-    normalized
-}
-
 fn normalized_lock_key(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
     }
     let abs = if path.is_absolute() {
-        normalize_lexical(path)
+        crate::utils::normalize_lexical_path(path)
     } else if let Ok(cwd) = std::env::current_dir() {
-        normalize_lexical(&cwd.join(path))
+        crate::utils::normalize_lexical_path(&cwd.join(path))
     } else {
-        normalize_lexical(path)
+        crate::utils::normalize_lexical_path(path)
     };
     let mut tail = Vec::new();
     let mut cursor = abs.as_path();
@@ -63,14 +47,11 @@ fn normalized_lock_key(path: &Path) -> PathBuf {
 
 fn lock_shard_index(path: &Path) -> usize {
     let key = normalized_lock_key(path);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = crate::utils::FNV1A_64_INIT;
     for ch in key.to_string_lossy().chars() {
         for lower in ch.to_lowercase() {
             let mut buf = [0u8; 4];
-            for byte in lower.encode_utf8(&mut buf).as_bytes() {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
+            hash = crate::utils::fnv1a_64_extend(hash, lower.encode_utf8(&mut buf).as_bytes());
         }
     }
     (hash as usize) % LOCK_SHARDS

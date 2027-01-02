@@ -73,6 +73,7 @@ let pendingProgress: ReadingProgress | undefined
 const panel = ref<'bookmarks' | 'settings' | 'pages' | null>(null)
 
 function togglePanel(next: NonNullable<typeof panel.value>) {
+  resetGestureState()
   panel.value = panel.value === next ? null : next
 }
 
@@ -247,6 +248,7 @@ function flushProgress() {
   if (pendingProgress) {
     store.saveReadingProgress(pendingProgress)
     pendingProgress = undefined
+    void store.flushReadingStateSave()
   }
 }
 

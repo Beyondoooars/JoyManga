@@ -12,7 +12,7 @@
 //!
 //! 加密与派生的底层算法都来自 `ring`（AES-256-GCM、HKDF-SHA256），不自行实现。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure, Context};
 use base64::engine::general_purpose;
@@ -249,38 +249,96 @@ fn open_v040_device_envelope(
     serde_json::from_slice::<LegacyV040VaultPayload>(plain).ok()
 }
 
-/// 若检测到 `v0.4.0` 遗留的 `credentials.json`，在配置尚无账密时将本机加密凭据无感迁回
-/// `config.json` 并删除旧文件，保障覆盖升级平滑衔接。
-pub fn migrate_v040_vault_if_present(base_dir: &Path, config: &mut crate::config::Config) -> bool {
-    let path = base_dir.join(LEGACY_V040_VAULT_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    let mut migrated = false;
-    if config.username.trim().is_empty() && config.password.is_empty() {
-        if let Ok(envelope) = serde_json::from_str::<LegacyV040VaultEnvelope>(&raw) {
-            let active = active_machine_salt();
-            let legacy = legacy_machine_salt();
-            let payload = open_v040_device_envelope(&envelope, &active).or_else(|| {
-                if legacy != active {
-                    open_v040_device_envelope(&envelope, &legacy)
-                } else {
-                    None
-                }
-            });
-            if let Some(creds) = payload {
-                if !creds.username.trim().is_empty() && !creds.password.is_empty() {
-                    config.username = creds.username;
-                    config.password = creds.password;
-                    config.auto_login = envelope.auto_login;
-                    migrated = true;
-                    tracing::info!("已将 v0.4.0 本机加密凭据平滑迁回配置文件");
-                }
+/// 待清理的 `v0.4.0` 遗留 `credentials.json` 句柄。
+///
+/// 只有在新的 `config.json` 已成功原子落盘（或确认同账号凭据已存在于配置中）后，
+/// 调用方才可调用 [`Self::remove_legacy_file`] 删除旧文件，杜绝写盘失败或进程中断导致凭据永久丢失。
+#[must_use]
+#[derive(Debug)]
+pub struct MigratedV040Vault {
+    path: PathBuf,
+    needs_config_save: bool,
+}
+
+impl MigratedV040Vault {
+    pub fn needs_config_save(&self) -> bool {
+        self.needs_config_save
+    }
+
+    pub fn remove_legacy_file(self) {
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    %error,
+                    "删除已迁移的 v0.4.0 遗留凭据文件失败"
+                );
             }
         }
     }
-    let _ = std::fs::remove_file(&path);
-    migrated
+}
+
+/// 若检测到 `v0.4.0` 遗留的 `credentials.json`，在配置尚无账密时将本机加密凭据无感迁回内存配置，
+/// 并返回待清理句柄；解析或解密失败时绝不删除原文件。
+pub fn migrate_v040_vault_if_present(
+    base_dir: &Path,
+    config: &mut crate::config::Config,
+) -> Option<MigratedV040Vault> {
+    let path = base_dir.join(LEGACY_V040_VAULT_FILE);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "读取 v0.4.0 遗留凭据文件失败，保留原文件");
+            return None;
+        }
+    };
+    let envelope = match serde_json::from_str::<LegacyV040VaultEnvelope>(&raw) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "解析 v0.4.0 遗留凭据文件失败，保留原文件");
+            return None;
+        }
+    };
+    let active = active_machine_salt();
+    let legacy = legacy_machine_salt();
+    let Some(creds) = open_v040_device_envelope(&envelope, &active).or_else(|| {
+        if legacy != active {
+            open_v040_device_envelope(&envelope, &legacy)
+        } else {
+            None
+        }
+    }) else {
+        tracing::warn!(
+            path = %path.display(),
+            "解密 v0.4.0 遗留凭据文件失败或保护模式不受支持，保留原文件"
+        );
+        return None;
+    };
+    if creds.username.trim().is_empty() || creds.password.is_empty() {
+        return None;
+    }
+
+    if config.username.trim().is_empty() && config.password.is_empty() {
+        config.username = creds.username;
+        config.password = creds.password;
+        config.auto_login = envelope.auto_login;
+        tracing::info!("已将 v0.4.0 本机加密凭据平滑迁回配置文件（待新配置落盘后清理旧文件）");
+        return Some(MigratedV040Vault {
+            path,
+            needs_config_save: true,
+        });
+    }
+
+    // 若上一次启动已完成 config.json 落盘但在删除 credentials.json 前中断，确认同账号已落盘后补删。
+    if config.username.trim() == creds.username.trim() {
+        return Some(MigratedV040Vault {
+            path,
+            needs_config_save: false,
+        });
+    }
+
+    None
 }
 
 #[cfg(test)]
@@ -369,9 +427,10 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v040_device_vault_back_to_config_and_removes_file() {
+    fn migrates_v040_device_vault_only_removes_file_after_explicit_commit() {
         let root = std::env::temp_dir().join(format!("jm-v040-mig-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
+        let vault_path = root.join(LEGACY_V040_VAULT_FILE);
 
         let key_bytes = derive_hkdf_key(
             &active_machine_salt(),
@@ -396,18 +455,49 @@ mod tests {
             "ciphertext": general_purpose::STANDARD.encode(buf),
             "autoLogin": true,
         });
-        std::fs::write(
-            root.join(LEGACY_V040_VAULT_FILE),
-            serde_json::to_string(&vault_json).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(&vault_path, serde_json::to_string(&vault_json).unwrap()).unwrap();
 
         let mut cfg = crate::config::Config::default(&root);
-        assert!(migrate_v040_vault_if_present(&root, &mut cfg));
+        let pending = migrate_v040_vault_if_present(&root, &mut cfg).expect("should migrate");
+        assert!(pending.needs_config_save());
         assert_eq!(cfg.username, "reader040");
         assert_eq!(cfg.password, "pw!");
         assert!(cfg.auto_login);
-        assert!(!root.join(LEGACY_V040_VAULT_FILE).exists());
+        // 新配置尚未落盘前，旧文件必须保留在磁盘上以便崩溃后重试。
+        assert!(vault_path.exists());
+
+        // 模拟落盘失败放弃清理，再次启动仍能再次迁出相同账密。
+        drop(pending);
+        assert!(vault_path.exists());
+        let mut retry_cfg = crate::config::Config::default(&root);
+        let retry_pending =
+            migrate_v040_vault_if_present(&root, &mut retry_cfg).expect("retry should migrate");
+        assert_eq!(retry_cfg.username, "reader040");
+        assert_eq!(retry_cfg.password, "pw!");
+        retry_cfg.save_to_path(&root.join("config.json")).unwrap();
+        retry_pending.remove_legacy_file();
+        assert!(!vault_path.exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_or_undecryptable_v040_vault_is_never_deleted() {
+        let root = std::env::temp_dir().join(format!("jm-v040-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vault_path = root.join(LEGACY_V040_VAULT_FILE);
+
+        for raw in [
+            "{truncated-json",
+            r#"{"version":2,"protectionMode":"MasterPassword","nonce":"AAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA==","autoLogin":true}"#,
+            r#"{"version":2,"protectionMode":"DeviceKey","nonce":"AAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA==","autoLogin":true}"#,
+        ] {
+            std::fs::write(&vault_path, raw).unwrap();
+            let mut cfg = crate::config::Config::default(&root);
+            assert!(migrate_v040_vault_if_present(&root, &mut cfg).is_none());
+            assert!(vault_path.exists(), "must preserve vault for: {raw}");
+            assert!(cfg.username.is_empty());
+        }
 
         std::fs::remove_dir_all(root).unwrap();
     }

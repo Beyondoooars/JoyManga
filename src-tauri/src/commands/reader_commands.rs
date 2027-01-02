@@ -406,11 +406,7 @@ pub(crate) mod thumb_cache {
         if let Some((cbz_path, entry_name)) = super::split_archive_entry(file_path) {
             let source = PathBuf::from(cbz_path);
             let stamp = source_stamp(&source)?;
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for &b in entry_name.as_bytes() {
-                hash ^= u64::from(b);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
+            let hash = crate::utils::fnv1a_64(entry_name.as_bytes());
             Some((source, stamp, [hash]))
         } else {
             let source = PathBuf::from(file_path);
@@ -446,7 +442,8 @@ pub(crate) mod online_cover_cache {
     const PRUNE_EVERY: u32 = 32;
     const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
-    static CACHE: DiskCache = DiskCache::new(MAX_ENTRIES, PRUNE_EVERY, "img", false);
+    static CACHE: DiskCache =
+        DiskCache::new(MAX_ENTRIES, PRUNE_EVERY, "img", false).with_max_bytes(MAX_TOTAL_BYTES);
 
     pub fn set_dir(dir: Option<PathBuf>) {
         CACHE.set_dir(dir);
@@ -456,21 +453,15 @@ pub(crate) mod online_cover_cache {
         CACHE.dir()
     }
 
-    fn fnv1a_hash(key: &str) -> u64 {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in key.as_bytes() {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
-    }
-
     pub fn read_key(cache_key: &str, stamp_id: u64) -> Option<Vec<u8>> {
         if cache_key.is_empty() {
             return None;
         }
-        let (cache_path, bytes) =
-            CACHE.read_raw(Path::new(cache_key), (stamp_id, fnv1a_hash(cache_key)), &[])?;
+        let (cache_path, bytes) = CACHE.read_raw(
+            Path::new(cache_key),
+            (stamp_id, crate::utils::fnv1a_64(cache_key.as_bytes())),
+            &[],
+        )?;
         if super::sniffed_mime(&bytes).is_some()
             && crate::image_data::validate_image(&bytes).is_ok()
         {
@@ -488,13 +479,10 @@ pub(crate) mod online_cover_cache {
         }
         CACHE.write_raw(
             Path::new(cache_key),
-            (stamp_id, fnv1a_hash(cache_key)),
+            (stamp_id, crate::utils::fnv1a_64(cache_key.as_bytes())),
             &[],
             bytes,
         );
-        if let Some(cache_dir) = CACHE.dir() {
-            CACHE.prune_with_byte_limit(&cache_dir, MAX_ENTRIES, Some(MAX_TOTAL_BYTES));
-        }
     }
 
     pub fn read(comic_id: i64) -> Option<Vec<u8>> {
@@ -520,9 +508,6 @@ pub(crate) mod online_cover_cache {
         }
         let key = format!("album-{comic_id}");
         CACHE.write_raw(Path::new(&key), (comic_id as u64, 0), &[], bytes);
-        if let Some(cache_dir) = CACHE.dir() {
-            CACHE.prune_with_byte_limit(&cache_dir, MAX_ENTRIES, Some(MAX_TOTAL_BYTES));
-        }
     }
 }
 

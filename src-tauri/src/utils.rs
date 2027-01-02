@@ -84,6 +84,39 @@ pub fn filename_filter(s: &str) -> String {
     }
 }
 
+/// 纯词法折叠 `..`/`.`（不解析符号链接），用于尚未创建的路径。
+pub(crate) fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component);
+                }
+            }
+            Component::CurDir => {}
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+pub(crate) const FNV1A_64_INIT: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// 64 位 FNV-1a 增量哈希：仅用于非安全场景的稳定键、分片与本地标识生成。
+pub(crate) fn fnv1a_64_extend(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_64_PRIME);
+    }
+    hash
+}
+
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fnv1a_64_extend(FNV1A_64_INIT, bytes)
+}
+
 pub(crate) fn relative_subpath(root: &Path, descendant: &Path) -> anyhow::Result<PathBuf> {
     let relative = descendant.strip_prefix(root).context(format!(
         "路径`{}`不在根目录`{}`内",
@@ -464,5 +497,19 @@ mod tests {
         let err = create_dir_all_beneath(&root, Path::new("comic/chapter")).unwrap_err();
         assert!(err.to_string().contains("符号链接"));
         assert!(!outside.join("chapter").exists());
+    }
+
+    #[test]
+    fn fnv1a_64_and_lexical_path_normalization_are_deterministic() {
+        use super::{fnv1a_64, fnv1a_64_extend, normalize_lexical_path, FNV1A_64_INIT};
+
+        assert_eq!(fnv1a_64(b""), FNV1A_64_INIT);
+        assert_eq!(fnv1a_64(b"hello"), 0xa430_d846_80aa_bd0b);
+        assert_eq!(fnv1a_64_extend(fnv1a_64(b"hel"), b"lo"), fnv1a_64(b"hello"));
+
+        assert_eq!(
+            normalize_lexical_path(Path::new("/a/b/./c/../d")),
+            PathBuf::from("/a/b/d")
+        );
     }
 }

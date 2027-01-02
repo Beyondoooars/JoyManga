@@ -42,6 +42,12 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
   const isSwipingAnim = ref(false)
   const justSwiped = ref(false)
 
+  const SINGLE_TAP_HUD_DELAY_MS = 200
+  const DOUBLE_TAP_WINDOW_MS = 280
+  const DOUBLE_TAP_DISTANCE_PX = 28
+  const TAP_MAX_DURATION_MS = 260
+  const TAP_SLOP_PX = 12
+
   let touchStartX = 0
   let touchStartY = 0
   let touchStartTime = 0
@@ -51,12 +57,27 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
   let panStartZoom: Transform = { ...IDENTITY_TRANSFORM }
   let hasPanned = false
   let pinchStartDistance = 0
+  let pinchGestureActive = false
   let pinchStartZoom: Transform = { ...IDENTITY_TRANSFORM }
   let pinchAnchor = { x: 0, y: 0 }
+  let centerTapCandidate = false
+  let lastCenterTap: { x: number; y: number; time: number } | null = null
+  let lastTouchDoubleTapAt = 0
+  let suppressTapHudUntil = 0
+  let hudToggleTimer: ReturnType<typeof setTimeout> | undefined
   let justSwipedResetTimer: ReturnType<typeof setTimeout> | undefined
   let swipeResetTimer: ReturnType<typeof setTimeout> | undefined
 
+  function clearHudToggleTimer() {
+    if (hudToggleTimer !== undefined) {
+      clearTimeout(hudToggleTimer)
+      hudToggleTimer = undefined
+    }
+  }
+
   function resetZoom() {
+    clearHudToggleTimer()
+    lastCenterTap = null
     zoom.value = resetForPageChange()
   }
 
@@ -71,14 +92,28 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     return { width: img.offsetWidth, height: img.offsetHeight }
   }
 
-  function onViewerDoubleClick(event: MouseEvent) {
-    const rect = (viewerBody.value ?? (event.currentTarget as HTMLElement)).getBoundingClientRect()
+  function applyDoubleTapZoom(clientX: number, clientY: number, fallbackTarget?: EventTarget | null) {
+    const el = viewerBody.value ?? (fallbackTarget instanceof HTMLElement ? fallbackTarget : null)
+    const rect = el?.getBoundingClientRect() ?? {
+      left: 0,
+      top: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }
     zoom.value = toggleZoom(
       zoom.value,
-      { x: event.clientX - rect.left, y: event.clientY - rect.top },
+      { x: clientX - rect.left, y: clientY - rect.top },
       { width: rect.width, height: rect.height },
       contentSize(),
     )
+  }
+
+  function onViewerDoubleClick(event: MouseEvent) {
+    clearHudToggleTimer()
+    lastCenterTap = null
+    suppressTapHudUntil = Date.now() + 400
+    if (Date.now() - lastTouchDoubleTapAt < 400) return
+    applyDoubleTapZoom(event.clientX, event.clientY, event.currentTarget)
   }
 
   watch(currentPage, resetZoom)
@@ -110,7 +145,11 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
   }
 
   function resetGestureState() {
+    clearHudToggleTimer()
+    lastCenterTap = null
+    centerTapCandidate = false
     pinchStartDistance = 0
+    pinchGestureActive = false
     isPanning = false
     hasPanned = false
     isInteracting.value = false
@@ -131,11 +170,15 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
 
   function onTouchStart(e: TouchEvent) {
     if (e.touches.length === 2) {
+      clearHudToggleTimer()
+      lastCenterTap = null
+      centerTapCandidate = false
       isTouching = false
       isHorizontalSwiping = false
       isPanning = false
       hasPanned = false
       isInteracting.value = true
+      pinchGestureActive = true
       pinchStartDistance = touchDistance(e.touches)
       pinchStartZoom = { ...zoom.value }
       const rect = (viewerBody.value ?? (e.currentTarget as HTMLElement)).getBoundingClientRect()
@@ -146,6 +189,9 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
       return
     }
     if (e.touches.length !== 1) {
+      clearHudToggleTimer()
+      lastCenterTap = null
+      centerTapCandidate = false
       isTouching = false
       isHorizontalSwiping = false
       isPanning = false
@@ -155,6 +201,19 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
       return
     }
     const t = e.touches[0]
+    const inClickZone = e.target instanceof Element && e.target.closest('.click-zone') !== null
+    centerTapCandidate = !inClickZone && !pinchGestureActive
+    if (centerTapCandidate) {
+      clearHudToggleTimer()
+      const now = Date.now()
+      if (
+        lastCenterTap !== null &&
+        now - lastCenterTap.time <= DOUBLE_TAP_WINDOW_MS &&
+        Math.hypot(t.clientX - lastCenterTap.x, t.clientY - lastCenterTap.y) <= DOUBLE_TAP_DISTANCE_PX
+      ) {
+        suppressTapHudUntil = now + 400
+      }
+    }
     touchStartX = t.clientX
     touchStartY = t.clientY
     touchStartTime = Date.now()
@@ -196,7 +255,12 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     }
     if (isPanning) {
       e.preventDefault()
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) hasPanned = true
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        hasPanned = true
+        centerTapCandidate = false
+        lastCenterTap = null
+        clearHudToggleTimer()
+      }
       zoom.value = panTransform(panStartZoom, dx, dy, container, content)
       return
     }
@@ -206,7 +270,13 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     if (!isHorizontalSwiping) {
       if (absDx > 10 && absDx > absDy * 1.2) {
         isHorizontalSwiping = true
+        centerTapCandidate = false
+        lastCenterTap = null
+        clearHudToggleTimer()
       } else if (absDy > 10) {
+        centerTapCandidate = false
+        lastCenterTap = null
+        clearHudToggleTimer()
         isTouching = false
         return
       }
@@ -217,33 +287,97 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     }
   }
 
+  function tryHandleCenterTouchTap(touch: Touch | undefined, dt: number, dx: number, dy: number): boolean {
+    if (!centerTapCandidate || !touch || dt > TAP_MAX_DURATION_MS || Math.hypot(dx, dy) > TAP_SLOP_PX) {
+      return false
+    }
+    const now = Date.now()
+    if (
+      lastCenterTap !== null &&
+      now - lastCenterTap.time <= DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(touch.clientX - lastCenterTap.x, touch.clientY - lastCenterTap.y) <= DOUBLE_TAP_DISTANCE_PX
+    ) {
+      lastCenterTap = null
+      clearHudToggleTimer()
+      lastTouchDoubleTapAt = now
+      suppressTapHudUntil = now + 400
+      applyDoubleTapZoom(touch.clientX, touch.clientY)
+      return true
+    }
+    lastCenterTap = { x: touch.clientX, y: touch.clientY, time: now }
+    return false
+  }
+
   function onTouchEnd(e: TouchEvent) {
-    if (pinchStartDistance > 0 && e.touches.length < 2) {
+    if (pinchGestureActive) {
       pinchStartDistance = 0
-      isInteracting.value = false
-      markJustSwiped()
-      resetSwipeState()
+      clearHudToggleTimer()
+      lastCenterTap = null
+      centerTapCandidate = false
+      if (e.touches.length === 1) {
+        const remaining = e.touches[0]
+        const canContinuePan = zoom.value.scale > 1.01 || canPanAtRest(containerSize(), contentSize())
+        if (canContinuePan) {
+          touchStartX = remaining.clientX
+          touchStartY = remaining.clientY
+          touchStartTime = Date.now()
+          isTouching = true
+          isHorizontalSwiping = false
+          isPanning = true
+          panStartZoom = { ...zoom.value }
+          hasPanned = true
+          isInteracting.value = true
+        } else {
+          isTouching = false
+          isPanning = false
+          hasPanned = false
+          isInteracting.value = false
+        }
+        suppressTapHudUntil = Date.now() + 400
+        markJustSwiped()
+        return
+      }
+      if (e.touches.length === 0) {
+        pinchGestureActive = false
+        isPanning = false
+        hasPanned = false
+        isInteracting.value = false
+        suppressTapHudUntil = Date.now() + 400
+        markJustSwiped()
+        resetSwipeState()
+        return
+      }
       return
     }
     if (!isTouching) {
+      centerTapCandidate = false
       isInteracting.value = false
       resetSwipeState()
       return
     }
+    const now = Date.now()
+    const dt = Math.max(1, now - touchStartTime)
+    const touch = e.changedTouches[0]
+    const dx = touch ? touch.clientX - touchStartX : 0
+    const dy = touch ? touch.clientY - touchStartY : 0
+
     if (isPanning) {
       const panned = hasPanned
       isPanning = false
       hasPanned = false
       isInteracting.value = false
-      if (panned) markJustSwiped()
+      if (panned) {
+        lastCenterTap = null
+        clearHudToggleTimer()
+        markJustSwiped()
+      } else {
+        tryHandleCenterTouchTap(touch, dt, dx, dy)
+      }
+      centerTapCandidate = false
       resetSwipeState()
       return
     }
 
-    const dt = Math.max(1, Date.now() - touchStartTime)
-    const touch = e.changedTouches[0]
-    const dx = touch ? touch.clientX - touchStartX : 0
-    const dy = touch ? touch.clientY - touchStartY : 0
     const absDx = Math.abs(dx)
     const absDy = Math.abs(dy)
     const velocity = dx / dt
@@ -251,10 +385,14 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
     pinchStartDistance = 0
     isInteracting.value = false
     if (zoom.value.scale > 1.01) {
+      centerTapCandidate = false
       resetSwipeState()
       return
     }
     if (isHorizontalSwiping || (absDx > 40 && absDx > absDy * 1.2 && dt < 600)) {
+      centerTapCandidate = false
+      lastCenterTap = null
+      clearHudToggleTimer()
       markJustSwiped()
 
       if (dx < -40 || velocity < -0.3) {
@@ -262,22 +400,39 @@ export function useReaderTransform(options: UseReaderTransformOptions) {
       } else if (dx > 40 || velocity > 0.3) {
         onPageAction(pageActionForHorizontalGesture(readingDirection.value, 'right'))
       }
+    } else {
+      tryHandleCenterTouchTap(touch, dt, dx, dy)
     }
 
+    centerTapCandidate = false
     resetSwipeState()
   }
 
   function onTouchCancel() {
+    clearHudToggleTimer()
+    lastCenterTap = null
+    centerTapCandidate = false
     pinchStartDistance = 0
+    pinchGestureActive = false
     isPanning = false
     hasPanned = false
     isInteracting.value = false
     resetSwipeState()
   }
 
-  function handleViewerBodyClick() {
-    if (justSwiped.value) return
-    onToggleHud()
+  function handleViewerBodyClick(event?: MouseEvent) {
+    if (justSwiped.value || Date.now() < suppressTapHudUntil) return
+    if (event && event.detail > 1) {
+      clearHudToggleTimer()
+      return
+    }
+    clearHudToggleTimer()
+    hudToggleTimer = setTimeout(() => {
+      hudToggleTimer = undefined
+      if (!justSwiped.value && Date.now() >= suppressTapHudUntil) {
+        onToggleHud()
+      }
+    }, SINGLE_TAP_HUD_DELAY_MS)
   }
 
   if (getCurrentInstance()) {

@@ -11,15 +11,24 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
+import { resolveWindowsSpawn } from './run-command.ts'
 
 const root = process.cwd()
 const iconsDir = path.join(root, 'src-tauri', 'icons')
-const tauriBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+const spec = resolveWindowsSpawn('pnpm', [
+  'exec',
+  'tauri',
+  'icon',
+  'src-tauri/icons/icon-manifest.json',
+  '-o',
+  'src-tauri/icons',
+])
 
-execFileSync(tauriBin, ['exec', 'tauri', 'icon', 'src-tauri/icons/icon-manifest.json', '-o', 'src-tauri/icons'], {
+execFileSync(spec.file, spec.args, {
   cwd: root,
   stdio: 'inherit',
-  shell: process.platform === 'win32',
+  windowsVerbatimArguments: spec.windowsVerbatimArguments,
 })
 
 const unusedOutputs = [

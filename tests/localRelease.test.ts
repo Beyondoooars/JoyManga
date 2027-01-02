@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
-import { androidVersionCode, compareSemver, nextVersion } from '../scripts/bump-version.mjs'
-import { loadReleaseEnv, normalizeCertSha256 } from '../scripts/release-env.mjs'
-import { generateReleaseNotes } from '../scripts/release-notes.mjs'
+import { androidVersionCode, compareSemver, nextVersion } from '../scripts/bump-version.ts'
+import { loadReleaseEnv, normalizeCertSha256 } from '../scripts/release-env.ts'
+import { generateReleaseNotes } from '../scripts/release-notes.ts'
 
-const script = fileURLToPath(new URL('../scripts/local-release.mjs', import.meta.url))
+const script = fileURLToPath(new URL('../scripts/local-release.ts', import.meta.url))
 
 function gitFixture(t) {
   const directory = mkdtempSync(path.join(tmpdir(), 'joymanga-local-release-'))
@@ -225,4 +225,34 @@ test('rejects unknown CLI flags or invalid command-flag combinations before doin
     () => execFileSync(execPath, [script, 'release', '--test'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
     /命令行参数组合无效/,
   )
+})
+
+test('checkoutVersion rejects mismatched README.md version badge before releasing', (t) => {
+  const f = gitFixture(t)
+  writeFileSync(
+    path.join(f.local, 'README.md'),
+    '<img src="https://img.shields.io/badge/Version-v0.3.28-ff69b4.svg" alt="Version 0.3.28" />\n',
+  )
+  f.git(f.local, 'add', 'README.md')
+  f.git(f.local, 'commit', '-m', 'docs: mismatched badge')
+
+  assert.throws(
+    () =>
+      execFileSync(execPath, [script, 'release', 'patch', '--dry-run'], { cwd: f.local, env: f.gitEnv, stdio: 'pipe' }),
+    /README\.md 的版本徽章不一致/,
+  )
+
+  writeFileSync(
+    path.join(f.local, 'README.md'),
+    '<img src="https://img.shields.io/badge/Version-v0.3.29-ff69b4.svg" alt="Version 0.3.29" />\n',
+  )
+  f.git(f.local, 'add', 'README.md')
+  f.git(f.local, 'commit', '-m', 'docs: align badge')
+
+  const stdout = execFileSync(execPath, [script, 'release', 'patch', '--dry-run'], {
+    cwd: f.local,
+    env: f.gitEnv,
+    encoding: 'utf8',
+  })
+  assert.match(stdout, /0\.3\.29 -> 0\.3\.30/)
 })

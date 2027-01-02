@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -226,33 +226,118 @@ impl DownloadManager {
             .count()
     }
 
-    /// 原生通知栏「取消当前」的 JNI 直连兜底：优先取消正在下载（Downloading）的章节，
-    /// 若均在排队（Pending）则取消第一个排队章节。
+    /// 原生通知栏「取消当前」的 JNI 直连兜底：跳过已进入归档提交阶段的任务，
+    /// 优先取消正在下载（Downloading）的章节，其次排队（Pending）章节；单个取消失败时继续尝试其余活跃任务。
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn cancel_first_active_task(&self) -> bool {
-        let target = {
+        let candidates = {
             let tasks = self.download_tasks.read();
-            let downloading = tasks.iter().find_map(|(&id, task)| {
-                (*task.state_sender.borrow() == DownloadTaskState::Downloading)
-                    .then(|| (id, task.task_id.to_string()))
-            });
-            downloading.or_else(|| {
-                tasks.iter().find_map(|(&id, task)| {
-                    (*task.state_sender.borrow() == DownloadTaskState::Pending)
-                        .then(|| (id, task.task_id.to_string()))
-                })
-            })
+            select_cancellable_active_targets(tasks.values().map(|task| {
+                (
+                    task.chapter_info.chapter_id,
+                    task.task_id.to_string(),
+                    *task.state_sender.borrow(),
+                    task.archiving_started.load(Ordering::Acquire),
+                )
+            }))
         };
-        let Some((chapter_id, task_id)) = target else {
-            return false;
-        };
-        match self.cancel_download_task(chapter_id, &task_id) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(chapter_id, %error, "原生 JNI 取消下载任务失败");
-                false
+        for (chapter_id, task_id) in candidates {
+            match self.cancel_download_task(chapter_id, &task_id) {
+                Ok(()) => return true,
+                Err(error) => {
+                    tracing::warn!(
+                        chapter_id,
+                        %error,
+                        "原生 JNI 取消单个下载任务未能完成，继续尝试下一活跃任务"
+                    );
+                }
             }
         }
+        false
+    }
+
+    fn protected_temp_downloads(&self) -> ProtectedTempDownloads {
+        let tasks = self.download_tasks.read();
+        let entries = self.queue.entries();
+        ProtectedTempDownloads::collect(&entries, &tasks)
+    }
+
+    /// 统计指定书库根目录下不属于任何活跃、排队、已暂停或失败任务的残留 `.downloading-*` 临时目录字节数。
+    pub(crate) fn orphan_temp_download_bytes(&self, root: &Path) -> u64 {
+        let protected = self.protected_temp_downloads();
+        collect_orphan_temp_download_dirs(root, &protected)
+            .into_iter()
+            .map(|dir| sum_temp_dir_bytes(&dir))
+            .sum()
+    }
+
+    /// 清理指定书库根目录下无队列任务引用的残留 `.downloading-*` 临时目录。
+    ///
+    /// 删除每个目录前会在 `download_tasks` 读锁内二次复核并原子改名移出，杜绝误删刚入队或处于暂停/失败状态的章节续传页面。
+    pub(crate) fn cleanup_orphan_temp_downloads(&self, root: &Path) -> usize {
+        if !root.is_dir() {
+            return 0;
+        }
+        let Ok(canonical_root) = std::fs::canonicalize(root) else {
+            return 0;
+        };
+        let initial_protected = self.protected_temp_downloads();
+        let candidates = collect_orphan_temp_download_dirs(&canonical_root, &initial_protected);
+        let mut cleaned = 0usize;
+        for candidate in candidates {
+            let staged_to_remove = {
+                let tasks = self.download_tasks.read();
+                let entries = self.queue.entries();
+                let latest_protected = ProtectedTempDownloads::collect(&entries, &tasks);
+                let Some(chapter_id) = candidate
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(parse_downloading_dir_chapter_id)
+                else {
+                    continue;
+                };
+                let Ok(canonical_target) = std::fs::canonicalize(&candidate) else {
+                    continue;
+                };
+                if crate::utils::validate_delete_target(&canonical_root, &canonical_target).is_err()
+                    || latest_protected.is_protected(chapter_id, &canonical_target)
+                {
+                    continue;
+                }
+                let trash_name = format!(
+                    ".{}.trash-{}",
+                    crate::utils::truncate_utf8_by_bytes(
+                        &canonical_target
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        100,
+                    ),
+                    uuid::Uuid::new_v4()
+                );
+                let trash_path = canonical_target.with_file_name(trash_name);
+                match std::fs::rename(&canonical_target, &trash_path) {
+                    Ok(()) => Some(trash_path),
+                    Err(error) => {
+                        tracing::debug!(
+                            path = %canonical_target.display(),
+                            %error,
+                            "隔离重命名残留下载临时目录失败，跳过本次清理以避免锁外竞态"
+                        );
+                        None
+                    }
+                }
+            };
+            if let Some(target) = staged_to_remove {
+                if std::fs::remove_dir_all(&target).is_ok() {
+                    cleaned += 1;
+                }
+            }
+        }
+        if cleaned > 0 {
+            tracing::info!(root = %root.display(), cleaned, "已清理无任务引用的残留下载临时目录");
+        }
+        cleaned
     }
 
     pub fn restore_pending(&self) -> anyhow::Result<()> {
@@ -904,6 +989,161 @@ impl DownloadManager {
     }
 }
 
+fn select_cancellable_active_targets(
+    items: impl IntoIterator<Item = (i64, String, DownloadTaskState, bool)>,
+) -> Vec<(i64, String)> {
+    let mut downloading = Vec::new();
+    let mut pending = Vec::new();
+    for (chapter_id, task_id, state, archiving_started) in items {
+        if archiving_started {
+            continue;
+        }
+        match state {
+            DownloadTaskState::Downloading => downloading.push((chapter_id, task_id)),
+            DownloadTaskState::Pending => pending.push((chapter_id, task_id)),
+            _ => {}
+        }
+    }
+    downloading.sort_by_key(|(chapter_id, _)| *chapter_id);
+    pending.sort_by_key(|(chapter_id, _)| *chapter_id);
+    downloading.extend(pending);
+    downloading
+}
+
+const TEMP_DOWNLOAD_DIR_PREFIX: &str = ".downloading-";
+
+fn parse_downloading_dir_chapter_id(dir_name: &str) -> Option<i64> {
+    let rest = dir_name.strip_prefix(TEMP_DOWNLOAD_DIR_PREFIX)?;
+    let (title_part, id_part) = rest.rsplit_once('-')?;
+    if title_part.is_empty() {
+        return None;
+    }
+    id_part.parse::<i64>().ok()
+}
+
+#[derive(Default)]
+pub(crate) struct ProtectedTempDownloads {
+    /// 未终结章节 ID -> 已知的在盘临时目录集合（为空集合时无条件保护该章节名下的所有 `.downloading-*-<id>`）。
+    by_chapter: HashMap<i64, HashSet<PathBuf>>,
+}
+
+impl ProtectedTempDownloads {
+    fn collect(entries: &[StoredDownload], live_tasks: &HashMap<i64, DownloadTask>) -> Self {
+        let mut protected = Self::default();
+        for entry in entries {
+            if matches!(
+                entry.snapshot.state,
+                DownloadTaskState::Completed | DownloadTaskState::Cancelled
+            ) {
+                continue;
+            }
+            let chapter_id = entry.snapshot.chapter_info.chapter_id;
+            let expected = expected_temp_dir_for_entry(entry);
+            protected.record(chapter_id, expected);
+        }
+        for (&chapter_id, task) in live_tasks {
+            if matches!(
+                *task.state_sender.borrow(),
+                DownloadTaskState::Completed | DownloadTaskState::Cancelled
+            ) {
+                continue;
+            }
+            protected.record(chapter_id, task.chapter_info.get_temp_download_dir().ok());
+        }
+        protected
+    }
+
+    fn record(&mut self, chapter_id: i64, expected_dir: Option<PathBuf>) {
+        let dirs = self.by_chapter.entry(chapter_id).or_default();
+        if let Some(dir) = expected_dir {
+            if let Ok(canonical) = std::fs::canonicalize(&dir) {
+                dirs.insert(canonical);
+            }
+        }
+    }
+
+    fn is_protected(&self, chapter_id: i64, candidate_dir: &Path) -> bool {
+        let Some(known_existing_dirs) = self.by_chapter.get(&chapter_id) else {
+            return false;
+        };
+        if known_existing_dirs.is_empty() {
+            // 尚未在目标位置建立新目录（或旧格式未携带具体路径）时保守保护该章节全部续传目录。
+            return true;
+        }
+        let canonical =
+            std::fs::canonicalize(candidate_dir).unwrap_or_else(|_| candidate_dir.to_path_buf());
+        known_existing_dirs.contains(&canonical)
+    }
+}
+
+fn expected_temp_dir_for_entry(entry: &StoredDownload) -> Option<PathBuf> {
+    if let Ok(dir) = entry.snapshot.chapter_info.get_temp_download_dir() {
+        return Some(dir);
+    }
+    let mut chapter = (*entry.snapshot.chapter_info).clone();
+    chapter.chapter_download_dir = Some(entry.settings.download_dir.join(
+        crate::comic_scanner::storage_cbz_filename(
+            &entry.snapshot.comic.name,
+            entry.snapshot.comic.id,
+            chapter.chapter_id,
+        ),
+    ));
+    chapter.get_temp_download_dir().ok()
+}
+
+fn collect_orphan_temp_download_dirs(
+    root: &Path,
+    protected: &ProtectedTempDownloads,
+) -> Vec<PathBuf> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let Ok(canonical_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut orphans = Vec::new();
+    let mut iter = walkdir::WalkDir::new(&canonical_root)
+        .follow_links(false)
+        .min_depth(1)
+        .max_depth(2)
+        .into_iter();
+    while let Some(entry) = iter.next() {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        if name == "logs" || name.contains(".trash-") {
+            iter.skip_current_dir();
+            continue;
+        }
+        if name.starts_with(TEMP_DOWNLOAD_DIR_PREFIX) {
+            iter.skip_current_dir();
+            let Some(chapter_id) = parse_downloading_dir_chapter_id(&name) else {
+                continue;
+            };
+            let path = entry.path().to_path_buf();
+            if !protected.is_protected(chapter_id, &path) {
+                orphans.push(path);
+            }
+        }
+    }
+    orphans
+}
+
+fn sum_temp_dir_bytes(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
 pub(crate) fn has_tasks_blocking_root_change(tasks: &HashMap<i64, DownloadTask>) -> bool {
     tasks.values().any(|task| {
         is_task_state_blocking_finalize(
@@ -1286,6 +1526,106 @@ mod regression_tests {
             DownloadTaskState::Paused,
             false
         ));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancellable_target_selection_skips_archiving_and_prioritizes_downloading() {
+        let targets = select_cancellable_active_targets([
+            (10, "t10".to_string(), DownloadTaskState::Downloading, true),
+            (30, "t30".to_string(), DownloadTaskState::Pending, false),
+            (20, "t20".to_string(), DownloadTaskState::Downloading, false),
+            (15, "t15".to_string(), DownloadTaskState::Paused, false),
+            (25, "t25".to_string(), DownloadTaskState::Pending, true),
+        ]);
+        assert_eq!(
+            targets,
+            vec![(20, "t20".to_string()), (30, "t30".to_string())]
+        );
+    }
+
+    #[test]
+    fn orphan_temp_download_scanner_preserves_paused_and_failed_tasks_and_detects_orphans() {
+        let root = std::env::temp_dir().join(format!("jm-orphan-dl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let comic = Arc::new(Comic {
+            id: 88,
+            name: "测试漫画".into(),
+            ..Comic::default()
+        });
+        let make = |chapter_id: i64, title: &str, state: DownloadTaskState| StoredDownload {
+            archive_on_completion: true,
+            settings: DownloadSettings {
+                download_dir: root.clone(),
+            },
+            snapshot: crate::download_queue::DownloadTaskSnapshot {
+                task_id: uuid::Uuid::new_v4().to_string(),
+                revision: 1,
+                state,
+                comic: comic.clone(),
+                chapter_info: Box::new(ChapterInfo {
+                    chapter_id,
+                    chapter_title: title.into(),
+                    order: chapter_id,
+                    is_downloaded: None,
+                    chapter_download_dir: Some(
+                        root.join(format!("测试漫画 [JM88-{chapter_id}].cbz")),
+                    ),
+                }),
+                downloaded_img_count: 1,
+                total_img_count: 5,
+                error_message: None,
+                stage: TaskStage::Downloading,
+                failure: None,
+                attempts: 1,
+                image_failures: Vec::new(),
+            },
+        };
+        let paused_entry = make(101, "第1话", DownloadTaskState::Paused);
+        let failed_entry = make(102, "第2话", DownloadTaskState::Failed);
+        let completed_entry = make(103, "第3话", DownloadTaskState::Completed);
+
+        let paused_dir = paused_entry
+            .snapshot
+            .chapter_info
+            .get_temp_download_dir()
+            .unwrap();
+        let failed_dir = failed_entry
+            .snapshot
+            .chapter_info
+            .get_temp_download_dir()
+            .unwrap();
+        let stale_renamed_dir = root.join(".downloading-旧漫画名 [JM88-101].cbz-101");
+        let completed_orphan = completed_entry
+            .snapshot
+            .chapter_info
+            .get_temp_download_dir()
+            .unwrap();
+        let unreferenced_orphan = root.join(".downloading-测试漫画 [JM88-104].cbz-104");
+        for dir in [
+            &paused_dir,
+            &failed_dir,
+            &stale_renamed_dir,
+            &completed_orphan,
+            &unreferenced_orphan,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("0001.jpg"), b"cached").unwrap();
+        }
+
+        let entries = vec![paused_entry, failed_entry, completed_entry];
+        let protected = ProtectedTempDownloads::collect(&entries, &HashMap::new());
+        let orphans = collect_orphan_temp_download_dirs(&root, &protected);
+
+        let canonical_paused = std::fs::canonicalize(&paused_dir).unwrap();
+        let canonical_failed = std::fs::canonicalize(&failed_dir).unwrap();
+        assert!(!orphans.contains(&canonical_paused));
+        assert!(!orphans.contains(&canonical_failed));
+        assert!(orphans.contains(&std::fs::canonicalize(&stale_renamed_dir).unwrap()));
+        assert!(orphans.contains(&std::fs::canonicalize(&completed_orphan).unwrap()));
+        assert!(orphans.contains(&std::fs::canonicalize(&unreferenced_orphan).unwrap()));
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -38,6 +38,7 @@ export function createTransfers(
   })
   let speedUnlisten: (() => void) | undefined
   let speedListenerPromise: Promise<void> | undefined
+  let speedListenerEpoch = 0
 
   const activeDownloadCount = computed(() => {
     let count = 0
@@ -78,15 +79,24 @@ export function createTransfers(
   function initSpeedListener(): Promise<void> {
     if (speedUnlisten) return Promise.resolve()
     if (speedListenerPromise) return speedListenerPromise
-    speedListenerPromise = (async () => {
-      speedUnlisten = await events.downloadSpeedEvent.listen(({ payload: { speed } }) => {
-        downloadSpeed.value = speed
+    const epoch = ++speedListenerEpoch
+    const promise = (async () => {
+      const unlisten = await events.downloadSpeedEvent.listen(({ payload: { speed } }) => {
+        if (epoch === speedListenerEpoch) downloadSpeed.value = speed
       })
+      if (epoch !== speedListenerEpoch) {
+        unlisten()
+        return
+      }
+      speedUnlisten = unlisten
     })().catch((error) => {
-      speedListenerPromise = undefined
+      if (epoch === speedListenerEpoch) {
+        speedListenerPromise = undefined
+      }
       throw error
     })
-    return speedListenerPromise
+    speedListenerPromise = promise
+    return promise
   }
 
   const taskLoadError = ref('')
@@ -94,6 +104,7 @@ export function createTransfers(
   let taskUnlisten: (() => void) | undefined
   let tasksHydrating = true
   let taskListenerPromise: Promise<void> | undefined
+  let taskListenerEpoch = 0
   let reloadTasksPromise: Promise<void> | undefined
   let reloadEpoch = 0
   const bufferedTasks: DownloadTaskEvent[] = []
@@ -216,23 +227,46 @@ export function createTransfers(
   }
   function initDownloadListener(): Promise<void> {
     if (taskListenerPromise) return taskListenerPromise
-    taskListenerPromise = (async () => {
+    const epoch = ++taskListenerEpoch
+    let localUnlisten: (() => void) | undefined
+    const promise = (async () => {
       tasksHydrating = true
       bufferedTasks.length = 0
-      taskUnlisten = await events.downloadTaskEvent.listen(({ payload }) => {
+      const rawUnlisten = await events.downloadTaskEvent.listen(({ payload }) => {
+        if (epoch !== taskListenerEpoch) return
         if (tasksHydrating) bufferedTasks.push(payload)
         else handleTaskEvent(payload)
       })
+      let stopped = false
+      const safeUnlisten = () => {
+        if (stopped) return
+        stopped = true
+        rawUnlisten()
+      }
+      if (epoch !== taskListenerEpoch) {
+        safeUnlisten()
+        return
+      }
+      localUnlisten = safeUnlisten
+      taskUnlisten = safeUnlisten
       await reloadTasks()
+      if (epoch !== taskListenerEpoch) {
+        safeUnlisten()
+      }
     })().catch((error) => {
-      tasksHydrating = false
-      bufferedTasks.length = 0
-      taskUnlisten?.()
-      taskUnlisten = undefined
-      taskListenerPromise = undefined
+      localUnlisten?.()
+      localUnlisten = undefined
+      if (epoch === taskListenerEpoch) {
+        tasksHydrating = false
+        bufferedTasks.length = 0
+        taskUnlisten?.()
+        taskUnlisten = undefined
+        taskListenerPromise = undefined
+      }
       throw error
     })
-    return taskListenerPromise
+    taskListenerPromise = promise
+    return promise
   }
 
   function trimProgressHistory() {
@@ -255,9 +289,11 @@ export function createTransfers(
   }
 
   function disposeTransferListeners() {
+    speedListenerEpoch++
     speedUnlisten?.()
     speedUnlisten = undefined
     speedListenerPromise = undefined
+    taskListenerEpoch++
     taskUnlisten?.()
     taskUnlisten = undefined
     taskListenerPromise = undefined

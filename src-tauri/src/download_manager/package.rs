@@ -118,12 +118,7 @@ fn write_chapter_archive_staged(
     // 写入 ComicInfo.xml
     let mut comic_info = ComicInfo::from(comic, chapter_info);
     comic_info.page_count = i64::try_from(pages.len()).unwrap_or(0).into();
-    let cfg = yaserde::ser::Config {
-        perform_indent: true,
-        ..Default::default()
-    };
-    let comic_info_xml = yaserde::ser::to_string_with_config(&comic_info, &cfg)
-        .map_err(|err_msg| anyhow!("序列化`ComicInfo.xml`失败: {err_msg}"))?;
+    let comic_info_xml = comic_info.to_xml_string();
     zip_writer
         .start_file("ComicInfo.xml", SimpleFileOptions::default())
         .context("创建`ComicInfo.xml`条目失败")?;
@@ -230,7 +225,7 @@ pub(crate) fn ensure_archive_identity(
     let size = entry.size();
     let bytes =
         crate::image_data::read_limited(&mut entry, size, crate::image_data::MAX_METADATA_BYTES)?;
-    let info: ComicInfo = yaserde::de::from_reader(bytes.as_slice()).map_err(|e| anyhow!(e))?;
+    let info = ComicInfo::from_xml_bytes(&bytes)?;
     anyhow::ensure!(
         info.number.as_deref() == Some(chapter.order.to_string().as_str())
             && info.title == chapter.chapter_title,

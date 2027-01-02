@@ -2,8 +2,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
-import { commands } from '../src/bindings.ts'
-import { useStore } from '../src/store.ts'
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  configurable: true,
+  writable: true,
+})
+
+const { commands } = await import('../src/bindings.ts')
+const { useStore } = await import('../src/store.ts')
 
 function deferred() {
   let resolve

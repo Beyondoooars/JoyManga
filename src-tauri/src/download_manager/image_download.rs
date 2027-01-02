@@ -256,7 +256,7 @@ impl DownloadImgTask {
 
         tracing::trace!(url, comic_title, chapter_title, "图片成功下载到内存");
 
-        let save_ext = saved_page_extension(format, self.block_num);
+        let save_ext = saved_page_extension(format, &img_data, self.block_num);
         let save_path = temp_download_path.join(format!("{index_filename}.{save_ext}"));
 
         let block_num = self.block_num;
@@ -433,6 +433,57 @@ fn elapsed_nanos(started: Instant) -> u64 {
 }
 
 const MAX_WEBP_DIMENSION: u32 = 16_384;
+const MAX_JPEG_DIMENSION: u32 = 65_535;
+
+/// 检测 RIFF WebP 字节流是否为无透明通道的纯有损（`VP8 `）图像：
+/// - 简单有损容器（`VP8 ` 块）：有损；
+/// - 扩展容器（`VP8X` 块）：仅当未置 Alpha（`0x10`）与 Animation（`0x02`）标志，
+///   且后续块不含 `ALPH`/`VP8L`/`ANIM`/`ANMF` 并确实出现 `VP8 ` 数据块时判为有损；
+/// - 无损 `VP8L`、带透明通道或动画的 WebP 均返回 `false`，保持无损编码。
+fn is_lossy_webp(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut pos = 12usize;
+    let mut saw_lossy_vp8 = false;
+    while let Some(header) = bytes.get(pos..pos + 8) {
+        let fourcc = &header[0..4];
+        let chunk_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let Some(payload_start) = pos.checked_add(8) else {
+            break;
+        };
+        let Some(payload_end) = payload_start.checked_add(chunk_len) else {
+            break;
+        };
+        let Some(payload) = bytes.get(payload_start..payload_end) else {
+            break;
+        };
+        match fourcc {
+            b"VP8X" => {
+                if payload.first().is_none_or(|&flags| (flags & 0x12) != 0) {
+                    return false;
+                }
+            }
+            b"ALPH" | b"VP8L" | b"ANIM" | b"ANMF" => return false,
+            b"VP8 " => saw_lossy_vp8 = true,
+            _ => {}
+        }
+        let padded_end = payload_end.saturating_add(chunk_len & 1);
+        if padded_end <= pos {
+            break;
+        }
+        pos = padded_end;
+    }
+    saw_lossy_vp8
+}
+
+fn is_lossy_source(format: ImageFormat, bytes: &[u8]) -> bool {
+    match format {
+        ImageFormat::Jpeg => true,
+        ImageFormat::WebP => is_lossy_webp(bytes),
+        _ => false,
+    }
+}
 
 pub(super) async fn save_img(
     save_path: &Path,
@@ -456,31 +507,33 @@ pub(super) async fn save_img(
             // 校验像素再保存原始字节，保留 GIF 动画及 JPEG 画质。
             (verify_page(&path, &src_img_data)?, src_img_data)
         } else {
+            let lossy_source = is_lossy_source(src_format, &src_img_data);
             let mut src_img = decode_image_limited(&src_img_data)
                 .context("解码图片失败")?
                 .into_rgb8();
             drop(src_img_data);
             let dst_img = stitch_img(&mut src_img, block_num);
             drop(src_img);
-            // WebP 规范宽高上限为 16,384 px：源图本就是有损 JPEG 的超长条漫直接编码高质量 JPEG，
-            // 无损源优先回退 PNG；若无损编码结果超出单页 32 MB 上限，统一回退高质量 JPEG。
+            // 有损源（JPEG 或无透明有损 VP8/VP8X WebP）反混淆后直接编码为质量 92 的 JPEG，
+            // 避免纯无损 VP8L WebP 编码器把含 DCT 量化噪点的彩漫放大数倍并拖慢移动端落盘；
+            // 无损源（PNG、VP8L、带 Alpha 的 WebP）仍保持无损 WebP（超 16,384 px 回退 PNG）。
+            let fits_jpeg =
+                dst_img.width() <= MAX_JPEG_DIMENSION && dst_img.height() <= MAX_JPEG_DIMENSION;
             let oversized_for_webp =
                 dst_img.width() > MAX_WEBP_DIMENSION || dst_img.height() > MAX_WEBP_DIMENSION;
             let mut encoded = Vec::new();
-            if oversized_for_webp && src_format == ImageFormat::Jpeg {
+            if lossy_source && fits_jpeg {
                 path.set_extension("jpg");
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 92)
                     .encode_image(&dst_img)?;
+            } else if oversized_for_webp {
+                path.set_extension("png");
+                dst_img.write_to(&mut Cursor::new(&mut encoded), ImageFormat::Png)?;
             } else {
-                let encode_format = if oversized_for_webp {
-                    path.set_extension("png");
-                    ImageFormat::Png
-                } else {
-                    ImageFormat::WebP
-                };
-                dst_img.write_to(&mut Cursor::new(&mut encoded), encode_format)?;
+                path.set_extension("webp");
+                dst_img.write_to(&mut Cursor::new(&mut encoded), ImageFormat::WebP)?;
             }
-            if encoded.len() as u64 > MAX_PAGE_BYTES {
+            if encoded.len() as u64 > MAX_PAGE_BYTES && fits_jpeg {
                 for quality in [90_u8, 75_u8] {
                     encoded.clear();
                     encoded.shrink_to_fit();
@@ -540,13 +593,6 @@ fn should_retry_image_error(error: &anyhow::Error, has_fallback_cdn: bool) -> bo
                 return true;
             }
         }
-        if let Some(mw_err) = cause.downcast_ref::<reqwest_middleware::Error>() {
-            if crate::errors::reqwest_error_in_middleware(mw_err)
-                .is_some_and(reqwest::Error::is_decode)
-            {
-                return true;
-            }
-        }
         if has_fallback_cdn {
             if let Some(img_status) = cause.downcast_ref::<crate::jm_client::ImageHttpStatusError>()
             {
@@ -577,10 +623,6 @@ fn is_cdn_health_degrading_error(error: &anyhow::Error) -> bool {
         cause
             .downcast_ref::<reqwest::Error>()
             .is_some_and(reqwest::Error::is_decode)
-            || cause
-                .downcast_ref::<reqwest_middleware::Error>()
-                .and_then(crate::errors::reqwest_error_in_middleware)
-                .is_some_and(reqwest::Error::is_decode)
             || cause.downcast_ref::<image::ImageError>().is_some()
             || cause
                 .downcast_ref::<crate::jm_client::ImageHttpStatusError>()
@@ -632,10 +674,13 @@ fn source_extension(format: ImageFormat) -> &'static str {
 /// 页面落盘扩展名，必须与实际写入的字节一致。
 ///
 /// GIF 由 `save_img` 原样保存、不参与反混淆，扩展名恒为 `gif`；
-/// 未混淆的页面保留源格式；需要反混淆的页面默认编码为 WebP，超 16,384 px 时由 `save_img` 回退为 `png`。
-fn saved_page_extension(format: ImageFormat, block_num: u32) -> &'static str {
+/// 未混淆的页面保留源格式；需要反混淆时，有损源（JPEG / 无透明有损 WebP）编码为 `jpg`，
+/// 无损源编码为 `webp`（超 16,384 px 时由 `save_img` 回退为 `png`）。
+fn saved_page_extension(format: ImageFormat, src_bytes: &[u8], block_num: u32) -> &'static str {
     if format == ImageFormat::Gif || block_num == 0 {
         source_extension(format)
+    } else if is_lossy_source(format, src_bytes) {
+        "jpg"
     } else {
         "webp"
     }
@@ -1133,18 +1178,171 @@ mod retry_policy_tests {
 mod saved_page_extension_tests {
     use super::*;
 
+    fn sample_lossy_vp8_webp() -> Vec<u8> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        // 合法的 1×1 有损 VP8 WebP
+        STANDARD
+            .decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+            .unwrap()
+    }
+
+    fn wrap_vp8x_webp(flags: u8, extra_chunks: &[(&[u8; 4], &[u8])], bitstream: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"WEBP");
+        // VP8X chunk: 10 bytes payload (flags + 3 reserved + 24-bit width-1 + 24-bit height-1)
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10_u32.to_le_bytes());
+        body.extend_from_slice(&[flags, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for (fourcc, payload) in extra_chunks {
+            body.extend_from_slice(*fourcc);
+            body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            body.extend_from_slice(payload);
+            if payload.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        body.extend_from_slice(bitstream);
+
+        let mut riff = Vec::with_capacity(8 + body.len());
+        riff.extend_from_slice(b"RIFF");
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+        riff
+    }
+
     #[test]
     fn extension_always_matches_the_bytes_actually_written() {
-        // GIF 原样落盘，即使 block_num 非零也不能命名为 webp
-        assert_eq!(saved_page_extension(ImageFormat::Gif, 0), "gif");
-        assert_eq!(saved_page_extension(ImageFormat::Gif, 20), "gif");
+        let lossy_webp = sample_lossy_vp8_webp();
+        let vp8_chunk = &lossy_webp[12..];
+        let lossy_vp8x = wrap_vp8x_webp(0x20, &[(b"ICCP", &[1, 2, 3, 4])], vp8_chunk);
+        let alpha_vp8x = wrap_vp8x_webp(0x10, &[(b"ALPH", &[0, 0])], vp8_chunk);
+
+        let mut lossless_webp = Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut lossless_webp, ImageFormat::WebP)
+            .unwrap();
+        let lossless_webp = lossless_webp.into_inner();
+
+        // GIF 原样落盘，即使 block_num 非零也不能命名为 webp/jpg
+        assert_eq!(saved_page_extension(ImageFormat::Gif, b"", 0), "gif");
+        assert_eq!(saved_page_extension(ImageFormat::Gif, b"", 20), "gif");
         // 未混淆页面保留源格式
-        assert_eq!(saved_page_extension(ImageFormat::Jpeg, 0), "jpg");
-        assert_eq!(saved_page_extension(ImageFormat::Png, 0), "png");
-        assert_eq!(saved_page_extension(ImageFormat::WebP, 0), "webp");
-        // 需要反混淆的页面统一编码为 WebP
-        assert_eq!(saved_page_extension(ImageFormat::Jpeg, 20), "webp");
-        assert_eq!(saved_page_extension(ImageFormat::Png, 20), "webp");
+        assert_eq!(saved_page_extension(ImageFormat::Jpeg, b"", 0), "jpg");
+        assert_eq!(saved_page_extension(ImageFormat::Png, b"", 0), "png");
+        assert_eq!(
+            saved_page_extension(ImageFormat::WebP, &lossy_webp, 0),
+            "webp"
+        );
+        // 反混淆页面：有损源（JPEG、VP8 WebP、无透明 VP8X WebP）输出 jpg；无损/透明源保持 webp
+        assert_eq!(saved_page_extension(ImageFormat::Jpeg, b"", 20), "jpg");
+        assert_eq!(
+            saved_page_extension(ImageFormat::WebP, &lossy_webp, 20),
+            "jpg"
+        );
+        assert_eq!(
+            saved_page_extension(ImageFormat::WebP, &lossy_vp8x, 20),
+            "jpg"
+        );
+        assert_eq!(
+            saved_page_extension(ImageFormat::WebP, &alpha_vp8x, 20),
+            "webp"
+        );
+        assert_eq!(
+            saved_page_extension(ImageFormat::WebP, &lossless_webp, 20),
+            "webp"
+        );
+        assert_eq!(saved_page_extension(ImageFormat::Png, b"", 20), "webp");
+    }
+
+    #[tokio::test]
+    async fn lossy_scrambled_jpeg_and_vp8_webp_encode_as_jpg_and_resume_cleanly() {
+        let root = std::env::temp_dir().join(format!("jm-lossy-deobf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. 普通尺寸有损 JPEG 反混淆 -> 0001.jpg + 续传回执 + index_saved_pages 可识别
+        let mut jpeg_src = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_src, 85)
+            .encode_image(&image::RgbImage::from_fn(32, 40, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, ((x + y) * 3) as u8])
+            }))
+            .unwrap();
+        let url_jpg = "https://cdn.example/media/photos/1/00001.jpg";
+        let saved_jpg = save_img(
+            &root.join("0001.jpg"),
+            4,
+            Bytes::from(jpeg_src),
+            ImageFormat::Jpeg,
+            Arc::default(),
+            Some(PageValidator {
+                source: source_id(url_jpg, 4),
+                etag: r#""etag-jpg""#.into(),
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved_jpg.page.path, root.join("0001.jpg"));
+        assert_eq!(
+            image::guess_format(&std::fs::read(&saved_jpg.page.path).unwrap()).unwrap(),
+            ImageFormat::Jpeg
+        );
+
+        // 2. 有损 VP8 WebP 反混淆 -> 0002.jpg
+        let lossy_webp = sample_lossy_vp8_webp();
+        let saved_webp_lossy = save_img(
+            &root.join("0002.jpg"),
+            1,
+            Bytes::from(lossy_webp),
+            ImageFormat::WebP,
+            Arc::default(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved_webp_lossy.page.path, root.join("0002.jpg"));
+        assert_eq!(
+            image::guess_format(&std::fs::read(&saved_webp_lossy.page.path).unwrap()).unwrap(),
+            ImageFormat::Jpeg
+        );
+
+        // 3. 无损 VP8L WebP 反混淆 -> 保持 0003.webp
+        let mut lossless_webp = Cursor::new(Vec::new());
+        image::RgbImage::new(8, 8)
+            .write_to(&mut lossless_webp, ImageFormat::WebP)
+            .unwrap();
+        let saved_webp_lossless = save_img(
+            &root.join("0003.webp"),
+            2,
+            Bytes::from(lossless_webp.into_inner()),
+            ImageFormat::WebP,
+            Arc::default(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved_webp_lossless.page.path, root.join("0003.webp"));
+        assert_eq!(
+            image::guess_format(&std::fs::read(&saved_webp_lossless.page.path).unwrap()).unwrap(),
+            ImageFormat::WebP
+        );
+
+        let indexed = index_saved_pages(&root, 3).unwrap();
+        assert_eq!(indexed[0].as_ref().unwrap().path, root.join("0001.jpg"));
+        assert_eq!(
+            indexed[0]
+                .clone()
+                .unwrap()
+                .for_revalidation(url_jpg, 4)
+                .unwrap()
+                .etag,
+            r#""etag-jpg""#
+        );
+        assert_eq!(indexed[1].as_ref().unwrap().path, root.join("0002.jpg"));
+        assert_eq!(indexed[2].as_ref().unwrap().path, root.join("0003.webp"));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

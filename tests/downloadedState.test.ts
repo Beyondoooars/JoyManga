@@ -1,10 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ref } from 'vue'
-import { createLibrary } from '../src/store/library.ts'
 import { createPinia } from 'pinia'
-import { commands, events } from '../src/bindings.ts'
-import { useStore } from '../src/store.ts'
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  configurable: true,
+  writable: true,
+})
+
+const { createLibrary } = await import('../src/store/library.ts')
+const { commands, events } = await import('../src/bindings.ts')
+const { useStore } = await import('../src/store.ts')
 
 const ok = (data) => ({ status: 'ok', data })
 const snapshot = (comics, complete = true, root = 'library') => ({ comics, complete, root, revision: 0 })

@@ -221,7 +221,15 @@ fn write_archive(
     let mut downloaded_chapter_infos = downloaded_chapter_infos.to_vec();
     downloaded_chapter_infos.sort_by_key(|chapter| (chapter.order, chapter.chapter_id));
     let total_chapters = downloaded_chapter_infos.len();
-    // 话目录名以 order 定位（选择/切片都依赖它）；order 重复会让两话写入同名目录而串页。
+    // 话目录名以 order 定位（选择/切片都依赖它）；order 重复或超出 bracket_order 2~6 位非负整数范围会让话切片失效。
+    for chapter in &downloaded_chapter_infos {
+        ensure!(
+            (0..=999_999).contains(&chapter.order),
+            "章节`{}`的话序号`{}`超出合并归档可表示范围（0..=999999）",
+            chapter.chapter_title,
+            chapter.order
+        );
+    }
     let unique_orders: HashSet<i64> = downloaded_chapter_infos
         .iter()
         .map(|chapter| chapter.order)
@@ -439,12 +447,7 @@ fn write_archive(
     merged_comic_info.number = None;
     merged_comic_info.count = i64::try_from(total_chapters).unwrap_or(i64::MAX).into();
     merged_comic_info.page_count = total_pages.into();
-    let cfg = yaserde::ser::Config {
-        perform_indent: true,
-        ..Default::default()
-    };
-    let comic_info_xml = yaserde::ser::to_string_with_config(&merged_comic_info, &cfg)
-        .map_err(|err_msg| anyhow!("序列化`ComicInfo.xml`失败: {err_msg}"))?;
+    let comic_info_xml = merged_comic_info.to_xml_string();
     zip_writer
         .start_file("ComicInfo.xml", SimpleFileOptions::default())
         .context("在合并CBZ创建`ComicInfo.xml`条目失败")?;
@@ -1186,6 +1189,36 @@ mod tests {
         assert_eq!(read_entry(&mut archive, "[02] 一/0001.png"), b"old-ch1-p1");
         assert_eq!(read_entry(&mut archive, "[03] 二/0001.png"), b"old-ch2-p1");
         drop(archive);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merge_rejects_negative_or_over_six_digit_chapter_orders() {
+        let root = std::env::temp_dir().join(format!("jm-merge-order-{}", uuid::Uuid::new_v4()));
+        let ch_dir = root.join("ch");
+        std::fs::create_dir_all(&ch_dir).unwrap();
+        std::fs::write(ch_dir.join("0001.png"), b"img").unwrap();
+        let target = root.join("merged.cbz");
+
+        for bad_order in [-1_i64, 1_000_000_i64] {
+            let ch = ChapterInfo {
+                chapter_id: 1,
+                chapter_title: "异常序号".into(),
+                order: bad_order,
+                is_downloaded: Some(true),
+                chapter_download_dir: Some(ch_dir.clone()),
+            };
+            let comic = Comic {
+                id: 99,
+                name: "越界测试".into(),
+                chapter_infos: vec![ch.clone()],
+                ..Comic::default()
+            };
+            let err = write_merged_cbz_archive(&comic, &[&ch], &target, |_| {}).unwrap_err();
+            assert!(err.to_string().contains("超出合并归档可表示范围"), "{err}");
+            assert!(!target.exists());
+        }
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

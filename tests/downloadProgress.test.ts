@@ -1,9 +1,18 @@
 import { test } from 'node:test'
-import { commands, events } from '../src/bindings.ts'
-import { ref } from 'vue'
-import { createTransfers } from '../src/store/transfers.ts'
 import assert from 'node:assert/strict'
-import { applyDownloadEvent, describeFailure, failureKindLabels } from '../src/utils/downloadProgress.ts'
+import { ref } from 'vue'
+import { createPinia } from 'pinia'
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  configurable: true,
+  writable: true,
+})
+
+const { commands, events } = await import('../src/bindings.ts')
+const { useStore } = await import('../src/store.ts')
+const { createTransfers } = await import('../src/store/transfers.ts')
+const { applyDownloadEvent, describeFailure, failureKindLabels } = await import('../src/utils/downloadProgress.ts')
 
 function snapshot(revision, state = 'Downloading', taskId = 'first', overrides = {}) {
   return {
@@ -278,4 +287,42 @@ test('queues larger than 500 chapters retain newly completed tasks and resetProg
   assert.equal(transfers.progresses.value.size, 520)
   // First completed chapter among 520 queued chapters must NOT be pruned prematurely
   assert.equal(transfers.progresses.value.get(1)?.state, 'Completed')
+})
+
+test('disposing state or transfer listeners while listen() is in-flight immediately unlistens late resolves', async (t) => {
+  const store = useStore(createPinia())
+  const configListen = Promise.withResolvers<() => void>()
+  const speedListen = Promise.withResolvers<() => void>()
+  const taskListen = Promise.withResolvers<() => void>()
+  let configUnlistened = 0
+  let speedUnlistened = 0
+  let taskUnlistened = 0
+
+  t.mock.method(events.configChangedEvent, 'listen', () => configListen.promise)
+  t.mock.method(events.downloadSpeedEvent, 'listen', () => speedListen.promise)
+  t.mock.method(events.downloadTaskEvent, 'listen', () => taskListen.promise)
+  const getTasks = t.mock.method(commands, 'getDownloadTasks', async () => [])
+
+  const stateInit = store.initStateListeners()
+  const speedInit = store.initSpeedListener()
+  const taskInit = store.initDownloadListener()
+
+  store.disposeStateListeners()
+  store.disposeTransferListeners()
+
+  configListen.resolve(() => {
+    configUnlistened++
+  })
+  speedListen.resolve(() => {
+    speedUnlistened++
+  })
+  taskListen.resolve(() => {
+    taskUnlistened++
+  })
+
+  await Promise.all([stateInit, speedInit, taskInit])
+  assert.equal(configUnlistened, 1)
+  assert.equal(speedUnlistened, 1)
+  assert.equal(taskUnlistened, 1)
+  assert.equal(getTasks.mock.callCount(), 0)
 })

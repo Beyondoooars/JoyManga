@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppContent from './AppContent.vue'
-import { darkTheme, dateZhCN, zhCN, type GlobalThemeOverrides } from 'naive-ui'
+import { darkTheme, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { useTheme } from './composables/useTheme.ts'
 import { useLayoutTier } from './composables/useLayoutTier.ts'
 
@@ -255,7 +255,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
 </script>
 
 <template>
-  <n-config-provider :theme="naiveTheme" :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="themeOverrides">
+  <n-config-provider :theme="naiveTheme" :locale="zhCN" :theme-overrides="themeOverrides">
     <n-dialog-provider>
       <n-message-provider>
         <app-content />

@@ -15,6 +15,7 @@ class DownloadService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
     private var serviceNetworkTracker: AndroidNetworkTracker? = null
+    private var cancelFallbackTimeout: Runnable? = null
     private var consecutiveIdleChecks = 0
     private val handler = Handler(Looper.getMainLooper())
     private val renew = object : Runnable {
@@ -38,8 +39,7 @@ class DownloadService : Service() {
                     it.register()
                 }
             } else if (mainActivityState.current != null && serviceNetworkTracker != null) {
-                serviceNetworkTracker?.unregister()
-                serviceNetworkTracker = null
+                onActivityActive()
             }
             if (!mainActivityState.foreground) {
                 val activeInRust = NativeRuntimeBridge.activeDownloadCount()
@@ -54,6 +54,9 @@ class DownloadService : Service() {
                     }
                 } else {
                     consecutiveIdleChecks = 0
+                    if (activeInRust > 0) {
+                        AndroidDownloadNotifications.syncActiveCountFromBackground(applicationContext, activeInRust)
+                    }
                 }
             } else {
                 consecutiveIdleChecks = 0
@@ -122,13 +125,23 @@ class DownloadService : Service() {
         }
     }
 
+    internal fun onActivityActive() {
+        serviceNetworkTracker?.unregister()
+        serviceNetworkTracker = null
+    }
+
+    private fun clearCancelFallbackTimeout() {
+        cancelFallbackTimeout?.let { handler.removeCallbacks(it) }
+        cancelFallbackTimeout = null
+    }
+
     private fun releaseResources() {
         AndroidDownloadNotifications.onServiceStopped(this)
         handler.removeCallbacks(renew)
         handler.removeCallbacks(backgroundWatchdog)
+        clearCancelFallbackTimeout()
         consecutiveIdleChecks = 0
-        serviceNetworkTracker?.unregister()
-        serviceNetworkTracker = null
+        onActivityActive()
         val lock = wakeLock
         wakeLock = null
         try {
@@ -148,32 +161,60 @@ class DownloadService : Service() {
     }
 
     private fun sendCancelToWeb() {
-        // 优先走当前活跃 WebView 以便界面同步弹 Toast；若后台 WebView 冻结或未接单，
-        // 直接经 JNI 通知 Rust 取消当前运行/排队中的章节任务。
+        // 前台活跃时优先走当前 WebView 以便界面同步弹 Toast；锁屏/后台 WebView 处于 onPause 冻结态，
+        // 或超时未回调时，直接经 JNI 通知 Rust 取消并立即同步通知栏状态。
         val activity = mainActivityState.current
         val view = activity?.webView
-        if (view == null || activity.isDestroyed || activity.isFinishing) {
+        if (!mainActivityState.foreground || view == null || activity.isDestroyed || activity.isFinishing) {
             fallbackCancelViaNative()
             return
         }
+        clearCancelFallbackTimeout()
+        var settled = false
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            cancelFallbackTimeout = null
+            if (AndroidDownloadNotifications.progress != null) {
+                fallbackCancelViaNative()
+            }
+        }
+        cancelFallbackTimeout = timeout
+        handler.postDelayed(timeout, 600L)
         try {
             view.evaluateJavascript(
                 "!window.dispatchEvent(new Event('jm-download-cancel', {cancelable:true}))",
             ) { accepted ->
+                if (settled) return@evaluateJavascript
+                settled = true
+                clearCancelFallbackTimeout()
                 if (accepted != "true" && AndroidDownloadNotifications.progress != null) {
                     fallbackCancelViaNative()
                 }
             }
         } catch (error: RuntimeException) {
+            settled = true
+            clearCancelFallbackTimeout()
             Log.w("JoyManga", "向 WebView 转发下载取消失败，尝试原生直连取消", error)
             fallbackCancelViaNative()
         }
     }
 
     private fun fallbackCancelViaNative() {
-        if (NativeRuntimeBridge.cancelCurrentDownload()) {
+        val cancelled = NativeRuntimeBridge.cancelCurrentDownload()
+        val remaining = NativeRuntimeBridge.activeDownloadCount()
+        if (remaining == 0) {
+            consecutiveIdleChecks = 0
+            AndroidDownloadNotifications.finishFromBackground(
+                applicationContext,
+                NativeRuntimeBridge.downloadBatchCompleted(),
+            )
+        } else if (remaining > 0) {
+            AndroidDownloadNotifications.syncActiveCountFromBackground(applicationContext, remaining)
+        }
+        if (cancelled) {
             showCancelMessage("已取消当前下载任务")
-        } else {
+        } else if (remaining != 0) {
             showCancelMessage("未收到取消确认，若仍在下载请稍后再试")
         }
     }

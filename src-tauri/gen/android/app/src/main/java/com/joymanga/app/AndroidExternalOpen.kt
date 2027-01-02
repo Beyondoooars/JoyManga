@@ -154,13 +154,22 @@ internal object AndroidExternalOpen {
 
     private fun canReadExternalContent(context: Context, uri: Uri): Boolean {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
-        val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() } ?: return false
+        val rawAuthority = uri.authority
+        val authority = rawAuthority?.substringAfterLast('@')?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         return try {
-            val provider = context.packageManager.resolveContentProvider(authority, 0) ?: return false
             val uid = Process.myUid()
-            provider.packageName != context.packageName && provider.applicationInfo.uid != uid &&
+            val provider = context.packageManager.resolveContentProvider(authority, 0)
+            val granted =
                 context.checkUriPermission(uri, Process.myPid(), uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
-                PackageManager.PERMISSION_GRANTED
+                    PackageManager.PERMISSION_GRANTED
+            isExternalProviderAllowed(
+                authority = rawAuthority,
+                ownPackageName = context.packageName,
+                ownUid = uid,
+                resolvedProviderPackageName = provider?.packageName,
+                resolvedProviderUid = provider?.applicationInfo?.uid,
+                uriReadPermissionGranted = granted,
+            )
         } catch (_: RuntimeException) {
             false
         }
@@ -274,6 +283,33 @@ internal object AndroidExternalOpen {
 
 internal fun reusableExternalCopy(directory: File): File? =
     directory.listFiles()?.singleOrNull { it.isFile && it.extension.equals("cbz", ignoreCase = true) }
+
+internal fun isExternalProviderAllowed(
+    authority: String?,
+    ownPackageName: String,
+    ownUid: Int,
+    resolvedProviderPackageName: String?,
+    resolvedProviderUid: Int?,
+    uriReadPermissionGranted: Boolean,
+): Boolean {
+    val cleanAuthority = authority?.substringAfterLast('@')?.trim().orEmpty()
+    if (cleanAuthority.isEmpty()) return false
+    // 拦截指向本应用自身 Provider 的混淆代理人请求；跨用户空间（工作资料 / 私密空间 / 应用分身）下
+    // 源空间的文件管理器未安装在当前空间时 resolveContentProvider 会返回 null，此时本应用自身包必定可解析，
+    // null 足以排除自身 Provider，应交由内核级 checkUriPermission 裁决。
+    if (cleanAuthority.equals(ownPackageName, ignoreCase = true) ||
+        cleanAuthority.startsWith("$ownPackageName.", ignoreCase = true)
+    ) {
+        return false
+    }
+    if (resolvedProviderPackageName != null && resolvedProviderPackageName == ownPackageName) {
+        return false
+    }
+    if (resolvedProviderUid != null && resolvedProviderUid == ownUid) {
+        return false
+    }
+    return uriReadPermissionGranted
+}
 
 private fun isStagingId(id: String): Boolean = try {
     UUID.fromString(id).toString() == id

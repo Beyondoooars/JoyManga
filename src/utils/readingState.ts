@@ -20,6 +20,7 @@ export interface ReadingState {
 export const READING_STORAGE_KEY = 'joymanga_reading_state_v1'
 export const MAX_PROGRESS_ENTRIES = 1_000
 export const MAX_BOOKMARKS = 500
+export const MAX_BOOK_VIEWERS = 1_000
 export const MAX_TITLE_LENGTH = 256
 export const emptyReadingState = (): ReadingState => ({ version: 1, progress: {}, bookmarks: [] })
 
@@ -90,7 +91,10 @@ export function sanitizeReadingStateValue(value: unknown): ReadingState | null {
     bookmarks.push({ ...normalizeProgress(bookmark), id: bookmark.id })
     if (bookmarks.length >= MAX_BOOKMARKS) break
   }
-  const bookViewers = parseBookViewers(parsed.bookViewers)
+  const parsedBookViewers = parseBookViewers(parsed.bookViewers)
+  const bookViewers = parsedBookViewers
+    ? Object.fromEntries(Object.entries(parsedBookViewers).slice(0, MAX_BOOK_VIEWERS))
+    : null
   return {
     version: 1,
     progress,
@@ -112,7 +116,8 @@ export function parseReadingStateBackup(value: unknown): ReadingState | null {
   if (
     !next ||
     Object.keys(next.progress).length !== Object.keys(progress).length ||
-    next.bookmarks.length !== bookmarks.length
+    next.bookmarks.length !== bookmarks.length ||
+    Object.keys(next.bookViewers ?? {}).length !== Object.keys(bookViewers ?? {}).length
   )
     return null
   return next
@@ -154,4 +159,18 @@ export function toggleBookmark(state: ReadingState, progress: ReadingProgress): 
     ? state.bookmarks.filter((item) => item.id !== id)
     : [{ ...normalizeProgress(progress), id }, ...state.bookmarks].slice(0, MAX_BOOKMARKS)
   return { ...state, bookmarks }
+}
+
+export function recordBookViewer(state: ReadingState, comicId: number, mode: BookViewer | null): ReadingState {
+  if (!Number.isSafeInteger(comicId)) return state
+  const key = String(comicId)
+  const entries = Object.entries(state.bookViewers ?? {}).filter(([existingKey]) => existingKey !== key)
+  if (mode !== null) {
+    entries.push([key, mode])
+  }
+  const bounded = entries.length > MAX_BOOK_VIEWERS ? entries.slice(entries.length - MAX_BOOK_VIEWERS) : entries
+  const { bookViewers: _prev, ...rest } = state
+  void _prev
+  if (bounded.length === 0) return rest
+  return { ...rest, bookViewers: Object.fromEntries(bounded) }
 }

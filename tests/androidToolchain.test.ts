@@ -5,7 +5,7 @@ import path from 'node:path'
 import { platform } from 'node:process'
 import { test } from 'node:test'
 import { parseEnv } from 'node:util'
-import { resolveAndroidToolchain } from '../scripts/android-toolchain.mjs'
+import { resolveAndroidToolchain } from '../scripts/android-toolchain.ts'
 
 const { NDK_VERSION } = parseEnv(
   readFileSync(new URL('../scripts/android-toolchain.properties', import.meta.url), 'utf8'),

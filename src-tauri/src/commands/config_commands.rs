@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, ensure, Context};
@@ -19,21 +19,8 @@ const BACKUP_FORMAT_VERSION: u32 = 2;
 const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_READING_STATE_BYTES: usize = 2 * 1024 * 1024;
 
-/// 纯词法折叠 `..`/`.`（不解析符号链接），用于尚未创建的路径。
 fn normalize_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component);
-                }
-            }
-            Component::CurDir => {}
-            other => normalized.push(other),
-        }
-    }
-    normalized
+    crate::utils::normalize_lexical_path(path)
 }
 
 /// 校验 Android 书库目录是否落在 4 类合法落点之一：
@@ -375,6 +362,7 @@ pub async fn reset_app_state(app: AppHandle) -> CommandResult<Config> {
             Vec::new(),
             Some(IntentFile::default()),
             None,
+            None,
         )?;
 
         tracing::info!("应用已恢复出厂设置并重置任务队列");
@@ -434,7 +422,12 @@ fn validate_reading_state_section(value: &Option<serde_json::Value>) -> anyhow::
     }
 
     if let Some(viewers) = object.get("bookViewers") {
-        for (key, mode) in viewers.as_object().context("本书阅读方式格式无效")? {
+        let viewers_map = viewers.as_object().context("本书阅读方式格式无效")?;
+        ensure!(
+            viewers_map.len() <= crate::reading_state::MAX_BOOK_VIEWERS,
+            "本书阅读方式条目过多"
+        );
+        for (key, mode) in viewers_map {
             let id = key.parse::<i64>().context("本书阅读方式的作品编号无效")?;
             ensure!(
                 id.unsigned_abs() <= 9_007_199_254_740_991 && *key == id.to_string(),
@@ -565,6 +558,7 @@ fn replace_config_and_queue(
     entries: Vec<StoredDownload>,
     intents: Option<IntentFile>,
     tags: Option<LibraryTagsSnapshot>,
+    reading_state: Option<crate::reading_state::ReadingStatePayload>,
 ) -> CommandResult<()> {
     let manager = app.get_download_manager();
     let mut changes = None;
@@ -590,8 +584,17 @@ fn replace_config_and_queue(
             } else {
                 None
             };
-            // 和导入同序：先拿配置写锁，再拿目录锁。提交前读取原标签，遇到坏文件直接退出。
+            // 和导入同序：先拿配置写锁，再拿目录锁与阅读状态锁。提交前读取原快照，遇到坏文件直接退出。
             let _catalog_guard = tags.as_ref().map(|_| CATALOG_LOCK.lock());
+            let _reading_guard = reading_state
+                .as_ref()
+                .map(|_| crate::reading_state::READING_STATE_LOCK.lock());
+            let reading_state_managed = reading_state.is_some();
+            let previous_reading_state = if reading_state_managed {
+                crate::reading_state::read_raw_file_snapshot_locked(storage.config_path())?
+            } else {
+                None
+            };
             let path = catalog_path(app);
             let tag_change = tags
                 .map(|snapshot| -> anyhow::Result<_> {
@@ -611,6 +614,8 @@ fn replace_config_and_queue(
                 previous_intents: previous_intents.clone(),
                 intents_managed,
                 previous_tags: tag_change.as_ref().map(|(prior, _)| prior.clone()),
+                previous_reading_state: previous_reading_state.clone(),
+                reading_state_managed,
                 committed: false,
             };
             journal.save(&journal_path)?;
@@ -622,6 +627,14 @@ fn replace_config_and_queue(
                 }
                 if let Some((_, catalog)) = tag_change {
                     catalog.save(&path).context("保存恢复的自定义标签失败")?;
+                }
+                if let Some(restored_reading) = reading_state {
+                    crate::reading_state::apply_restored_backup_locked(
+                        storage.config_path(),
+                        &next.download_dir,
+                        restored_reading,
+                    )
+                    .context("保存恢复的阅读记录失败")?;
                 }
                 journal.committed = true;
                 journal.save(&journal_path)?;
@@ -641,6 +654,14 @@ fn replace_config_and_queue(
                 }
                 Err(error) => {
                     let mut rollback_errors = Vec::new();
+                    if reading_state_managed {
+                        if let Err(rollback_error) = crate::reading_state::restore_raw_file_snapshot(
+                            storage.config_path(),
+                            previous_reading_state.as_ref(),
+                        ) {
+                            rollback_errors.push(format!("回退阅读记录失败：{rollback_error:#}"));
+                        }
+                    }
                     if let Err(rollback_error) = journal.restore_tags(storage.config_path()) {
                         rollback_errors.push(format!("回退自定义标签失败：{rollback_error:#}"));
                     }
@@ -681,6 +702,10 @@ fn replace_config_and_queue(
     if let Some((previous, next)) = changes {
         apply_config_effects(app, &previous, &next);
         crate::config_updates::publish(app, &next);
+        manager.cleanup_orphan_temp_downloads(&previous.download_dir);
+        if next.download_dir != previous.download_dir {
+            manager.cleanup_orphan_temp_downloads(&next.download_dir);
+        }
     }
     Ok(())
 }
@@ -700,13 +725,32 @@ fn backup_app_data_blocking(
     app: &AppHandle,
     reading_state: Option<serde_json::Value>,
 ) -> CommandResult<String> {
-    validate_reading_state_section(&reading_state)
-        .context("阅读记录格式无效")
-        .map_err(|err| CommandError::from("导出备份失败", err))?;
     let config_state = app.get_config();
     let config = {
         let lock = config_state.read();
         lock.clone()
+    };
+    let reading_state = match reading_state {
+        Some(provided) => {
+            let opt = Some(provided);
+            validate_reading_state_section(&opt)
+                .context("阅读记录格式无效")
+                .map_err(|err| CommandError::from("导出备份失败", err))?;
+            opt
+        }
+        None => {
+            let storage = app.state::<ConfigStorage>();
+            let exported = crate::reading_state::export_backup_value(
+                storage.config_path(),
+                &config.download_dir,
+            )
+            .map_err(|err| CommandError::from("导出阅读记录失败", err))?;
+            let opt = Some(exported);
+            validate_reading_state_section(&opt)
+                .context("阅读记录格式无效")
+                .map_err(|err| CommandError::from("导出备份失败", err))?;
+            opt
+        }
     };
     let queue_content = app.get_download_manager().queue.backup_snapshot();
     let intents = app.state::<ArchiveIntentStore>().snapshot();
@@ -866,7 +910,22 @@ fn restore_app_data_blocking(app: AppHandle, backup_path: String) -> CommandResu
     let archive_intents_restored = intents
         .as_ref()
         .map(|entries| u32::try_from(entries.len()).unwrap_or(u32::MAX));
-    replace_config_and_queue(&app, config, entries, intents, library_tags)?;
+    let parsed_reading_payload = reading_state
+        .as_ref()
+        .map(|val| {
+            serde_json::from_value::<crate::reading_state::ReadingStatePayload>(val.clone())
+                .context("解析备份阅读记录失败")
+        })
+        .transpose()
+        .map_err(|err| CommandError::from("恢复备份失败", err))?;
+    replace_config_and_queue(
+        &app,
+        config,
+        entries,
+        intents,
+        library_tags,
+        parsed_reading_payload,
+    )?;
     app.get_download_manager()
         .restore_pending_after_commit()
         .map_err(|err| CommandError::from("恢复下载队列失败", err))?;

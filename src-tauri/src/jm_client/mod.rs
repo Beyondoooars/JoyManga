@@ -9,9 +9,6 @@ use bytes::{Bytes, BytesMut};
 use image::ImageFormat;
 use parking_lot::{Mutex, RwLock};
 use reqwest::{header, StatusCode, Url};
-use reqwest_middleware::ClientWithMiddleware;
-use reqwest_retry::policies::ExponentialBackoff;
-use reqwest_retry::{Jitter, RetryTransientMiddleware};
 use serde_json::json;
 use tauri::AppHandle;
 use tauri_specta::Event;
@@ -219,14 +216,6 @@ pub(crate) fn is_route_unreachable(error: &anyhow::Error) -> bool {
         if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
             return e.is_connect() || e.is_timeout() || e.is_request() || e.is_body();
         }
-        if let Some(e) = cause.downcast_ref::<reqwest_middleware::Error>() {
-            // 不能只看 `Error::Reqwest`：reqwest-retry 0.9 在首次尝试就耗尽重试预算时
-            // 返回 `Middleware(RetryError::Error(..))`，而 `RetryError::Error` 是
-            // transparent 的，`source()` 会跳过内层错误。
-            return crate::errors::reqwest_error_in_middleware(e).is_some_and(|e| {
-                e.is_connect() || e.is_timeout() || e.is_request() || e.is_body()
-            });
-        }
         false
     })
 }
@@ -302,8 +291,9 @@ impl CandidateFailover {
 #[derive(Clone)]
 pub struct JmClient {
     app: AppHandle,
-    api_client: Arc<RwLock<ClientWithMiddleware>>,
-    api_client_without_retry: Arc<RwLock<ClientWithMiddleware>>,
+    api_client: Arc<RwLock<reqwest::Client>>,
+    /// 非幂等写入（签到、收藏切换）专用的持久客户端：显式关闭连接池底层自动重放，避免每次请求新建 Client。
+    api_write_client: Arc<RwLock<reqwest::Client>>,
     session: Arc<RwLock<SessionState>>,
     auth_lock: Arc<tokio::sync::Mutex<()>>,
     favorite_lock: Arc<tokio::sync::Mutex<()>>,
@@ -313,7 +303,7 @@ pub struct JmClient {
     auth_cancel: tokio::sync::watch::Sender<u64>,
     /// 最近一次因网络路径变化而取消的登录代际（用于区分是换网重试还是用户取消）
     auth_cancel_network_generation: Arc<AtomicU64>,
-    img_client: Arc<RwLock<ClientWithMiddleware>>,
+    img_client: Arc<RwLock<reqwest::Client>>,
     cover_client: Arc<RwLock<reqwest::Client>>,
     /// 从官方地址动态获取的最新 API 域名（优先于内置预设使用）
     updated_api_domains: Arc<RwLock<Vec<String>>>,
@@ -336,9 +326,9 @@ pub struct JmClient {
 
 impl JmClient {
     pub fn new(app: AppHandle) -> Self {
-        let (api_client, api_client_without_retry) = create_api_clients(&app);
+        let (api_client, api_write_client) = create_api_clients(&app);
         let api_client = Arc::new(RwLock::new(api_client));
-        let api_client_without_retry = Arc::new(RwLock::new(api_client_without_retry));
+        let api_write_client = Arc::new(RwLock::new(api_write_client));
 
         let img_client = create_img_client(&app);
         let img_client = Arc::new(RwLock::new(img_client));
@@ -350,7 +340,7 @@ impl JmClient {
         Self {
             app,
             api_client,
-            api_client_without_retry,
+            api_write_client,
             session: Arc::new(RwLock::new(SessionState::default())),
             auth_lock: Arc::new(tokio::sync::Mutex::new(())),
             favorite_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -387,9 +377,9 @@ impl JmClient {
                 self.image_domain_health.clear();
             });
         }
-        let (api_client, api_client_without_retry) = create_api_clients(&self.app);
+        let (api_client, api_write_client) = create_api_clients(&self.app);
         *self.api_client.write() = api_client;
-        *self.api_client_without_retry.write() = api_client_without_retry;
+        *self.api_write_client.write() = api_write_client;
         *self.img_client.write() = create_img_client(&self.app);
         *self.cover_client.write() = create_cover_client(&self.app);
     }
@@ -603,7 +593,7 @@ impl JmClient {
 
     /// 在指定线路上发送请求（只做传输层，不换线路、不记录成功线路）。
     ///
-    /// - `retry=true`：使用带退避重试的客户端，并在网关级异常（502/503/504）时返回
+    /// - `retry=true`：使用退避重试辅助并在网关级异常（502/503/504）时返回
     ///   可换线路的错误；仅用于可安全重放的读接口。
     /// - `retry=false`：写接口只发送一次，结果交由调用方核对。
     #[allow(clippy::too_many_arguments)]
@@ -618,6 +608,25 @@ impl JmClient {
         api_domain: &str,
         identity: Option<&SessionIdentity>,
     ) -> anyhow::Result<(reqwest::Response, u64)> {
+        self.jm_request_on_with_cookie(
+            method, path, query, form, ts, retry, api_domain, identity, true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn jm_request_on_with_cookie(
+        &self,
+        method: reqwest::Method,
+        path: ApiPath,
+        query: Option<serde_json::Value>,
+        form: Option<serde_json::Value>,
+        ts: u64,
+        retry: bool,
+        api_domain: &str,
+        identity: Option<&SessionIdentity>,
+        include_cookie: bool,
+    ) -> anyhow::Result<(reqwest::Response, u64)> {
         let tokenparam = format!("{ts},{}", self.app_version());
         let token = api_token(ts, path == ApiPath::GetScrambleId);
         let (login_revision, avs) = self
@@ -627,37 +636,41 @@ impl JmClient {
         let path_str = path.as_str();
         let is_credential_login = path_str == "/login" && form.is_some();
         let url = format!("https://{api_domain}{path_str}");
-        let mut request = if matches!(path, ApiPath::DailyCheckIn | ApiPath::ToggleFavorite) {
-            // 非幂等写入在单条线路上只发送一次。
-            let client = api_reqwest_client_builder(&self.app)
-                .retry(reqwest::retry::never())
-                .build()?;
-            reqwest_middleware::ClientBuilder::new(client).build().request(method, &url)
-        } else if retry {
-            self.api_client.read().request(method, &url)
+        let client = if matches!(path, ApiPath::DailyCheckIn | ApiPath::ToggleFavorite) {
+            self.api_write_client.read().clone()
         } else {
-            self.api_client_without_retry.read().request(method, &url)
-        }
-        .header("token", token)
-        .header("tokenparam", tokenparam)
-        .header(
-            "user-agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        );
+            self.api_client.read().clone()
+        };
+        let attach_cookie = include_cookie && !avs.is_empty() && !is_credential_login;
+        let cookie_header = attach_cookie.then(|| format!("AVS={avs}"));
 
-        if !avs.is_empty() && !is_credential_login {
-            request = request.header("cookie", format!("AVS={avs}"));
-        }
+        let build_request = || {
+            let mut request = client
+                .request(method.clone(), &url)
+                .header("token", &token)
+                .header("tokenparam", &tokenparam)
+                .header(
+                    "user-agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                );
+            if let Some(ref cookie) = cookie_header {
+                request = request.header("cookie", cookie);
+            }
+            match &form {
+                Some(payload) => request.query(&query).form(payload),
+                None => request.query(&query),
+            }
+        };
 
-        let send_result = match &form {
-            Some(payload) => request.query(&query).form(payload).send().await,
-            None => request.query(&query).send().await,
+        let send_result = if retry {
+            send_with_transient_retry(build_request).await
+        } else {
+            build_request().send().await
         };
         let http_resp = match send_result {
             Ok(http_resp) => http_resp,
             Err(e) => {
-                let timed_out = crate::errors::reqwest_error_in_middleware(&e)
-                    .is_some_and(|error| error.is_timeout());
+                let timed_out = e.is_timeout();
                 let error = if timed_out {
                     anyhow::Error::from(e).context("网络请求超时，请检查网络或线路后重试")
                 } else {
@@ -785,6 +798,34 @@ impl JmClient {
         query: Option<serde_json::Value>,
     ) -> anyhow::Result<T> {
         self.jm_get_in_session(path, query, None).await
+    }
+
+    async fn jm_get_anonymous<T: serde::de::DeserializeOwned>(
+        &self,
+        path: ApiPath,
+        query: Option<serde_json::Value>,
+    ) -> anyhow::Result<T> {
+        let action = path.action_name();
+        self.with_candidates(|api_domain, ts| {
+            let query = query.clone();
+            async move {
+                let (http_resp, login_revision) = self
+                    .jm_request_on_with_cookie(
+                        reqwest::Method::GET,
+                        path,
+                        query,
+                        None,
+                        ts,
+                        true,
+                        &api_domain,
+                        None,
+                        false,
+                    )
+                    .await?;
+                parse_encrypted_resp_with_revision(http_resp, ts, action, login_revision).await
+            }
+        })
+        .await
     }
 
     async fn jm_get_in_session<T: serde::de::DeserializeOwned>(
@@ -1419,22 +1460,42 @@ impl JmClient {
         Ok(SearchResp::SearchRespData(search_resp_data))
     }
 
-    pub async fn get_comic(&self, aid: i64) -> anyhow::Result<GetComicRespData> {
-        self.get_comic_in_session(aid, None).await
-    }
-
     pub(crate) async fn get_comic_in_session(
         &self,
         aid: i64,
         identity: Option<&SessionIdentity>,
     ) -> anyhow::Result<GetComicRespData> {
-        let query = json!({"id": aid});
         if let Some(identity) = identity {
-            self.get_with_auth_refresh(ApiPath::GetComic, query, identity)
+            self.get_with_auth_refresh(ApiPath::GetComic, json!({"id": aid}), identity)
                 .await
         } else {
-            self.jm_get_in_session(ApiPath::GetComic, Some(query), None)
+            self.get_comic(aid).await
+        }
+    }
+
+    pub async fn get_comic(&self, aid: i64) -> anyhow::Result<GetComicRespData> {
+        let query = json!({"id": aid});
+        let current_identity = self.session.read().identity();
+        if let Some(identity) = current_identity {
+            let auto_login = self.app.get_config().read().auto_login;
+            get_comic_with_optional_auth(
+                auto_login,
+                || self.jm_get_in_session(ApiPath::GetComic, Some(query.clone()), Some(&identity)),
+                |revision| self.refresh_session(&identity, revision),
+                || self.session.read().identity().as_ref() != Some(&identity),
+                || self.jm_get_anonymous(ApiPath::GetComic, Some(query.clone())),
+            )
+            .await
+        } else {
+            match self
+                .jm_get_in_session(ApiPath::GetComic, Some(query.clone()), None)
                 .await
+            {
+                Err(error) if is_authentication_error(&error) => {
+                    self.jm_get_anonymous(ApiPath::GetComic, Some(query)).await
+                }
+                other => other,
+            }
         }
     }
 
@@ -1707,9 +1768,8 @@ async fn decode_image_response(
     ))
 }
 
-fn image_request_error(error: reqwest_middleware::Error) -> anyhow::Error {
-    let timed_out =
-        crate::errors::reqwest_error_in_middleware(&error).is_some_and(|error| error.is_timeout());
+fn image_request_error(error: reqwest::Error) -> anyhow::Error {
+    let timed_out = error.is_timeout();
     if timed_out {
         anyhow::Error::from(error).context("图片请求超时，请检查网络或线路后重试")
     } else {
@@ -1809,24 +1869,131 @@ fn jm_api_client_builder(total_timeout: Duration) -> reqwest::ClientBuilder {
     timed_client_builder(total_timeout).redirect(reqwest::redirect::Policy::none())
 }
 
-/// 构建共享同一连接池/TLS 会话的两套 API 客户端：
-/// 普通请求带重试，登录等需要精确控制请求次数的路径不带重试。
-pub fn create_api_clients(app: &AppHandle) -> (ClientWithMiddleware, ClientWithMiddleware) {
-    let client = create_api_reqwest_client(app);
-    let retry_policy = ExponentialBackoff::builder()
-        .base(1) // 指数为1，保证重试间隔为1秒不变
-        .jitter(Jitter::Bounded) // 重试间隔在1秒左右波动
-        .build_with_total_retry_duration(Duration::from_secs(5)); // 重试总时长为5秒
+const API_RETRY_TOTAL_BUDGET: Duration = Duration::from_secs(5);
+const API_RETRY_BASE_DELAY_MS: u64 = 850;
 
-    let with_retry = reqwest_middleware::ClientBuilder::new(client.clone())
-        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
-        .build();
-    let without_retry = reqwest_middleware::ClientBuilder::new(client).build();
-    (with_retry, without_retry)
+fn is_transient_api_error(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_timeout() || error.is_request() || error.is_body()
 }
 
-fn create_api_reqwest_client(app: &AppHandle) -> reqwest::Client {
-    api_reqwest_client_builder(app).build().unwrap()
+fn is_transient_api_status(status: StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        )
+}
+
+async fn send_with_transient_retry(
+    mut build_request: impl FnMut() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let started = Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        let result = build_request().send().await;
+        let should_retry = match &result {
+            Ok(resp) => is_transient_api_status(resp.status()),
+            Err(err) => is_transient_api_error(err),
+        };
+        if !should_retry {
+            return result;
+        }
+        let jitter_ms = u64::from((attempt.wrapping_mul(73)) % 151);
+        let delay = Duration::from_millis(API_RETRY_BASE_DELAY_MS + jitter_ms);
+        if started.elapsed().saturating_add(delay) > API_RETRY_TOTAL_BUDGET {
+            return result;
+        }
+        attempt = attempt.saturating_add(1);
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn get_comic_with_optional_auth<T, AuthFut, RefreshFut, AnonFut>(
+    auto_login: bool,
+    mut auth_read: impl FnMut() -> AuthFut,
+    refresh: impl FnOnce(u64) -> RefreshFut,
+    session_changed: impl Fn() -> bool,
+    anon_read: impl FnOnce() -> AnonFut,
+) -> anyhow::Result<T>
+where
+    AuthFut: std::future::Future<Output = anyhow::Result<T>>,
+    RefreshFut: std::future::Future<Output = anyhow::Result<()>>,
+    AnonFut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    match auth_read().await {
+        Ok(resp) => Ok(resp),
+        Err(error) if is_authentication_error(&error) => {
+            if auto_login {
+                if let Some(revision) = request_login_revision(&error) {
+                    match refresh(revision).await {
+                        Ok(()) => match auth_read().await {
+                            Ok(resp) => return Ok(resp),
+                            Err(retry_err)
+                                if is_authentication_error(&retry_err) || session_changed() =>
+                            {
+                                tracing::warn!(
+                                    error = %retry_err,
+                                    "刷新会话后获取漫画详情仍遇会话异常，回退匿名请求"
+                                );
+                            }
+                            Err(retry_err) => return Err(retry_err),
+                        },
+                        Err(refresh_err) => {
+                            tracing::warn!(
+                                error = %refresh_err,
+                                "获取漫画详情自动刷新会话失败，回退匿名请求"
+                            );
+                        }
+                    }
+                }
+            } else {
+                tracing::warn!("获取漫画详情时登录态已过期且未启用自动登录，回退匿名请求");
+            }
+            anon_read().await
+        }
+        Err(_) if session_changed() => anon_read().await,
+        Err(error) => Err(error),
+    }
+}
+
+fn build_client_or_fallback(
+    builder: reqwest::ClientBuilder,
+    fallback: impl FnOnce() -> reqwest::ClientBuilder,
+    label: &str,
+) -> reqwest::Client {
+    match builder.build() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(label, %error, "构建 HTTP 客户端失败，回退无代理默认配置");
+            fallback()
+                .no_proxy()
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        }
+    }
+}
+
+/// 构建两套持久 API 客户端：
+/// 普通读/登录客户端复用连接池；非幂等写接口客户端显式关闭底层连接重放重试。
+pub fn create_api_clients(app: &AppHandle) -> (reqwest::Client, reqwest::Client) {
+    let timeout = api_client_timeout(app);
+    let read_client = build_client_or_fallback(
+        api_reqwest_client_builder(app),
+        || jm_api_client_builder(timeout),
+        "JmClient",
+    );
+    let write_client = build_client_or_fallback(
+        api_reqwest_client_builder(app).retry(reqwest::retry::never()),
+        || jm_api_client_builder(timeout).retry(reqwest::retry::never()),
+        "JmClientWrite",
+    );
+    (read_client, write_client)
+}
+
+fn api_client_timeout(app: &AppHandle) -> Duration {
+    let config = app.get_config();
+    let config = config.read();
+    Duration::from_secs(u64::from(config.network_timeout_secs.clamp(5, 60)))
 }
 
 fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
@@ -1837,24 +2004,25 @@ fn api_reqwest_client_builder(app: &AppHandle) -> reqwest::ClientBuilder {
     config.apply_proxy_best_effort(builder, "JmClient")
 }
 
-pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
+pub fn create_img_client(app: &AppHandle) -> reqwest::Client {
     let config = app.get_config();
     let cfg = config.read();
     let timeout_secs = u64::from(cfg.network_timeout_secs.clamp(5, 60));
     let connect_secs = (timeout_secs / 2).clamp(5, 15);
     let read_idle_secs = timeout_secs.clamp(15, 60);
     // 章节大图靠单次 chunk 空闲 read_timeout 检测死连接，不用 120s 总挂钟超时掐断弱网稳定传输的大体积长条图；
-    // 也不在同域名上叠加中间件盲重试，将重试机会直接让给 image_download 的跨备用 CDN 容灾换线。
-    let builder = crate::tls::client_builder()
-        .connect_timeout(Duration::from_secs(connect_secs))
-        .read_timeout(Duration::from_secs(read_idle_secs))
-        .timeout(Duration::from_secs(600))
-        .redirect(https_only_redirect_policy(3))
-        .pool_max_idle_per_host(16)
-        .tcp_nodelay(true);
-    let builder = cfg.apply_proxy_best_effort(builder, "JmClient图片");
-
-    reqwest_middleware::ClientBuilder::new(builder.build().unwrap()).build()
+    // 也不在同域名上叠加盲重试，将重试机会直接让给 image_download 的跨备用 CDN 容灾换线。
+    let make_base = || {
+        crate::tls::client_builder()
+            .connect_timeout(Duration::from_secs(connect_secs))
+            .read_timeout(Duration::from_secs(read_idle_secs))
+            .timeout(Duration::from_secs(600))
+            .redirect(https_only_redirect_policy(3))
+            .pool_max_idle_per_host(16)
+            .tcp_nodelay(true)
+    };
+    let builder = cfg.apply_proxy_best_effort(make_base(), "JmClient图片");
+    build_client_or_fallback(builder, make_base, "JmClient图片")
 }
 
 pub fn create_cover_client(app: &AppHandle) -> reqwest::Client {
@@ -1864,16 +2032,17 @@ pub fn create_cover_client(app: &AppHandle) -> reqwest::Client {
     let connect_secs = (timeout_secs / 4).clamp(3, 6);
     let read_secs = (timeout_secs / 2).clamp(5, 10);
     let total_secs = timeout_secs.clamp(6, 12);
-    let builder = crate::tls::client_builder()
-        .connect_timeout(Duration::from_secs(connect_secs))
-        .read_timeout(Duration::from_secs(read_secs))
-        .timeout(Duration::from_secs(total_secs))
-        .redirect(https_only_redirect_policy(3))
-        .pool_max_idle_per_host(8)
-        .tcp_nodelay(true);
-    cfg.apply_proxy_best_effort(builder, "JmClient在线封面")
-        .build()
-        .unwrap()
+    let make_base = || {
+        crate::tls::client_builder()
+            .connect_timeout(Duration::from_secs(connect_secs))
+            .read_timeout(Duration::from_secs(read_secs))
+            .timeout(Duration::from_secs(total_secs))
+            .redirect(https_only_redirect_policy(3))
+            .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
+    };
+    let builder = cfg.apply_proxy_best_effort(make_base(), "JmClient在线封面");
+    build_client_or_fallback(builder, make_base, "JmClient在线封面")
 }
 
 /// 头像地址：接口通常只返回文件名（如 `u/xxx.jpg`），补全为图片域名下的完整地址；
@@ -2142,23 +2311,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_unreachable_unwraps_retry_error_without_retries() {
-        // reqwest-retry 在首次尝试就超过重试总时长时返回
-        // `Middleware(RetryError::Error(..))`；`RetryError::Error` 是 transparent 的，
-        // 普通 `source()` 链会跳过内层的 `Error::Reqwest`，必须用 helper 解包。
-        let connect = crate::tls::client_builder()
-            .build()
-            .unwrap()
-            .get("http://127.0.0.1:1/")
-            .send()
-            .await
-            .expect_err("本机 1 端口不应有服务");
-        assert!(connect.is_connect());
+    async fn transient_retry_helper_retries_503_once_and_preserves_reqwest_errors() {
+        use reqwest::StatusCode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let middle = reqwest_middleware::Error::Reqwest(connect);
-        let retry =
-            reqwest_middleware::Error::Middleware(reqwest_retry::RetryError::Error(middle).into());
-        assert!(is_route_unreachable(&anyhow::Error::from(retry)));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_hits = hits.clone();
+        let server = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let _ = socket.read(&mut req).await;
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                let reply: &[u8] = if idx == 0 {
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                };
+                socket.write_all(reply).await.unwrap();
+            }
+        });
+
+        let client = crate::tls::client_builder().no_proxy().build().unwrap();
+        let resp = super::send_with_transient_retry(|| client.get(format!("http://{addr}/")))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn get_comic_auth_refresh_and_anonymous_fallback_never_break_detail_view() {
+        use reqwest::StatusCode;
+        use std::cell::Cell;
+
+        // 1. auto_login=true 且会话刷新成功 -> 返回已登录收藏态结果
+        let auth_calls = Cell::new(0);
+        let refreshed = Cell::new(0);
+        let res = super::get_comic_with_optional_auth(
+            true,
+            || {
+                let n = auth_calls.get();
+                auth_calls.set(n + 1);
+                std::future::ready(if n == 0 {
+                    Err(super::api_failure_with_revision(
+                        StatusCode::UNAUTHORIZED,
+                        Some(401),
+                        "未登录",
+                        Some(5),
+                    ))
+                } else {
+                    Ok("authenticated-favorite-true")
+                })
+            },
+            |rev| {
+                assert_eq!(rev, 5);
+                refreshed.set(refreshed.get() + 1);
+                std::future::ready(Ok(()))
+            },
+            || false,
+            || -> std::future::Ready<anyhow::Result<&str>> {
+                panic!("刷新成功后不应退化为匿名请求")
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res, "authenticated-favorite-true");
+        assert_eq!(refreshed.get(), 1);
+
+        // 2. auto_login=true 但会话刷新失败 -> 回退匿名请求而不报错
+        let res_fallback = super::get_comic_with_optional_auth(
+            true,
+            || {
+                std::future::ready(Err::<&str, _>(super::api_failure_with_revision(
+                    StatusCode::UNAUTHORIZED,
+                    Some(401),
+                    "Cookie已过期",
+                    Some(6),
+                )))
+            },
+            |_| std::future::ready(Err(anyhow::anyhow!("密码已变更"))),
+            || false,
+            || std::future::ready(Ok("anonymous-detail")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_fallback, "anonymous-detail");
+
+        // 3. auto_login=false 且旧 AVS 过期 -> 直接回退匿名请求而不触发刷新
+        let res_no_auto = super::get_comic_with_optional_auth(
+            false,
+            || {
+                std::future::ready(Err::<&str, _>(super::api_failure_with_revision(
+                    StatusCode::UNAUTHORIZED,
+                    Some(401),
+                    "未登录",
+                    Some(7),
+                )))
+            },
+            |_| -> std::future::Ready<anyhow::Result<()>> {
+                panic!("未开启自动登录时不应尝试刷新")
+            },
+            || false,
+            || std::future::ready(Ok("anonymous-no-auto")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_no_auto, "anonymous-no-auto");
     }
 
     #[tokio::test]
@@ -2185,26 +2449,6 @@ mod tests {
         let direct_err = anyhow::Error::from(req_err);
         assert!(is_route_unreachable(&direct_err));
         assert!(!super::CandidateFailover::FavoriteWrite.allows(&direct_err));
-
-        let req_listener_mw = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let req_addr_mw = req_listener_mw.local_addr().unwrap();
-        let req_server_mw = tokio::spawn(async move {
-            let (socket, _) = req_listener_mw.accept().await.unwrap();
-            drop(socket);
-        });
-        let req_err_mw = crate::tls::client_builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(format!("http://{req_addr_mw}/"))
-            .send()
-            .await
-            .expect_err("空连接关闭应触发 request 错误");
-        req_server_mw.await.unwrap();
-        let wrapped_req = reqwest_middleware::Error::Middleware(
-            reqwest_retry::RetryError::Error(reqwest_middleware::Error::Reqwest(req_err_mw)).into(),
-        );
-        assert!(is_route_unreachable(&anyhow::Error::from(wrapped_req)));
 
         // 2. 服务端返回 200 后在响应体未传完前断开 -> reqwest::Error::is_decode()（非 is_body/is_request）
         let body_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

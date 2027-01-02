@@ -35,6 +35,7 @@ internal object AndroidDownloadNotifications {
     fun onActivityCreated() {
         activityHandoff?.let { handler.removeCallbacks(it) }
         activityHandoff = null
+        foregroundService?.onActivityActive()
     }
 
     fun onActivityDestroyed(context: Context, changingConfigurations: Boolean) {
@@ -63,6 +64,7 @@ internal object AndroidDownloadNotifications {
     }
 
     fun onActivityStarted(activity: MainActivity) {
+        foregroundService?.onActivityActive()
         if (progress == null) return
         refresh(activity.applicationContext)
         requestPermissionIfNeeded(activity)
@@ -99,6 +101,13 @@ internal object AndroidDownloadNotifications {
         onActivityCreated()
         state.reset()
         stopOngoing(context)
+    }
+
+    /** 后台看门狗或原生取消后同步在途章节数变化，立即刷新前台服务通知。 */
+    fun syncActiveCountFromBackground(context: Context, active: Int) {
+        if (state.syncBackgroundActiveCount(active)) {
+            refresh(context)
+        }
     }
 
     /** 归零也可能是失败、暂停或取消。只有 Rust 确认整批完成时才补发通知。 */

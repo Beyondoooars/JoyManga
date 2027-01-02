@@ -29,10 +29,6 @@ pub(super) fn can_failover_favorite_write(error: &anyhow::Error) -> bool {
         cause
             .downcast_ref::<reqwest::Error>()
             .is_some_and(reqwest::Error::is_connect)
-            || cause
-                .downcast_ref::<reqwest_middleware::Error>()
-                .and_then(crate::errors::reqwest_error_in_middleware)
-                .is_some_and(reqwest::Error::is_connect)
     })
 }
 

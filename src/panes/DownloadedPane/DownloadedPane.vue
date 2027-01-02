@@ -34,6 +34,11 @@ const filterSheetOpen = ref(false)
 const tagsDialogOpen = ref(false)
 const tagsDialogMode = ref<'manage' | 'assign'>('manage')
 const tagsDialogComics = ref<Comic[]>([])
+const menuCloseNonce = ref(0)
+
+function handleLibraryScroll() {
+  menuCloseNonce.value++
+}
 
 const PAGE_SIZE = 24
 
@@ -222,8 +227,7 @@ async function performLibraryRefresh(manual = false) {
   try {
     const refreshed = await store.refreshDownloadedComics()
     if (refreshed) {
-      await store.refreshLibraryDiagnosis()
-      void store.refreshLibraryTags(store.downloadedLibraryRoot)
+      await Promise.all([store.refreshLibraryDiagnosis(), store.refreshLibraryTags(store.downloadedLibraryRoot)])
     }
     succeeded = refreshed
   } catch (error) {
@@ -684,7 +688,7 @@ const pendingCount = computed(() => {
         </button>
       </div>
 
-      <div class="jm-scroll library-scroll">
+      <div class="jm-scroll library-scroll" @scroll.passive="handleLibraryScroll">
         <!-- 空状态（带诊断） -->
         <div v-if="loading && currentPageComics.length === 0" class="library-grid">
           <div v-for="n in 6" :key="n" class="skeleton-card">
@@ -758,6 +762,7 @@ const pendingCount = computed(() => {
             :library-root="store.downloadedLibraryRoot"
             :checked="checkedIds.has(comic.id)"
             :selection-mode="selectionMode"
+            :menu-close-nonce="menuCloseNonce"
             @toggle-check="toggleCheck"
             @long-press="toggleCheck"
             @edit-tags="openAssignTags([$event])"

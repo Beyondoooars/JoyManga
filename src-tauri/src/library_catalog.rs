@@ -538,8 +538,9 @@ impl Default for LibraryCatalog {
     }
 }
 
-fn root_key(root: &Path) -> String {
-    let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+pub(crate) fn root_key(root: &Path) -> String {
+    let path =
+        std::fs::canonicalize(root).unwrap_or_else(|_| crate::utils::normalize_lexical_path(root));
     path.to_string_lossy().into_owned()
 }
 
@@ -651,12 +652,29 @@ impl LibraryCatalog {
         self.copied_files.get(book)
     }
 
-    /// 扫描和诊断可以查看单个旧备份，但没有写权限或发现损坏时保留原状。
+    /// 扫描和诊断可以查看单个旧备份或覆盖写恢复副本；若目录可写则顺带自愈还原，不可写或损坏时保留原状。
     pub(crate) fn load_for_scan(path: &Path) -> anyhow::Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => Self::parse(&bytes),
+        let active_path = crate::state_recovery::active_path_with(path, "library", |bytes| {
+            Self::parse(bytes).is_ok()
+        });
+        match std::fs::read(&active_path) {
+            Ok(bytes) => match Self::parse(&bytes) {
+                Ok(catalog) => Ok(catalog),
+                Err(primary_err) => {
+                    if let Some(recover) = atomic_fs::find_overwrite_recover_backup(path)? {
+                        if let Ok(recover_bytes) = std::fs::read(&recover) {
+                            if let Ok(catalog) = Self::parse(&recover_bytes) {
+                                return Ok(catalog);
+                            }
+                        }
+                    }
+                    Err(primary_err)
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(backup) = atomic_fs::find_legacy_file_backup(path)? {
+                if let Some(recover) = atomic_fs::find_overwrite_recover_backup(path)? {
+                    Self::parse(&std::fs::read(&recover).context("读取书库记录恢复副本失败")?)
+                } else if let Some(backup) = atomic_fs::find_legacy_file_backup(path)? {
                     Self::parse(&std::fs::read(&backup).context("读取书库记录备份失败")?)
                 } else {
                     Ok(Self::default())
@@ -667,11 +685,14 @@ impl LibraryCatalog {
         .with_context(|| format!("无法核对书库记录 `{}`", path.display()))
     }
 
-    /// 读取书库记录。文件损坏时先把原文件改名备份（便于恢复与排查），
-    /// 再以空记录继续，避免一个坏文件让整个书库“消失”且无法自愈。
+    /// 读取书库记录。覆盖写中断留有 `.recover-<uuid>` 时优先无损还原；
+    /// 真正损坏时先把原文件改名备份（便于恢复与排查），再以空记录继续，避免坏文件让整个书库无法自愈。
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        atomic_fs::recover_file_backup(path)?;
-        let bytes = match std::fs::read(path) {
+        let active_path = crate::state_recovery::active_path_with(path, "library", |bytes| {
+            Self::parse(bytes).is_ok()
+        });
+        atomic_fs::recover_file_backup(&active_path)?;
+        let bytes = match std::fs::read(&active_path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default())
@@ -681,12 +702,15 @@ impl LibraryCatalog {
         match Self::parse(&bytes) {
             Ok(catalog) => Ok(catalog),
             Err(error) => {
-                let backup = path.with_file_name(format!(
+                let backup = active_path.with_file_name(format!(
                     "{}.corrupt-{}",
-                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    active_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
                     uuid::Uuid::new_v4()
                 ));
-                match std::fs::rename(path, &backup) {
+                match std::fs::rename(&active_path, &backup) {
                     Ok(()) => tracing::error!(
                         error = %error,
                         backup = %backup.display(),
@@ -1537,6 +1561,55 @@ mod tests {
         assert_eq!(after_del.tags.len(), 1);
         assert_eq!(after_del.comic_tags.get("1001"), Some(&vec![tag_b.clone()]));
         assert!(LibraryCatalog::validate_tags_snapshot(&after_del).is_ok());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn truncated_library_catalog_restores_from_overwrite_recover_without_quarantine() {
+        let dir = std::env::temp_dir().join(format!("jm-cat-recover-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let catalog_file = dir.join(".library.json");
+
+        let mut catalog = LibraryCatalog::default();
+        let snap = catalog.create_tag(&root, "连载追更", "pink").unwrap();
+        let tag_id = snap.tags[0].id.clone();
+        catalog
+            .set_comic_tags(&root, &[777], std::slice::from_ref(&tag_id), &[])
+            .unwrap();
+        catalog.remove(&root, 888);
+        catalog.save(&catalog_file).unwrap();
+        let valid_bytes = std::fs::read(&catalog_file).unwrap();
+
+        // 1. load 恢复覆盖写半截损坏的 .library.json
+        let recover_a = dir.join(format!("..library.json.recover-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&recover_a, &valid_bytes).unwrap();
+        std::fs::write(&catalog_file, b"{\"version\":1,\"trun").unwrap();
+
+        let loaded = LibraryCatalog::load(&catalog_file).unwrap();
+        assert_eq!(loaded.tags_snapshot(&root).tags.len(), 1);
+        assert_eq!(
+            loaded.tags_snapshot(&root).comic_tags.get("777"),
+            Some(&vec![tag_id.clone()])
+        );
+        assert!(loaded.removed_ids(&root).contains(&888));
+        assert!(!recover_a.exists());
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|e| e.file_name().to_string_lossy().contains(".corrupt-")),
+            "恢复成功时不应将 .library.json 误隔离为 .corrupt-*"
+        );
+
+        // 2. load_for_scan 同样能从 .recover-* 还原
+        let recover_b = dir.join(format!("..library.json.recover-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&recover_b, &valid_bytes).unwrap();
+        std::fs::write(&catalog_file, b"{").unwrap();
+        let scanned = LibraryCatalog::load_for_scan(&catalog_file).unwrap();
+        assert_eq!(scanned.tags_snapshot(&root).tags.len(), 1);
+        assert!(!recover_b.exists());
 
         std::fs::remove_dir_all(dir).unwrap();
     }

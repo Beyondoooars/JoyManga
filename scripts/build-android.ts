@@ -1,9 +1,16 @@
 import { copyFile, mkdir, realpath, lstat, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { resolveAndroidToolchain } from './android-toolchain.mjs'
-import { loadReleaseEnv } from './release-env.mjs'
-import { createRun } from './run-command.mjs'
+import { resolveAndroidToolchain } from './android-toolchain.ts'
+import { loadReleaseEnv } from './release-env.ts'
+import { createRun } from './run-command.ts'
+
+function isEnoent(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'ENOENT'
+  )
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const compact = process.argv.includes('--test')
@@ -46,8 +53,8 @@ for (const candidate of [await realpath(source), await realpath(targetDir)]) {
   if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('构建路径离开项目目录，拒绝复制')
 }
 const target = path.join(targetDir, path.basename(source))
-const stat = await lstat(target).catch((error) => {
-  if (error.code === 'ENOENT') return null
+const stat = await lstat(target).catch((error: unknown) => {
+  if (isEnoent(error)) return null
   throw error
 })
 if (stat?.isSymbolicLink()) await unlink(target)
@@ -74,8 +81,8 @@ if (compact) {
     'debug',
     'app-arm64-debug.apk',
   )
-  const previous = await lstat(apk).catch((error) => {
-    if (error.code === 'ENOENT') return null
+  const previous = await lstat(apk).catch((error: unknown) => {
+    if (isEnoent(error)) return null
     throw error
   })
   if (previous) {
